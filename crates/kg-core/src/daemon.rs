@@ -22,9 +22,9 @@ use kg_crypto::wipe_call_stack;
 use kg_ipc::{
     BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
     DESIGN_MAX, DutyNews, FileAsk, FileNews, FileTrouble, GuardAsk, LOCK_LOOK_LEN, LinkInfo,
-    LinkStep, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, PlayAsk, Posted, Refusal,
-    Status, SystemAsk, SystemNews, TalkNews, ThemeChoice, ToCore, ToUi, WarmAsk, WarmNews,
-    lock_ground,
+    LinkStep, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Motion, PlayAsk, Posted,
+    Refusal, SceneAsk, SceneNews, Status, SystemAsk, SystemNews, TalkNews, ThemeChoice, ToCore,
+    ToUi, WarmAsk, WarmNews, lock_ground,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, Color, DataDir, Notice, Signals};
@@ -43,7 +43,7 @@ use self::notes::Notes;
 use self::places::Places;
 use self::system::System;
 use crate::call::Talk;
-use crate::chats::{Answer, Ask};
+use crate::chats::{Answer, Ask, Dressing};
 use crate::designs::Designs;
 use crate::dialog::{Choice, Dialog, Want};
 use crate::files::{DIALOG_REST, Do, Shelved, Wish, trouble};
@@ -58,7 +58,7 @@ use crate::parcel::Parcel;
 use crate::player::{self, Player};
 use crate::process::Fatal;
 use crate::raise::Raiser;
-use crate::scheme::Scheme;
+use crate::scheme::{Scheme, Taste};
 use crate::seat::{Seat, Seats};
 use crate::system::Settings;
 use crate::ui::{Body, Lost, Ui};
@@ -155,8 +155,8 @@ pub(crate) struct Start {
     pub(crate) left: Option<Leftover>,
     /// Вікно, яке лишив попередній образ.
     pub(crate) window: Option<Window>,
-    /// Чи була система темною, коли він закінчив.
-    pub(crate) dark: bool,
+    /// Чого просила система, коли він закінчив.
+    pub(crate) taste: Taste,
 }
 
 /// Що лишилось від роботи.
@@ -167,9 +167,9 @@ pub(crate) struct Ended {
     pub(crate) killed: Vec<Child>,
     /// Вікно, яке лишається на екрані для наступного образу.
     pub(crate) window: Option<Window>,
-    /// Чи темна зараз система: доки портал відповість наступному образові, те саме вікно блимнуло б
+    /// Чого просить система: доки портал відповість наступному образові, те саме вікно блимнуло б
     /// світлим.
-    pub(crate) dark: bool,
+    pub(crate) taste: Taste,
 }
 
 /// Акаунт очима UI. Після блокування не лишається.
@@ -276,6 +276,9 @@ pub(crate) struct Daemon {
     /// І яка тема.
     wanted_theme: Option<ThemeChoice>,
     theme: ThemeChoice,
+    /// Те саме про рух.
+    wanted_motion: Option<Motion>,
+    motion: Motion,
     designs: Designs,
     /// Кольори екрана блокування; порожньо — стандартні. Одні на всі профілі: про те, який
     /// відкрито, вони не кажуть нічого (інваріант 6).
@@ -288,7 +291,7 @@ pub(crate) struct Daemon {
     design_job: u32,
     /// Процес, що стежить за темою системи, і чого вона просить.
     scheme: Option<Scheme>,
-    system_dark: bool,
+    taste: Taste,
     /// Чи ще не показано власникові невдалі спроби.
     unseen: bool,
     /// Налаштування, що діють, поки профіль відкрито: не слабші за записані й за ті, що саме
@@ -388,7 +391,7 @@ impl Daemon {
             status,
             left,
             window,
-            dark,
+            taste,
         } = start;
         // Заголовок, що не читається, — це сховище, але пошкоджене: скаже про це екран
         // блокування, а не рядок у stderr, якого ніхто не побачить.
@@ -432,6 +435,8 @@ impl Daemon {
             safety,
             wanted_theme: None,
             theme: ThemeChoice::default(),
+            wanted_motion: None,
+            motion: Motion::default(),
             designs: Designs::default(),
             lock_look,
             wanted_lock_look: None,
@@ -440,7 +445,7 @@ impl Daemon {
             design_job: 0,
             // Не запустився — діє світла.
             scheme: Scheme::start().ok(),
-            system_dark: dark,
+            taste,
             unseen: false,
             in_force: None,
             idle_at: None,
@@ -629,7 +634,7 @@ impl Daemon {
             end,
             killed: self.killed,
             window: self.window,
-            dark: self.system_dark,
+            taste: self.taste,
         }
     }
 
@@ -764,6 +769,9 @@ impl Daemon {
                     if let Some(wanted) = self.wanted_theme.take() {
                         self.keeper.send(Task::SetTheme(wanted))?;
                     }
+                    if let Some(wanted) = self.wanted_motion.take() {
+                        self.keeper.send(Task::SetMotion(wanted))?;
+                    }
                     // «Очистити» й одразу заблокувати — теж очистити.
                     if let Some(Caching { limit, clear }) = self.wanted_cache.take() {
                         self.keeper.send(Task::Cache { limit, clear })?;
@@ -856,6 +864,7 @@ impl Daemon {
                 self.safety.erase_after = welcome.erase_after;
                 self.safety.reminds = welcome.reminds;
                 self.theme = welcome.theme;
+                self.motion = welcome.motion;
                 let design = std::mem::take(&mut welcome.design);
                 self.designs = Designs::opened(&design, welcome.design_paused);
                 self.session = Some(welcome);
@@ -957,6 +966,16 @@ impl Daemon {
                 }
                 self.tell(&ToUi::Look(LookNews::Theme(self.theme)))
             }
+            Report::Motion(saved) => {
+                self.asked = false;
+                self.motion = saved.unwrap_or(self.motion);
+                let stale = self.wanted_motion.is_some();
+                self.save_wanted()?;
+                if stale || self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.tell(&ToUi::Scene(SceneNews::Motion(self.motion)))
+            }
             Report::LockLook(record) => {
                 self.asked = false;
                 self.lock_look = record;
@@ -988,6 +1007,7 @@ impl Daemon {
                 self.close_by = None;
                 // Вибір — теж із профілю: екран пароля його не показує.
                 self.theme = ThemeChoice::default();
+                self.motion = Motion::default();
                 // Секретів у закритого ядра немає. Є — хтось забув їх відпустити, і стерти їх
                 // може лише новий образ.
                 let forgotten = self.arena.in_use() != 0;
@@ -1417,6 +1437,7 @@ impl Daemon {
                 Ok(())
             }
             Do::Tell(news) => self.tell(&ToUi::File(news)),
+            Do::Hang(news) => self.tell(&ToUi::Scene(news)),
             Do::VoiceSent(trouble) => {
                 self.player.sent(seat, seat == self.shown, trouble);
                 self.act()
@@ -1576,6 +1597,14 @@ impl Daemon {
             },
             ToCore::Talk(ask) => ask.into(),
             ToCore::Duty(ask) => Ask::Duty(Box::new(ask.into())),
+            ToCore::Scene(SceneAsk::Photo { wall }) => {
+                self.me.files.ask_wall(wall);
+                return Ok(());
+            }
+            ToCore::Scene(ask) => match Dressing::of(ask) {
+                Some(dressing) => Ask::Scene(dressing),
+                None => return Ok(()),
+            },
             ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
@@ -1901,6 +1930,7 @@ impl Daemon {
         let task = lock
             .or_else(|| self.wanted_direct.take().map(Task::SetDirect))
             .or_else(|| self.wanted_theme.take().map(Task::SetTheme))
+            .or_else(|| self.wanted_motion.take().map(Task::SetMotion))
             .or_else(|| self.designs.take_wanted().map(Task::SetDesign))
             .or_else(|| self.wanted_lock_look.take().map(Task::SetLockLook))
             .or_else(|| {
@@ -2033,9 +2063,14 @@ impl Daemon {
     fn serve_scheme(&mut self) -> Result<(), Fatal> {
         match self.scheme.as_ref().map(Scheme::next) {
             None | Some(Ok(None)) => Ok(()),
-            Some(Ok(Some(dark))) if dark == self.system_dark => Ok(()),
-            Some(Ok(Some(dark))) => {
-                self.system_dark = dark;
+            Some(Ok(Some(taste))) => {
+                let old = std::mem::replace(&mut self.taste, taste);
+                if old.calm != taste.calm {
+                    self.tell(&ToUi::Scene(SceneNews::Calm(taste.calm)))?;
+                }
+                if old.dark == taste.dark {
+                    return Ok(());
+                }
                 // Вікно вже є, а намалювати в ньому ще нікому: інакше в темній системі воно
                 // світилось би, доки UI стартує. Самого UI не чіпати: він уже під'єднаний.
                 let color = self.curtain();
@@ -2043,7 +2078,7 @@ impl Daemon {
                 if self.window.as_ref().is_some_and(refused) {
                     self.close_window();
                 }
-                self.tell(&ToUi::Look(LookNews::SystemDark(dark)))
+                self.tell(&ToUi::Look(LookNews::SystemDark(taste.dark)))
             }
             // Порталу немає чи він про тему не знає: діє останнє відоме.
             Some(Err(Lost)) => {
@@ -2150,8 +2185,8 @@ impl Daemon {
 
     /// Колір вікна, в якому нікого: тло екрана блокування, тож він з'являється без спалаху.
     fn curtain(&self) -> Color {
-        let standard = if self.system_dark { DARK } else { LIGHT };
-        lock_ground(&self.lock_look, self.system_dark).unwrap_or(standard)
+        let standard = if self.taste.dark { DARK } else { LIGHT };
+        lock_ground(&self.lock_look, self.taste.dark).unwrap_or(standard)
     }
 
     /// Закриває все, що показував UI, і вбиває його. Чекати на смерть процесу нема чого: вікно не його.
@@ -2439,6 +2474,13 @@ impl Daemon {
             // Закритому профілю писати нікуди.
             Ok(ToCore::Look(_)) if self.in_force.is_none() => Ok(()),
             Ok(ToCore::Look(ask)) => self.look(ask),
+            Ok(ToCore::Scene(SceneAsk::Motion(motion))) => {
+                if self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.wanted_motion = Some(motion);
+                self.save_wanted()
+            }
             Ok(message) => self.chat(&message),
         }
     }
@@ -2480,9 +2522,11 @@ impl Daemon {
             },
         };
         // Першим: інакше темна система бачила б спалах світлого екрана.
-        self.tell(&ToUi::Look(LookNews::SystemDark(self.system_dark)))?;
+        self.tell(&ToUi::Look(LookNews::SystemDark(self.taste.dark)))?;
+        self.tell(&ToUi::Scene(SceneNews::Calm(self.taste.calm)))?;
         self.tell_lock_look()?;
         if self.screen == Screen::Session {
+            self.tell(&ToUi::Scene(SceneNews::Motion(self.motion)))?;
             self.tell(&ToUi::Look(LookNews::Theme(self.theme)))?;
             self.tell_design()?;
         }
@@ -2589,6 +2633,7 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
             | ToCore::SetLock(_)
             | ToCore::Seen
             | ToCore::Look(_)
+            | ToCore::Scene(SceneAsk::Motion(_))
             | ToCore::Active
             | ToCore::Filming
             | ToCore::Focused

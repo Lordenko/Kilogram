@@ -7,12 +7,14 @@
 use flutter_rust_bridge::frb;
 
 use self::duty::DutyInfo;
+use self::scene::SceneInfo;
 use self::talk::{ChatMore, ChatPlace, ChatRowMore, MarkInfo, MessageMore, TalkInfo};
 use self::warm::WarmInfo;
 use crate::frb_generated::StreamSink;
 
 pub mod duty;
 pub mod panel;
+pub mod scene;
 pub mod talk;
 pub mod warm;
 
@@ -85,6 +87,8 @@ pub struct FromCore {
     pub duty: Option<DutyInfo>,
     /// Повернення в чат.
     pub warm: Option<WarmInfo>,
+    /// Вигляд чату, люди в мережі, рух.
+    pub scene: Option<SceneInfo>,
     /// Дію з паролем зроблено.
     pub guard_done: Option<GuardDoneInfo>,
     /// Дії з паролем не зроблено.

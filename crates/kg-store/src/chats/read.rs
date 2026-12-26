@@ -12,7 +12,7 @@ use super::secret::{Body, SealedBody, open_body};
 use super::write::document;
 use super::{
     Chats, Draft, Extra, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow,
-    StoreError, message_flags, params, peer_flags, secret_id,
+    Stirs, StoreError, message_flags, params, peer_flags, secret_id,
 };
 
 /// Рядок списку чатів.
@@ -60,6 +60,8 @@ pub struct Header {
     pub read_out: i32,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Згадки й реакції, яких не бачили.
+    pub stirs: Stirs,
     /// Позначено непрочитаним руками.
     pub marked: bool,
     /// Закріплено.
@@ -287,7 +289,8 @@ fn header_sql(pinned: &str, joins: &str) -> String {
              d.unread, d.marked, {pinned}, d.archived, {MUTED},
              (SELECT t.photo FROM tg_face t WHERE t.space = d.space AND t.peer = coalesce(
                  (SELECT s.user FROM tg_secret s WHERE s.space = d.space AND s.chat = d.chat),
-                 d.chat))
+                 d.chat)),
+             d.mentions, d.reactions
          FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat {joins}
          WHERE d.space = ?1 AND"
     )
@@ -313,6 +316,10 @@ fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
         archived: r.get(10)?,
         muted: r.get(11)?,
         face: r.get::<_, Option<i64>>(12)?.unwrap_or(0),
+        stirs: Stirs {
+            mentions: r.get(13)?,
+            reactions: r.get(14)?,
+        },
     })
 }
 

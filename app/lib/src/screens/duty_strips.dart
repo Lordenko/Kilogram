@@ -9,6 +9,7 @@ import '../design/parts/app_icon.dart';
 import '../design/parts/icon_action.dart';
 import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/motion.dart';
 import '../widgets/screen_body.dart';
 
 /// «Чатом керує бот» (F315): видно, доки він тут, і закрити смугу не можна — лише спинити чи
@@ -54,6 +55,7 @@ Widget? managerStrip(BuildContext context, OpenChat chat) {
             child: Text(bot.paused ? l10n.dutyBotResume : l10n.dutyBotPause),
           ),
           MenuAnchor(
+            animated: Motion.of(context).chat,
             consumeOutsideTap: true,
             semanticLabel: l10n.dutyBotMenu,
             menuChildren: <Widget>[

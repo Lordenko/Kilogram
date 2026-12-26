@@ -276,6 +276,10 @@ pub struct ChatRow {
     pub date: i32,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Скільки згадок нас ще не бачили.
+    pub mentions: u32,
+    /// Скільки реакцій на своє ще не бачили.
+    pub reactions: u32,
     /// Позначено непрочитаним руками.
     pub marked: bool,
     /// Закріплено.
@@ -450,6 +454,10 @@ pub struct Message {
     pub can_forward: bool,
     /// Можна закріпити чи відкріпити.
     pub can_pin: bool,
+    /// Є згадка нас чи реакція на своє, якої людина ще не бачила. Побачила — [`SceneAsk::Seen`].
+    ///
+    /// [`SceneAsk::Seen`]: crate::SceneAsk::Seen
+    pub stirs: bool,
     /// Реакції, опитування, звання автора.
     pub extra: MessageExtra,
 }
@@ -615,6 +623,8 @@ impl ChatRow {
             text: r.string(LINE_MAX)?,
             date: r.i32()?,
             unread: r.u32()?,
+            mentions: r.u32()?,
+            reactions: r.u32()?,
             marked: r.bool()?,
             pinned: r.bool()?,
             archived: r.bool()?,
@@ -636,7 +646,9 @@ impl ChatRow {
         body.push(code(&CONTENTS, &self.content)?);
         put_text(body, &self.text, LINE_MAX)?;
         body.extend(self.date.to_le_bytes());
-        body.extend(self.unread.to_le_bytes());
+        for count in [self.unread, self.mentions, self.reactions] {
+            body.extend(count.to_le_bytes());
+        }
         let flags = [
             self.marked,
             self.pinned,
@@ -868,6 +880,7 @@ impl Message {
             pinned: r.bool()?,
             can_forward: r.bool()?,
             can_pin: r.bool()?,
+            stirs: r.bool()?,
             extra: MessageExtra::read(r)?,
         };
         message.marks = read_marks(r, &message.text)?;
@@ -905,7 +918,7 @@ impl Message {
             put_text(body, &origin.name, LINE_MAX)?;
             body.extend(origin.chat.to_le_bytes());
         }
-        body.extend([self.pinned, self.can_forward, self.can_pin].map(u8::from));
+        body.extend([self.pinned, self.can_forward, self.can_pin, self.stirs].map(u8::from));
         self.extra.write(body)?;
         put_marks(body, &self.text, &self.marks)
     }
@@ -972,6 +985,8 @@ pub(crate) mod samples {
             text: "звіт.pdf".into(),
             date: 1_766_400_000,
             unread: 7,
+            mentions: 2,
+            reactions: 3,
             marked: true,
             pinned: false,
             archived: true,
@@ -1091,6 +1106,7 @@ pub(crate) mod samples {
             pinned: true,
             can_forward: false,
             can_pin: true,
+            stirs: true,
             extra: if content == Content::Poll {
                 crate::extra::samples::extra()
             } else {

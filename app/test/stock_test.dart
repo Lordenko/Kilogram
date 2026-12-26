@@ -16,6 +16,8 @@ import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:kilogram/src/widgets/search_field.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 const int _chat = 5;
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
 
@@ -519,6 +521,7 @@ void main() {
     });
 
     testWidgets('move while they are pointed at', (WidgetTester tester) async {
+      moves(on: true);
       final _Core core = await shown(tester, <StockDoc>[
         _doc(1, kind: MediaKind.vector),
         _doc(2),
@@ -535,6 +538,14 @@ void main() {
       await mouse.moveTo(tester.getCenter(cell(2)));
       await tester.pump();
       expect(core.asked, <String>['move 1', 'still 1']);
+      // Рух вимкнули: те, на що вказують, теж стоїть.
+      await mouse.moveTo(tester.getCenter(cell(1)));
+      await tester.pump();
+      core.asked.clear();
+      moves(on: false);
+      await tester.pump();
+      await tester.pump();
+      expect(core.asked, <String>['still 1']);
     });
 
     testWidgets('that did not come say why and are asked for again', (

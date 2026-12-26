@@ -5,6 +5,7 @@ import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/sparks.dart';
 import 'emoji.dart';
 import 'forwarded.dart' show ChatLinks;
 import 'scene.dart';
@@ -62,6 +63,8 @@ Widget? reactionRow(BuildContext context, MessageScene scene) {
         children: <Widget>[
           for (final Reaction reaction in reactions)
             _Chip(
+              key: ValueKey<ReactionMark>(reaction.mark),
+              message: message.id,
               reaction: reaction,
               look: look,
               tone: scene.tone,
@@ -80,21 +83,65 @@ Widget? reactionRow(BuildContext context, MessageScene scene) {
   );
 }
 
-class _Chip extends StatelessWidget {
+class _Chip extends StatefulWidget {
   const _Chip({
+    required this.message,
     required this.reaction,
     required this.look,
     required this.tone,
     required this.onTap,
+    super.key,
   });
 
+  /// На якому повідомленні.
+  final int message;
   final Reaction reaction;
   final Look look;
   final Tone tone;
   final VoidCallback? onTap;
 
   @override
+  State<_Chip> createState() => _ChipState();
+}
+
+class _ChipState extends State<_Chip> {
+  @override
+  void initState() {
+    super.initState();
+    // Щойно з'явилась; давня своя теж тут, але її ніхто не пускав.
+    if (widget.reaction.mine) {
+      _land(launched: true);
+    }
+  }
+
+  @override
+  void didUpdateWidget(_Chip old) {
+    super.didUpdateWidget(old);
+    if (widget.reaction.mine &&
+        !old.reaction.mine &&
+        widget.message == old.message) {
+      _land(launched: false);
+    }
+  }
+
+  /// Після кадру: доти свого місця ще немає.
+  void _land({required bool launched}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final RenderObject? box = mounted ? context.findRenderObject() : null;
+      if (box is RenderBox) {
+        Sparks.of(context)?.land(
+          widget.message,
+          widget.reaction.mark.emoji,
+          box.localToGlobal(Offset(16, box.size.height / 2)),
+          launched: launched,
+        );
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final _Chip(:Reaction reaction, :Look look, :Tone tone, :onTap) = widget;
     final bool mine = reaction.mine;
     final TextStyle style = look.text(
       TextRole.messageDate,

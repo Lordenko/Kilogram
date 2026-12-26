@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
+import 'package:kilogram/src/chats/wardrobe.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/screens/chat_view.dart';
@@ -313,6 +316,43 @@ void main() {
       expect(_view(tester).chat.info, isNull);
     });
   }
+
+  testWidgets('a wallpaper photo goes with its chat', (
+    WidgetTester tester,
+  ) async {
+    const Wall wall = Wall(id: 5, photo: true);
+    final _Core core = await _open(tester, _range(1, 200));
+    final Wardrobe wardrobe = _view(tester).chat.wardrobe;
+    // Пікселі розбирає рушій, поза вдаваним часом: кілька обертів туди й назад.
+    Future<void> arrive(CoreEvent event) async {
+      core.emit(event);
+      for (int turn = 0; turn < 20; turn++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+    }
+
+    final WallArrived photo = WallArrived(
+      5,
+      Pixels(width: 1, height: 1, rgba: Uint8List(4)),
+    );
+    await _emit(
+      tester,
+      core,
+      const SceneChanged(DressChanged(_chat, wall: wall)),
+    );
+    await arrive(SceneChanged(photo));
+    expect(wardrobe.pictureOf(wall), isNotNull);
+    await _leave(tester, core);
+    expect(wardrobe.pictureOf(wall), isNotNull);
+    await _emit(tester, core, const ChatForgotten(_chat, 0));
+    expect(wardrobe.pictureOf(wall), isNull);
+    // Запізніле — теж нікуди.
+    await arrive(SceneChanged(photo));
+    expect(wardrobe.pictureOf(wall), isNull);
+  });
 
   testWidgets('a chat forgotten while it opens is not kept again', (
     WidgetTester tester,

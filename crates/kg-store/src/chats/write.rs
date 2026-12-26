@@ -1,9 +1,10 @@
 //! Запис: зміни від сервера, черга надсилання, строки.
 
+use super::stirs::STIRS;
 use super::{
     BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Draft, Extra, File, Forward,
     Load, MediaId, Message, NO_FACE, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Photo, Room,
-    Snapshot, StoreError, SyncState, Touched, Transaction, Waiting, message_flags, params,
+    Snapshot, Stirs, StoreError, SyncState, Touched, Transaction, Waiting, message_flags, params,
     peer_flags, secret_id,
 };
 
@@ -423,11 +424,15 @@ impl Writer<'_> {
             Change::Heard { chat, ids } => {
                 for id in ids {
                     self.heard(*chat, *id, true)?;
+                    self.seen(*chat, *id)?;
                 }
                 Ok(())
             }
-            Change::HeardHere { chat, id } => {
-                if self.heard(*chat, *id, false)? {
+            Change::HeardHere { chat, id } | Change::SeenHere { chat, id } => {
+                // Прослухане голосове — ще й побачена в ньому згадка: сервер їх не розрізняє.
+                let heard =
+                    matches!(change, Change::HeardHere { .. }) && self.heard(*chat, *id, false)?;
+                if self.seen(*chat, *id)? || heard {
                     self.tx
                         .prepare_cached("INSERT OR IGNORE INTO tg_heard VALUES (?1, ?2, ?3)")?
                         .execute(params![self.space, chat, id])?;
@@ -494,7 +499,13 @@ impl Writer<'_> {
                 }
                 Ok(())
             }
-            Change::Reactions { chat, id, min, all } => self.reacted(*chat, *id, *min, all),
+            Change::Reactions {
+                chat,
+                id,
+                min,
+                all,
+                fresh,
+            } => self.reacted(*chat, *id, (*min, all), *fresh),
             Change::Guarded { chat, on } => self.guarded(*chat, *on),
             Change::Detail {
                 chat,
@@ -796,20 +807,36 @@ impl Writer<'_> {
         let old = self.dialog(chat)?;
         self.touched.unsure.remove(&chat);
         // Повідомлення, новіші за названі сервером, прийшли, поки він відповідав.
-        let (highest, extra) = self
+        let (highest, extra, stirs) = self
             .tx
             .prepare_cached(
-                "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?3 AND id > ?4)
+                "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?3 AND id > ?4),
+                     count(*) FILTER (WHERE id > ?3 AND flags & ?5 <> 0),
+                     count(*) FILTER (WHERE id > ?3 AND flags & ?6 <> 0)
              FROM tg_message WHERE space = ?1 AND chat = ?2",
             )?
-            .query_row(params![self.space, chat, new.top, new.read_in], |r| {
-                Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?))
-            })?;
+            .query_row(
+                params![
+                    self.space,
+                    chat,
+                    new.top,
+                    new.read_in,
+                    message_flags::MENTION,
+                    message_flags::STIRRED
+                ],
+                |r| {
+                    let later = Stirs {
+                        mentions: r.get(2)?,
+                        reactions: r.get(3)?,
+                    };
+                    Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?, later))
+                },
+            )?;
         self.tx
             .prepare_cached(
                 "UPDATE tg_dialog SET top = ?3, counted = ?4, read_in = ?5,
                      read_out = max(read_out, ?6), told = max(told, ?5), unread = ?7, marked = ?8,
-                     archived = ?9, blank = 0,
+                     archived = ?9, blank = 0, mentions = ?11, reactions = ?12,
                      guest = guest AND EXISTS (SELECT 1 FROM tg_peer p
                          WHERE p.space = ?1 AND p.id = ?2 AND p.flags & ?10 <> 0)
                  WHERE space = ?1 AND chat = ?2",
@@ -825,6 +852,8 @@ impl Writer<'_> {
                 new.marked,
                 new.archived,
                 super::peer_flags::HIDDEN,
+                new.stirs.mentions.saturating_add(stirs.mentions),
+                new.stirs.reactions.saturating_add(stirs.reactions),
             ])?;
         self.pin(chat, new.pinned)?;
         // Прочитане без зв'язку сервер ще не знає.
@@ -853,7 +882,8 @@ impl Writer<'_> {
                    (SELECT 1 FROM tg_outbox o WHERE o.space = ?1 AND o.chat = ?2)";
         if self.tx.prepare_cached(sql)?.execute([self.space, chat])? == 0 {
             let sql =
-                "UPDATE tg_dialog SET top = 0, counted = 0, unread = 0, marked = 0, pinned = 0
+                "UPDATE tg_dialog SET top = 0, counted = 0, unread = 0, marked = 0, pinned = 0,
+                           mentions = 0, reactions = 0, scene = x''
                        WHERE space = ?1 AND chat = ?2";
             self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
         }
@@ -961,12 +991,13 @@ impl Writer<'_> {
     /// стане «ще не відкритим» (U28).
     fn once(&self, m: &Message) -> Result<(u32, String), StoreError> {
         const NEW: u32 = message_flags::OPENABLE | message_flags::WHOLE;
-        let spent = m.flags & !NEW | message_flags::SPENT;
-        if m.flags & message_flags::UNHEARD != 0 {
-            return Ok((self.unheard(m)?, m.detail.clone()));
+        let now = self.unseen_in(m)?;
+        let spent = now & !NEW | message_flags::SPENT;
+        if now & message_flags::UNHEARD != 0 {
+            return Ok((self.unheard(m, now)?, m.detail.clone()));
         }
-        if m.flags & message_flags::ONE_TIME == 0 {
-            return Ok((m.flags, m.detail.clone()));
+        if now & message_flags::ONE_TIME == 0 {
+            return Ok((now, m.detail.clone()));
         }
         let sql = "SELECT flags, detail FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3
                        AND flags & ?4 != 0";
@@ -995,28 +1026,30 @@ impl Writer<'_> {
         {
             return Ok((spent, m.detail.clone()));
         }
-        Ok((m.flags, m.detail.clone()))
+        Ok((now, m.detail.clone()))
     }
 
     /// Те саме про голосове: сервер, що ще не знає про прослухане, називає його новим. Своє, якого
-    /// він щойно не бачив, у нас без позначки лише тому, що про неї ще ніхто не сказав.
-    fn unheard(&self, m: &Message) -> Result<u32, StoreError> {
+    /// він щойно не бачив, у нас без позначки лише тому, що про неї ще ніхто не сказав. У черзі
+    /// «побачено» своє буває лише через реакцію на нього: співрозмовник його ще не слухав.
+    fn unheard(&self, m: &Message, flags: u32) -> Result<u32, StoreError> {
         let heard: bool = self
             .tx
             .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3)
+                "SELECT NOT ?5 AND EXISTS (SELECT 1 FROM tg_heard
+                                           WHERE space = ?1 AND chat = ?2 AND id = ?3)
                      OR EXISTS (SELECT 1 FROM tg_message
                                 WHERE space = ?1 AND chat = ?2 AND id = ?3 AND file > 0
                                     AND flags & ?4 = 0)",
             )?
             .query_row(
-                params![self.space, m.chat, m.id, message_flags::UNHEARD],
+                params![self.space, m.chat, m.id, message_flags::UNHEARD, m.out],
                 |r| r.get(0),
             )?;
         Ok(if heard {
-            m.flags & !message_flags::UNHEARD
+            flags & !message_flags::UNHEARD
         } else {
-            m.flags
+            flags
         })
     }
 
@@ -1052,14 +1085,12 @@ impl Writer<'_> {
         let (quote, (flags, detail)) = (self.quote(m)?, self.once(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         let (origin, name) = m.origin.as_ref().map(|o| (o.peer, &o.name)).unzip();
-        let sql = "SELECT flags & ?4 <> ?5 & ?4 FROM tg_message
-                   WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let place_of = params![self.space, m.chat, m.id, message_flags::PINNED, flags];
-        if self
+        let sql = "SELECT flags FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
+        let old: u32 = self
             .tx
             .prepare_cached(sql)?
-            .query_row(place_of, |r| r.get(0))?
-        {
+            .query_row(params![self.space, m.chat, m.id], |r| r.get(0))?;
+        if (old ^ flags) & message_flags::PINNED != 0 {
             self.touched.pins.insert(m.chat);
         }
         if let Some(file) = file {
@@ -1088,6 +1119,9 @@ impl Writer<'_> {
         self.extra(m)?;
         self.touch(m.chat, m.id);
         let topic = self.rooms(m)?.1.map_or(0, |room| room.topic);
+        if (old ^ flags) & STIRS != 0 {
+            self.doubt_stirs(m.chat, topic);
+        }
         self.settle_topic(m.chat, topic);
         Ok(())
     }
@@ -1258,6 +1292,9 @@ impl Writer<'_> {
         if !m.out && m.id > known.read_in && m.id > known.counted {
             self.set_unread(room, known.unread.saturating_add(1))?;
         }
+        if m.id > known.counted {
+            self.stirred(room, m.flags)?;
+        }
         Ok(())
     }
 
@@ -1337,6 +1374,7 @@ impl Writer<'_> {
             if let Some(chat) = chat {
                 self.touch(chat, *id);
             }
+            self.seen_common(*id)?;
         }
         Ok(())
     }
@@ -1359,18 +1397,19 @@ impl Writer<'_> {
     }
 
     pub(super) fn remove(&mut self, chat: i64, id: i32) -> Result<(), StoreError> {
-        let sql = "SELECT topic, joined, threaded, out, flags & ?4 <> 0 FROM tg_message
+        let sql = "SELECT topic, joined, threaded, out, flags FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let row: Option<(i32, bool, bool, bool, bool)> = self
+        let row: Option<(i32, bool, bool, bool, u32)> = self
             .tx
             .prepare_cached(sql)?
-            .query_row(params![self.space, chat, id, message_flags::PINNED], |r| {
+            .query_row(params![self.space, chat, id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?;
-        let Some((topic, joined, threaded, out, pinned)) = row else {
+        let Some((topic, joined, threaded, out, flags)) = row else {
             return Ok(());
         };
+        self.stir((chat, topic), flags, -1)?;
         let whole = Room::from(chat);
         let room = Room { chat, topic };
         let rooms = [
@@ -1388,7 +1427,7 @@ impl Writer<'_> {
         self.touched.messages.remove(&(chat, id.into()));
         self.touched.gone.insert((chat, id.into()));
         self.touched.list = true;
-        if pinned {
+        if flags & message_flags::PINNED != 0 {
             self.touched.pins.insert(chat);
         }
         self.settling.insert(whole);

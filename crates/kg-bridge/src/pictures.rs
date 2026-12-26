@@ -13,17 +13,18 @@ use std::time::{Duration, Instant};
 
 use kg_ipc::{
     FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX, PanelAsk,
-    PictureOf, PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, ToCore,
+    PictureOf, PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, SceneAsk, ToCore,
 };
 use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
+use crate::api::scene::{SceneInfo, WallPhotoInfo};
 use crate::api::{
     CacheInfo, CacheKind, CacheLimit, CacheShare, FaceInfo, FileTroubleWhy, FromCore, MovedInfo,
     MovingInfo, OnceInfo, PickedInfo, PickedLook, PictureInfo, PictureKind,
 };
 use crate::client::{EMPTY, send};
 use crate::frb_generated::StreamSink;
-use crate::{films, moving, once, play};
+use crate::{films, moving, once, play, scene};
 
 /// Найдовша сторона картинки в чаті, доки Dart не сказав, у якій її видно, і найдовша взагалі.
 const SMALL: u32 = 960;
@@ -48,6 +49,9 @@ type Key = (i64, i64, bool);
 /// Картинки, яких чекає Dart, і найдовша сторона, в якій їх видно, — в пікселях екрана: більші лише
 /// їли б пам'ять (`AUDIT.md` D260). Ядро про це не знає.
 static WANTED: Mutex<BTreeMap<Key, u32>> = Mutex::new(BTreeMap::new());
+
+/// Шпалери, фото яких чекає Dart, і найдовша сторона: розмиті просять маленькими.
+static WALLS: Mutex<BTreeMap<i64, u32>> = Mutex::new(BTreeMap::new());
 
 /// Найдовша сторона аватара на екрані.
 static FACE_SIDE: AtomicU32 = AtomicU32::new(FACE);
@@ -81,6 +85,11 @@ enum Job {
     Face {
         chat: i64,
         photo: i64,
+        bytes: Vec<u8>,
+    },
+    Wall {
+        wall: i64,
+        side: u32,
         bytes: Vec<u8>,
     },
 }
@@ -226,9 +235,23 @@ pub(crate) fn show_face(chat: i64, side: u32, tapped: bool) {
     send(&ToCore::File(FileAsk::Face { chat, need }));
 }
 
+/// Просить фото шпалер зі стороною до `side`.
+pub(crate) fn show_wall(wall: i64, side: u32) {
+    lock(&WALLS).insert(wall, side.clamp(1, FULL));
+    send(&ToCore::Scene(SceneAsk::Photo { wall }));
+}
+
+/// Фото, якого вже не чекають, не розбираємо.
+pub(crate) fn hear_wall(wall: i64, bytes: Vec<u8>) {
+    if let Some(side) = lock(&WALLS).remove(&wall) {
+        job(Job::Wall { wall, side, bytes });
+    }
+}
+
 /// Чат почато спочатку: на що чекали, могло вже й не прийти.
 pub(crate) fn forget() {
     lock(&WANTED).clear();
+    lock(&WALLS).clear();
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -525,6 +548,15 @@ impl Worker {
                 let face = face((chat, photo), &bytes);
                 self.tell(|event| event.face = Some(face));
             }
+            Job::Wall { wall, side, bytes } => {
+                let photo = wall_photo(wall, side, &bytes);
+                self.tell(|event| {
+                    event.scene = Some(SceneInfo {
+                        photo: Some(photo),
+                        ..scene::EMPTY
+                    });
+                });
+            }
             Job::Send(sending) => {
                 let mut picked = std::mem::take(&mut self.picked);
                 let photos = sending.photos.iter();
@@ -685,6 +717,18 @@ fn face((chat, photo): (i64, i64), bytes: &[u8]) -> FaceInfo {
         height: picture.height(),
         rgba: picture.into_rgba(),
         trouble: None,
+    }
+}
+
+/// Шпалери — теж чужа картинка, і стікером вони не бувають.
+fn wall_photo(wall: i64, side: u32, bytes: &[u8]) -> WallPhotoInfo {
+    let picture = caught(|| kg_media::decode(bytes, &Limits::RECEIVED));
+    let picture = picture.map(|picture| picture.fit(side)).ok();
+    WallPhotoInfo {
+        wall,
+        width: picture.as_ref().map_or(0, Picture::width),
+        height: picture.as_ref().map_or(0, Picture::height),
+        rgba: picture.map(Picture::into_rgba).unwrap_or_default(),
     }
 }
 
@@ -914,6 +958,18 @@ mod tests {
         for wrong in [&square(1000)[..], sticker, b"nothing"] {
             let info = face((5, 7), wrong);
             assert!(info.trouble.is_some() && info.rgba.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_wall_is_a_photo_no_larger_than_asked() {
+        let picture = Picture::from_frame(400, 200, vec![200; 400 * 200 * 4]).unwrap();
+        let photo = wall_photo(5, 100, &picture.to_jpeg(80).unwrap());
+        assert_eq!((photo.wall, photo.width, photo.height), (5, 100, 50));
+        let sticker = include_bytes!("../../../fuzz/seeds/stickers/opaque.webp");
+        for wrong in [&sticker[..], b"nothing"] {
+            let photo = wall_photo(5, 100, wrong);
+            assert!(photo.width == 0 && photo.rgba.is_empty());
         }
     }
 }

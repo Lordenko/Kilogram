@@ -28,6 +28,7 @@ mod look;
 mod marks;
 mod panel;
 mod play;
+mod scene;
 mod schema;
 mod search;
 mod system;
@@ -73,6 +74,10 @@ pub use play::{
     CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILM_RATE, FILM_SIDE_MAX, FILMS, LEVEL_MAX,
     MediaKind, PlayAsk, PlayNews, PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave,
     unpack_wave,
+};
+pub use scene::{
+    COLORS_MAX, ChatTheme, Motion, OUTFITS_MAX, PRESENCE_MAX, Paint, Presence, SCENE_MAX, Scene,
+    SceneAsk, SceneNews, THEME_NAME_MAX, WALL_PHOTO_MAX, Wall, Wearing, motion_off,
 };
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
@@ -135,6 +140,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("panel.rs"));
     hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("warm.rs"));
+    hash = fnv(hash, include_bytes!("scene.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

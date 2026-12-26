@@ -2,6 +2,7 @@
 //! кілька масивів, і кожна відповідь приходить одразу.
 
 mod faces;
+mod walls;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -168,6 +169,19 @@ impl Bench {
                 };
                 self.files.passed(job, passed);
             }
+            Do::Net(Piece::Wall { job, file }) => {
+                self.say(format!("get wall {}", file.file));
+                let passed = if self.flood {
+                    Passed::Later(Duration::from_secs(9))
+                } else {
+                    Passed::Got {
+                        bytes: self.server.clone(),
+                        fresh: None,
+                        seconds: 0,
+                    }
+                };
+                self.files.passed(job, passed);
+            }
             Do::Net(Piece::Put {
                 job, part, bytes, ..
             }) => {
@@ -234,6 +248,10 @@ impl Bench {
                 self.files.outcome(job, outcome);
             }
             Do::Tell(news) => self.hear(news),
+            Do::Hang(SceneNews::Photo { wall, data }) => {
+                self.say(format!("wall {wall} {}", data.len()));
+            }
+            Do::Hang(_) => panic!("unexpected news"),
             Do::Work(Work::Uploaded { random, file }) => {
                 self.say(format!("uploaded {random} {} {}", file.parts, file.big));
             }
@@ -350,6 +368,15 @@ impl Bench {
                     dc: 2,
                     hash: 3,
                     data: data.clone(),
+                })
+            })),
+            Shelf::Wall(wall) => Shelved::Wall((wall > 0).then(|| {
+                Box::new(WallFile {
+                    file: wall * 10,
+                    hash: 1,
+                    reference: vec![1],
+                    dc: 2,
+                    thumb: String::new(),
                 })
             })),
             Shelf::KeepFace { .. } if self.full => Shelved::Failed(FileTrouble::NoSpace),

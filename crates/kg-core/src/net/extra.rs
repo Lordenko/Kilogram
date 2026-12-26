@@ -55,6 +55,16 @@ pub(super) fn reactions(raw: &enums::MessageReactions) -> (bool, Vec<Reaction>) 
     (raw.min, all.take(REACTIONS_MAX).collect())
 }
 
+/// Чи є серед реакцій такі, яких автор повідомлення ще не бачив.
+pub(super) fn stirred(raw: &enums::MessageReactions) -> bool {
+    let enums::MessageReactions::Reactions(raw) = raw;
+    let fresh = |one: &enums::MessagePeerReaction| {
+        let enums::MessagePeerReaction::Reaction(one) = one;
+        one.unread
+    };
+    raw.recent_reactions.iter().flatten().any(fresh)
+}
+
 pub(super) fn poll(raw: &enums::Poll, results: &enums::PollResults) -> Poll {
     let enums::Poll::Poll(raw) = raw;
     let text = |text: &enums::TextWithEntities| {

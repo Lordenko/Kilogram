@@ -27,6 +27,7 @@ pub(crate) use self::duty::Manager;
 pub(crate) use self::duty::{
     Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Postponed,
 };
+pub(crate) use self::scene::{SceneTold, SceneWork};
 use self::search::Searching;
 pub(crate) use self::search::{Found, Search, SearchWork};
 pub(crate) use self::stock::{Origin, Query, StockTold, StockWork, Then};
@@ -36,9 +37,11 @@ use self::talk::{Talk, reply_to};
 use super::files::Uploaded;
 use super::marks;
 use super::parse::{self, bare};
+use super::scene as look;
 use super::secret::{self, SecretWork};
 
 mod duty;
+mod scene;
 mod search;
 pub(super) mod stock;
 mod talk;
@@ -119,6 +122,8 @@ pub(crate) enum Work {
     Duty(DutyWork),
     /// Набори, улюблені, збережені GIF, власні емодзі й пошук.
     Stock(StockWork),
+    /// Вигляд чату й скільки людей у мережі.
+    Scene(SceneWork),
 }
 
 /// Яку частину історії забрати.
@@ -191,6 +196,8 @@ pub(crate) enum Told {
     Duty(Box<DutyTold>),
     /// Панель стікерів і GIF.
     Stock(Box<StockTold>),
+    /// Хто в мережі й вигляд чату.
+    Scene(Box<SceneTold>),
 }
 
 /// Що саме спитано. За цим розбирається відповідь.
@@ -292,6 +299,7 @@ impl Work {
             Self::Talk(work) => work.kind(),
             Self::Duty(work) => work.kind(),
             Self::Stock(work) => work.kind(),
+            Self::Scene(work) => work.kind(),
             _ => Kind::Other,
         }
     }
@@ -646,6 +654,9 @@ impl Sync {
                     return;
                 }
             }
+            Work::Scene(new) => self
+                .works
+                .retain(|q| !matches!(&q.work, Work::Scene(old) if new.replaces(old))),
             Work::Edit { .. }
             | Work::Delete { .. }
             | Work::Opened(_)
@@ -1156,6 +1167,7 @@ impl Sync {
             Work::Talk(work) => return self.talk_request(work),
             Work::Duty(work) => return self.duty_request(work),
             Work::Stock(work) => return self.stock_request(work),
+            Work::Scene(work) => return self.scene_request(work),
             Work::Typing(room) => functions::messages::SetTyping {
                 peer: self.input(room.chat)?,
                 top_msg_id: (room.topic != 0).then_some(room.topic),
@@ -1564,6 +1576,7 @@ impl Sync {
                 }
                 other
                     if self.overhear(other)
+                        || self.overhear_scene(other)
                         || self.overhear_duty(other)
                         || self.overhear_stock(other) => {}
                 other => {
@@ -1585,7 +1598,13 @@ impl Sync {
         }
     }
 
+    /// Людина, про яку сказали поза чатами: ми самі.
+    pub(super) fn know(&mut self, user: &enums::User) {
+        self.peers(std::slice::from_ref(user), &[]);
+    }
+
     fn peers(&mut self, users: &[enums::User], chats: &[enums::Chat]) {
+        self.saw(users.iter().filter_map(look::seen));
         let users = users.iter().filter_map(parse::user);
         for peer in users.chain(chats.iter().filter_map(parse::chat)) {
             let (chat, hash, hidden) = (peer.id, peer.hash, peer.flags & peer_flags::HIDDEN != 0);
@@ -1670,6 +1689,7 @@ impl Sync {
             }
             (Work::Duty(work), Ok(body)) => return self.duty_done(work, &body),
             (Work::Stock(work), Ok(body)) => return self.stock_done(work, &body),
+            (Work::Scene(work), Ok(body)) => return self.scene_done(work, &body),
             (_, Ok(_)) => return self.done(&queued.work),
             (_, Err(e)) => Some(e),
         };
@@ -1846,6 +1866,13 @@ impl Sync {
             Work::Stock(work) => return self.stock_failed(work, why, wait),
             Work::Duty(work) => {
                 self.duty_failed(work, why);
+                match work.blamed() {
+                    Some(chat) => (chat, 0),
+                    None => return,
+                }
+            }
+            Work::Scene(work) => {
+                self.scene_failed(work);
                 match work.blamed() {
                     Some(chat) => (chat, 0),
                     None => return,

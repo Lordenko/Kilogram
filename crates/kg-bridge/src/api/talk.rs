@@ -132,6 +132,8 @@ pub struct MessageMore {
     pub reactions: Vec<ReactionInfo>,
     /// Опитування.
     pub poll: Option<PollInfo>,
+    /// Тут є згадка чи реакція, якої людина ще не бачила: [`saw_stir`](super::scene::saw_stir).
+    pub stirs: bool,
 }
 
 /// Те саме, що `kg_ipc::Origin`.
@@ -177,6 +179,10 @@ pub struct ChatRowMore {
     pub trust: TrustKind,
     /// Так само.
     pub photo: i64,
+    /// Скільки разів тут згадали людину, а вона ще не бачила.
+    pub mentions: u32,
+    /// Скільки реакцій на її повідомлення вона ще не бачила.
+    pub reactions: u32,
 }
 
 /// Те саме, що `kg_ipc::TopicInfo`.
@@ -223,6 +229,10 @@ pub struct TopicRowInfo {
     pub date: i32,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Як у [`ChatRowMore`].
+    pub mentions: u32,
+    /// Так само.
+    pub reactions: u32,
     /// Уривок чернетки; порожній — її немає.
     pub draft: String,
 }

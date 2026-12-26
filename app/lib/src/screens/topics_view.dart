@@ -290,6 +290,11 @@ class _TopicsViewState extends State<TopicsView> {
     date: row.date,
     unread: row.unread,
     pinned: row.info.pinned,
-    more: ChatRowMore(muted: row.info.muted, draft: row.draft),
+    more: ChatRowMore(
+      muted: row.info.muted,
+      draft: row.draft,
+      mentions: row.mentions,
+      reactions: row.reactions,
+    ),
   );
 }

@@ -1932,5 +1932,133 @@
   "emojiSymbols": "Symbols",
   "@emojiSymbols": {"description": "Group of emoji."},
   "emojiFlags": "Flags",
-  "@emojiFlags": {"description": "Group of emoji."}
+  "@emojiFlags": {"description": "Group of emoji."},
+
+  "presenceOnline": "online",
+  "@presenceOnline": {"description": "Status of a person who is using Telegram now; lower case, under the name."},
+  "presenceNow": "last seen just now",
+  "@presenceNow": {"description": "As presenceOnline: less than a minute ago."},
+  "presenceMinutes": "{count, plural, one{last seen {count} minute ago} other{last seen {count} minutes ago}}",
+  "@presenceMinutes": {
+    "description": "As presenceOnline.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "presenceToday": "last seen today at {time}",
+  "@presenceToday": {
+    "description": "As presenceOnline; time is 14:05.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "presenceYesterday": "last seen yesterday at {time}",
+  "@presenceYesterday": {
+    "description": "As presenceOnline; time is 14:05.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "presenceDate": "last seen {date}",
+  "@presenceDate": {
+    "description": "As presenceOnline; date is 24/12/2026.",
+    "placeholders": {"date": {"type": "String"}}
+  },
+  "presenceRecently": "last seen recently",
+  "@presenceRecently": {"description": "As presenceOnline; the person hides the exact time."},
+  "presenceWeek": "last seen within a week",
+  "@presenceWeek": {"description": "As presenceRecently."},
+  "presenceMonth": "last seen within a month",
+  "@presenceMonth": {"description": "As presenceRecently."},
+  "presenceLong": "last seen a long time ago",
+  "@presenceLong": {"description": "As presenceRecently."},
+  "presenceBot": "bot",
+  "@presenceBot": {"description": "Status under the name of a bot."},
+  "presenceMembers": "{count, plural, one{{count} member} other{{count} members}}",
+  "@presenceMembers": {
+    "description": "Under the name of a group.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "presenceSubscribers": "{count, plural, one{{count} subscriber} other{{count} subscribers}}",
+  "@presenceSubscribers": {
+    "description": "Under the name of a channel.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "presenceCrowd": "{members}, {count} online",
+  "@presenceCrowd": {
+    "description": "Under the name of a group; members is presenceMembers.",
+    "placeholders": {"members": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "chatMentions": "{count, plural, one{{count} mention of you} other{{count} mentions of you}}",
+  "@chatMentions": {
+    "description": "For a screen reader: unread mentions in a chat of the list.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "chatStirReactions": "{count, plural, one{{count} new reaction} other{{count} new reactions}}",
+  "@chatStirReactions": {
+    "description": "For a screen reader: unseen reactions to your messages in a chat of the list.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "chatUnreadLine": "Unread messages",
+  "@chatUnreadLine": {"description": "Line in a chat above the first message that was not read when the chat was opened."},
+  "dressTitle": "Look of the chat",
+  "@dressTitle": {"description": "Menu entry and title of the sheet with chat themes and wallpapers."},
+  "dressHint": "Both of you see the theme. Only you see the wallpaper.",
+  "@dressHint": {"description": "Under the title of dressTitle in a chat with a person."},
+  "dressHintOwn": "Only you see the wallpaper.",
+  "@dressHintOwn": {"description": "As dressHint, where themes are not available."},
+  "dressThemes": "Themes",
+  "@dressThemes": {"description": "Heading in the sheet dressTitle."},
+  "dressWalls": "Wallpapers",
+  "@dressWalls": {"description": "Heading in the sheet dressTitle."},
+  "dressNoTheme": "No theme",
+  "@dressNoTheme": {"description": "Choice in the sheet dressTitle."},
+  "dressNoWall": "No wallpaper",
+  "@dressNoWall": {"description": "Choice in the sheet dressTitle."},
+  "dressTheme": "Theme {emoji}",
+  "@dressTheme": {
+    "description": "Name of a theme for a screen reader.",
+    "placeholders": {"emoji": {"type": "String"}}
+  },
+  "dressWall": "Wallpaper {number}",
+  "@dressWall": {
+    "description": "Name of a wallpaper for a screen reader; they have no names of their own.",
+    "placeholders": {"number": {"type": "int"}}
+  },
+  "dressWallPhoto": "Wallpaper {number}: photo",
+  "@dressWallPhoto": {
+    "description": "As dressWall.",
+    "placeholders": {"number": {"type": "int"}}
+  },
+  "dressTheirs": "The other person chose the wallpaper.",
+  "@dressTheirs": {"description": "In the sheet dressTitle."},
+  "dressBoth": "Show to the other person too",
+  "@dressBoth": {"description": "Switch in the sheet dressTitle: the wallpaper is set for both."},
+  "dressBothHint": "Telegram Premium only",
+  "@dressBothHint": {"description": "Under dressBoth."},
+  "dressFailed": "Could not load themes and wallpapers.",
+  "@dressFailed": {"description": "In the sheet dressTitle."},
+  "dressRetry": "Try again",
+  "@dressRetry": {"description": "Button after dressFailed."},
+  "motionTitle": "Motion",
+  "@motionTitle": {"description": "Section of the look settings with switches for animations."},
+  "motionHint": "Indicators and warnings stay where they are, they just do not move.",
+  "@motionHint": {"description": "Under motionTitle."},
+  "motionCalm": "The system asks for less motion, so everything stands still.",
+  "@motionCalm": {"description": "Instead of motionHint, when the desktop asks to reduce motion."},
+  "motionAll": "Animations",
+  "@motionAll": {"description": "Switch: everything that moves."},
+  "motionStickers": "Stickers and GIFs",
+  "@motionStickers": {"description": "Switch under motionAll."},
+  "motionEmoji": "Reactions and emoji",
+  "@motionEmoji": {"description": "Switch under motionAll: flying reactions and effects over the chat."},
+  "motionChat": "Chats",
+  "@motionChat": {"description": "Switch under motionAll: transitions, new and deleted messages."},
+  "motionCalls": "Calls",
+  "@motionCalls": {"description": "Switch under motionAll."},
+  "noticeMore": "{count, plural, one{{count} more notice} other{{count} more notices}}",
+  "@noticeMore": {
+    "description": "Under the most important notice above the list of chats.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "noticeExpand": "Expand",
+  "@noticeExpand": {"description": "Button: show the whole notice and the rest of them."},
+  "noticeCollapse": "Collapse",
+  "@noticeCollapse": {"description": "Button: back to one short notice."},
+  "messageSelected": "Selected",
+  "@messageSelected": {"description": "For a screen reader: the message is among the selected ones."}
 }

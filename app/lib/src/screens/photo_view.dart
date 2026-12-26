@@ -15,6 +15,7 @@ import '../core/full_screen.dart';
 import '../design/generated.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/photo_zoom.dart';
 import '../widgets/window_layer.dart';
 import 'film_view.dart';
 
@@ -126,13 +127,27 @@ class _PhotoViewState extends State<PhotoView> {
       _chat.pictures,
       FullScreen.instance,
     ]),
-    builder: (BuildContext context, _) => switch (_chat.viewed) {
-      final Message message => _layer(context, message),
-      null => const SizedBox.shrink(),
+    builder: (BuildContext context, _) {
+      final Message? message = _chat.viewed;
+      final Media? media = message?.file;
+      return PhotoZoom(
+        pictures: _chat.pictures,
+        id: message?.id,
+        ratio: media == null ? 1 : photoPlace(media).ratio,
+        // Стерте, поки на нього дивились, зникає одразу, а секретне — завжди.
+        leaves: (int id) =>
+            _chat.kind != ChatKind.secret && _chat.window[id] != null,
+        builder: (BuildContext context, Widget Function(Widget) fly) =>
+            _layer(context, message!, fly),
+      );
     },
   );
 
-  Widget _layer(BuildContext context, Message message) {
+  Widget _layer(
+    BuildContext context,
+    Message message,
+    Widget Function(Widget picture) fly,
+  ) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final bool film = message.file?.kind.isFilm ?? false;
     final bool copies = _chat.canCopy(message);
@@ -199,7 +214,7 @@ class _PhotoViewState extends State<PhotoView> {
               key: ValueKey<int>(message.id),
               child: film
                   ? FilmStage(chat: _chat, message: message)
-                  : _photo(l10n, message),
+                  : _photo(l10n, message, fly),
             ),
             for (final int step in const <int>[-1, 1]) ?_arrow(l10n, step),
           ],
@@ -208,7 +223,11 @@ class _PhotoViewState extends State<PhotoView> {
     );
   }
 
-  Widget _photo(AppLocalizations l10n, Message message) {
+  Widget _photo(
+    AppLocalizations l10n,
+    Message message,
+    Widget Function(Widget picture) fly,
+  ) {
     final Pictures pictures = _chat.pictures;
     final int id = message.id;
     return Stack(
@@ -218,11 +237,13 @@ class _PhotoViewState extends State<PhotoView> {
           excludeFromSemantics: true,
           onDoubleTapDown: (TapDownDetails tap) => _tapped = tap.localPosition,
           onDoubleTap: _toggleZoom,
-          child: InteractiveViewer(
-            transformationController: _zoom,
-            maxScale: _maxScale,
-            child: SizedBox.expand(
-              child: MessagePicture(pictures: pictures, id: id, full: true),
+          child: fly(
+            InteractiveViewer(
+              transformationController: _zoom,
+              maxScale: _maxScale,
+              child: SizedBox.expand(
+                child: MessagePicture(pictures: pictures, id: id, full: true),
+              ),
             ),
           ),
         ),

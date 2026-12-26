@@ -14,12 +14,15 @@ import '../design/parts/avatar.dart';
 import '../design/parts/settings.dart';
 import '../design/parts/trust_badge.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/sparks.dart';
 import '../widgets/screen_body.dart';
 import '../widgets/sheet_layer.dart';
 import 'ask_panel.dart';
+import 'chat_status.dart';
 import 'chat_texts.dart';
 import 'duty_strips.dart';
 import 'later_sheet.dart';
+import 'outfit_sheet.dart';
 import 'poll_maker.dart';
 import 'stock_actions.dart';
 
@@ -56,6 +59,7 @@ class ChatSheets extends StatelessWidget {
       DelaySheet() => (l10n.dutyDelay, <Widget>[DelayPicker(chat: chat)]),
       KitSheet() => (l10n.stockSet, <Widget>[KitView(chat: chat)]),
       PollSheet() => (l10n.dutyPollNew, <Widget>[PollMaker(chat: chat)]),
+      OutfitSheet() => (l10n.dressTitle, <Widget>[OutfitPicker(chat: chat)]),
       PollCloseSheet(:final int id) => (
         l10n.dutyPollClose,
         <Widget>[
@@ -116,6 +120,7 @@ class ChatSheets extends StatelessWidget {
         title: title,
         name: card.name,
         trust: card.trust,
+        presence: PresenceLine(chat: chat.chat),
       ),
       if (trustWarning(l10n, card.trust) case final String warning)
         ErrorNote(warning),
@@ -233,6 +238,7 @@ class ChatSheets extends StatelessWidget {
       children: <Widget>[
         for (final ReactionMark mark in choice.marks)
           _ReactionButton(
+            message: id,
             mark: mark,
             on: mine.contains(mark),
             onTap: () {
@@ -252,12 +258,16 @@ class _Head extends StatelessWidget {
     required this.title,
     required this.name,
     required this.trust,
+    required this.presence,
   });
 
   final AvatarFace face;
   final String title;
   final String name;
   final Trust trust;
+
+  /// Коли бачили в мережі.
+  final Widget presence;
 
   @override
   Widget build(BuildContext context) {
@@ -280,6 +290,7 @@ class _Head extends StatelessWidget {
                   _public(name),
                   style: look.text(TextRole.body, ColorRole.windowSubFg),
                 ),
+              presence,
               ?TrustBadge.of(trust),
             ],
           ),
@@ -306,16 +317,31 @@ class _Fact extends StatelessWidget {
 
 class _ReactionButton extends StatelessWidget {
   const _ReactionButton({
+    required this.message,
     required this.mark,
     required this.on,
     required this.onTap,
   });
 
+  final int message;
   final ReactionMark mark;
 
   /// Уже наша: натиск її забере.
   final bool on;
   final VoidCallback onTap;
+
+  /// Нова полетить на повідомлення звідси.
+  void _tap(BuildContext context) {
+    if (!on) {
+      final RenderBox box = context.findRenderObject()! as RenderBox;
+      Sparks.of(context)?.launch(
+        message,
+        mark.emoji,
+        box.localToGlobal(box.size.center(Offset.zero)),
+      );
+    }
+    onTap();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -325,13 +351,13 @@ class _ReactionButton extends StatelessWidget {
       selected: on,
       label: reactionText(AppLocalizations.of(context), mark),
       excludeSemantics: true,
-      onTap: onTap,
+      onTap: () => _tap(context),
       child: Material(
         color: look.color(on ? ColorRole.windowBgRipple : ColorRole.windowBg),
         borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: onTap,
+          onTap: () => _tap(context),
           child: SizedBox.square(
             dimension: 44,
             child: Center(

@@ -627,6 +627,9 @@ impl Online {
         let Some(sync) = &mut self.sync else {
             return;
         };
+        if let Some(me) = self.devices.as_mut().and_then(Devices::take_me) {
+            sync.know(&me);
+        }
         if let Some(batch) = sync.flush() {
             self.context.tell(News::Batch(batch));
         }

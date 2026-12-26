@@ -32,6 +32,7 @@ mod mute;
 mod places;
 mod read;
 pub(crate) mod secret;
+mod stirs;
 mod topics;
 mod write;
 
@@ -40,7 +41,7 @@ pub use extra::{Answer, Extra, Mark, Poll, Reaction, Votes, answer_flags, poll_f
 pub use files::{Face, Kept, SMALL_MAX, Stored};
 pub(crate) use files::{MIGRATION as MIGRATION_12, MIGRATION_14, NO_FACE, Views};
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
-pub(crate) use library::MIGRATION_15;
+pub(crate) use library::MIGRATION_16;
 pub use library::{Doc, List, Listed, Pack, Stock, doc_flags, set_flags};
 pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
@@ -52,6 +53,8 @@ pub use secret::{
     Unsent, secret_id, secret_number,
 };
 pub(crate) use secret::{MIGRATION_5, MIGRATION_10};
+pub(crate) use stirs::MIGRATION as MIGRATION_15;
+pub use stirs::Stirs;
 pub use topics::{Topic, TopicRow, topic_flags};
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
@@ -351,8 +354,12 @@ pub mod message_flags {
     pub const UNHEARD: u32 = 1 << 11;
     /// Закріплене. Число — ще й у частковому індексі `tg_message_pinned` і його запитах.
     pub const PINNED: u32 = 1 << 12;
+    /// Чуже, у якому згадано нас, і ми його ще не бачили.
+    pub const MENTION: u32 = 1 << 13;
+    /// Своє з реакцією, якої ми ще не бачили.
+    pub const STIRRED: u32 = 1 << 14;
     /// Фото чи відео сховано під спойлером.
-    pub const SPOILER: u32 = 1 << 13;
+    pub const SPOILER: u32 = 1 << 15;
     /// Усе, з чого видно вид вмісту. У рядку секретного чату прапорці — відкрита колонка, тож туди
     /// вони не пишуться: вид знає лише запечатане (інваріант 16, `AUDIT.md` S83).
     pub(super) const KIND: u32 = ONE_TIME | OPENABLE | SPENT | WHOLE;
@@ -486,6 +493,8 @@ pub struct Dialog {
     pub read_out: i32,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Згадки й реакції, яких не бачили.
+    pub stirs: Stirs,
     /// Позначено непрочитаним руками.
     pub marked: bool,
     /// Закріплено.
@@ -753,6 +762,13 @@ pub enum Change {
         /// Номери.
         ids: Vec<i32>,
     },
+    /// Згадку чи реакцію в повідомленні людина побачила тут, і сервер про це ще не знає.
+    SeenHere {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+    },
     /// Чуже голосове прослухано тут, і сервер про це ще не знає.
     HeardHere {
         /// Чат.
@@ -760,7 +776,7 @@ pub enum Change {
         /// Номер.
         id: i32,
     },
-    /// Сервер прийняв наше «прослухано» або відмовив назавжди.
+    /// Сервер прийняв наше «прослухано» чи «побачено» або відмовив назавжди.
     HeardTold {
         /// Чат.
         chat: i64,
@@ -888,6 +904,8 @@ pub enum Change {
         min: bool,
         /// Усі.
         all: Vec<Reaction>,
+        /// Чи є серед них така, якої ми ще не бачили; `None` — сервер не сказав.
+        fresh: Option<bool>,
     },
     /// Копіювати й пересилати з приватного чату заборонено чи знову можна.
     Guarded {

@@ -384,6 +384,10 @@ pub struct TopicRow {
     pub date: i32,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Скільки згадок нас ще не бачили.
+    pub mentions: u32,
+    /// Скільки реакцій на своє ще не бачили.
+    pub reactions: u32,
     /// Уривок чернетки; порожній — її немає.
     pub draft: String,
 }
@@ -933,6 +937,8 @@ impl TopicRow {
             text: r.string(LINE_MAX)?,
             date: r.i32()?,
             unread: r.u32()?,
+            mentions: r.u32()?,
+            reactions: r.u32()?,
             draft: r.string(LINE_MAX)?,
         })
     }
@@ -945,7 +951,9 @@ impl TopicRow {
         write_content(body, self.content)?;
         put_text(body, &self.text, LINE_MAX)?;
         body.extend(self.date.to_le_bytes());
-        body.extend(self.unread.to_le_bytes());
+        for count in [self.unread, self.mentions, self.reactions] {
+            body.extend(count.to_le_bytes());
+        }
         put_text(body, &self.draft, LINE_MAX)
     }
 }
@@ -1277,6 +1285,8 @@ pub(crate) mod samples {
             text: "звіт.pdf".into(),
             date: 1_766_400_000,
             unread: 7,
+            mentions: 5,
+            reactions: 6,
             draft: "недописане".into(),
         };
         let mut all = vec![

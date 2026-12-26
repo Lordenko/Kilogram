@@ -43,6 +43,10 @@ final class PollSheet extends ChatSheet {
 }
 
 /// Закрити опитування: назад не відкрити.
+final class OutfitSheet extends ChatSheet {
+  const OutfitSheet();
+}
+
 final class PollCloseSheet extends ChatSheet {
   const PollCloseSheet(this.id);
 
@@ -139,6 +143,7 @@ class Duties extends ChangeNotifier {
         _core.watchLater(chat);
       case DelaySheet() ||
           PollSheet() ||
+          OutfitSheet() ||
           PollCloseSheet() ||
           BotRemoveSheet() ||
           KitSheet():

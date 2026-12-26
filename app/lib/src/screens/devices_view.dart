@@ -167,11 +167,20 @@ String _joined(List<String> parts) =>
 String deviceName(Device device) =>
     device.name.isEmpty ? device.app : device.name;
 
-/// Новий вхід, якого ніхто не підтвердив: де й з чого.
-String newLoginText(AppLocalizations l10n, Device device) =>
-    l10n.deviceNewLogin(
-      _joined(<String>[deviceName(device), device.place, device.address]),
-    );
+const int _nameMost = 40;
+
+/// Новий вхід, якого ніхто не підтвердив: де й з чого. Місце й адресу каже сервер, а назву — сам
+/// той, хто ввійшов: вона остання й коротка, щоб не заступила решти.
+String newLoginText(AppLocalizations l10n, Device device) {
+  final Characters name = deviceName(device).characters;
+  return l10n.deviceNewLogin(
+    _joined(<String>[
+      device.place,
+      device.address,
+      if (name.length > _nameMost) '${name.take(_nameMost)}…' else '$name',
+    ]),
+  );
+}
 
 /// `null` — усе гаразд.
 String? devicesTroubleText(AppLocalizations l10n, DevicesRefused? trouble) =>

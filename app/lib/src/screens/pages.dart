@@ -138,6 +138,7 @@ Widget _look(BuildContext context, PageScene scene) => LookView(
   lockLook: scene.session.lockLook,
   lockColors: scene.session.lockColors,
   onLockLook: scene.session.onLockLook,
+  onMotion: scene.session.onMotion,
   onBack: scene.onBack,
 );
 

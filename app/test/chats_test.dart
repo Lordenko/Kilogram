@@ -1165,6 +1165,7 @@ void main() {
     testWidgets('in the window is scrolled to and marked', (
       WidgetTester tester,
     ) async {
+      moves(on: true);
       final _Core core = await _open(tester, history(210));
       core.take();
       await tester.tap(find.textContaining('Хтось'));

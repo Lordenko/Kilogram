@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kg_crypto::{GROUPS_PER_GIB, KEYRING_BODY_LEN, KeyringBody, Lane, OsEntropy, container_len};
 use kg_secmem::Arena;
-use kg_store::chats::{Dialog, Draft, Extra, Message as Row, Peer, SyncState};
+use kg_store::chats::{Dialog, Draft, Extra, Message as Row, Peer, Stirs, SyncState};
 use kg_store::{Container, Database, Device, DeviceError, MediaId, Ring, Session};
 
 use kg_ipc::TalkNews;
@@ -14,6 +14,7 @@ use crate::files::Label;
 
 mod duty;
 mod held;
+mod scene;
 mod secret;
 mod stock;
 mod talk;
@@ -156,7 +157,7 @@ impl Base {
     fn unanswered(&mut self) -> Vec<Work> {
         let works = self.all_unanswered().into_iter();
         works
-            .filter(|work| !matches!(work, Work::Talk(_) | Work::Duty(_)))
+            .filter(|work| !matches!(work, Work::Talk(_) | Work::Duty(_) | Work::Scene(_)))
             .collect()
     }
 
@@ -230,6 +231,7 @@ fn dialog(chat: i64, top: i32, read_in: i32, unread: u32) -> Change {
         read_in,
         read_out: 0,
         unread,
+        stirs: Stirs::default(),
         marked: false,
         pinned: false,
         archived: false,
@@ -682,6 +684,7 @@ fn what_can_be_done_with_a_message() {
         read_in: 0,
         read_out: 0,
         unread: 0,
+        stirs: Stirs::default(),
         marked: false,
         pinned: false,
         archived: false,

@@ -7,7 +7,7 @@ use grammers_tl_types::{Serializable, enums, types};
 use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX, TypingAct, cover};
 use kg_store::chats::{
     Change, Dialog, Draft, Extra, File, Folder, Hush, Message, Origin, Peer, Photo, Rings, Room,
-    Topic, folder_flags, message_flags, peer_flags, topic_flags,
+    Stirs, Topic, folder_flags, message_flags, peer_flags, topic_flags,
 };
 
 use super::remote::{ONCE_MAX, Remote, played_max};
@@ -25,6 +25,11 @@ pub(super) fn number(peer: &enums::Peer) -> Option<i64> {
         enums::Peer::Channel(c) => PeerId::channel(c.channel_id),
     };
     id?.bot_api_dialog_id()
+}
+
+/// Номер чату з людиною.
+pub(super) fn user_number(id: i64) -> Option<i64> {
+    PeerId::user(id)?.bot_api_dialog_id()
 }
 
 /// Номер чату каналу.
@@ -316,6 +321,7 @@ pub(super) fn topic(chat: i64, raw: &enums::ForumTopic) -> Option<(Topic, Draft)
         read_in: t.read_inbox_max_id.max(0),
         read_out: t.read_outbox_max_id.max(0),
         unread: t.unread_count.max(0).unsigned_abs(),
+        stirs: stirs(t.unread_mentions_count, t.unread_reactions_count),
         pinned: t.pinned,
         muted: until(&t.notify_settings),
     };
@@ -409,6 +415,14 @@ pub(super) fn server_folder(filter: &enums::DialogFilter, me: i64) -> Option<Fol
     Some(folder(filter, me)).filter(|folder| folder.id >= 0)
 }
 
+/// Згадки й реакції, яких людина не бачила.
+fn stirs(mentions: i32, reactions: i32) -> Stirs {
+    Stirs {
+        mentions: mentions.max(0).unsigned_abs(),
+        reactions: reactions.max(0).unsigned_abs(),
+    }
+}
+
 /// Рядок списку, `pts` каналу й чернетка; `None` — тека чи спільнота.
 pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>, Draft)> {
     let enums::Dialog::Dialog(d) = dialog else {
@@ -420,6 +434,7 @@ pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>, Dra
         read_in: d.read_inbox_max_id.max(0),
         read_out: d.read_outbox_max_id.max(0),
         unread: d.unread_count.max(0).unsigned_abs(),
+        stirs: stirs(d.unread_mentions_count, d.unread_reactions_count),
         marked: d.unread_mark,
         pinned: d.pinned,
         archived: d.folder_id == Some(1),
@@ -712,12 +727,16 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
     if parsed.id <= 0 {
         return None;
     }
+    parsed.flags |= stirring(raw);
     if parsed.content == Content::OneTime.code() {
         // У сирому об'єкті — мініатюра, а підпис — теж вміст (інваріант 15).
         parsed.text.clear();
         parsed.marks.clear();
         parsed.file = None;
         parsed.flags |= message_flags::ONE_TIME | once(raw, parsed.out);
+        // «Бачив згадку» й «відкрив» — той самий запит: сказане з рядка збрехало б відправникові, а
+        // сервер прибрав би файл. Згадку зніме саме відкриття (`AUDIT.md` S181).
+        parsed.flags &= !message_flags::MENTION;
     } else {
         let unread = matches!(raw, enums::Message::Message(m) if m.media_unread);
         // Кружечок теж «не прослухано», доки його не ввімкнули.
@@ -727,6 +746,19 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
         parsed.tl = raw_bytes(raw);
     }
     Some(parsed)
+}
+
+/// Чи є в повідомленні те, про що варто сказати окремо: чужа згадка нас чи реакція на своє, якої
+/// людина не бачила.
+fn stirring(raw: &enums::Message) -> u32 {
+    let (out, mentioned, unread, reactions) = match raw {
+        enums::Message::Empty(_) => return 0,
+        enums::Message::Message(m) => (m.out, m.mentioned, m.media_unread, &m.reactions),
+        enums::Message::Service(m) => (m.out, m.mentioned, m.media_unread, &m.reactions),
+    };
+    let stirred = out && reactions.as_ref().is_some_and(extra::stirred);
+    flag(!out && mentioned && unread, message_flags::MENTION)
+        | flag(stirred, message_flags::STIRRED)
 }
 
 fn reacted(raw: Option<&enums::MessageReactions>) -> Extra {
@@ -886,6 +918,7 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
                 id: u.msg_id,
                 min,
                 all,
+                fresh: (!min).then(|| extra::stirred(&u.reactions)),
             }
         }
         U::MessagePoll(u) => Change::Poll {

@@ -10,6 +10,8 @@ import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/activity.dart';
+import '../motion/photo_zoom.dart';
 import '../screens/chat_texts.dart';
 import 'scene.dart';
 import 'veil.dart';
@@ -132,11 +134,15 @@ class PhotoBox extends StatelessWidget {
       width: width,
       child: AspectRatio(
         aspectRatio: width * place.ratio / place.width,
-        child: PhotoFace(
-          message: message,
+        child: PhotoSpot(
           pictures: pictures,
-          moving: moving,
-          commands: commands,
+          id: message.id,
+          child: PhotoFace(
+            message: message,
+            pictures: pictures,
+            moving: moving,
+            commands: commands,
+          ),
         ),
       ),
     );
@@ -244,10 +250,13 @@ class MovingRing extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.all(4),
-        child: CircularProgressIndicator(
-          value: fraction,
-          strokeWidth: 3,
-          color: look.color(ColorRole.mediaFg),
+        child: SmoothFraction(
+          fraction,
+          builder: (_, double? now) => CircularProgressIndicator(
+            value: now,
+            strokeWidth: 3,
+            color: look.color(ColorRole.mediaFg),
+          ),
         ),
       ),
     );

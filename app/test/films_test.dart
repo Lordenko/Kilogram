@@ -14,6 +14,8 @@ import 'package:kilogram/src/widgets/screen_body.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
 
 const int _chat = 5;
@@ -193,11 +195,7 @@ Future<_Core> _open(
   addTearDown(tester.view.reset);
   tester.platformDispatcher.localesTestValue = <Locale>[const Locale('en')];
   addTearDown(tester.platformDispatcher.clearLocalesTestValue);
-  if (calm) {
-    tester.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-  }
+  moves(on: !calm);
   final _Core core = _Core();
   await tester.pumpWidget(KilogramApp(core: core));
   await tester.pump();

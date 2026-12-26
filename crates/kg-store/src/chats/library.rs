@@ -24,7 +24,7 @@ const SLACK: usize = 200;
 ///
 /// У черзі надсилання: `quiet` — без звуку, `spoiler` — під спойлером, `doc` — документ, який на
 /// сервері вже є.
-pub(crate) const MIGRATION_15: &str = "\
+pub(crate) const MIGRATION_16: &str = "\
 ALTER TABLE tg_outbox ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0 CHECK (quiet IN (0, 1));
 ALTER TABLE tg_outbox ADD COLUMN spoiler INTEGER NOT NULL DEFAULT 0 CHECK (spoiler IN (0, 1));
 ALTER TABLE tg_outbox ADD COLUMN doc INTEGER NOT NULL DEFAULT 0;

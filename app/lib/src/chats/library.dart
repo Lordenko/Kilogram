@@ -402,13 +402,15 @@ class Library extends ChangeNotifier {
     }
   }
 
-  /// Як показувати: [scale] — пікселів екрана на один логічний, [calm] — система просить без
-  /// анімацій.
+  /// Як показувати: [scale] — пікселів екрана на один логічний, [calm] — людина чи система просить
+  /// без анімацій.
   void look({required double scale, required bool calm}) {
     if (scale != _scale || calm != _calm) {
       _scale = scale;
       _calm = calm;
       _tellHeld();
+      // Рух могли вимкнути саме тоді, коли стікер грає. Не звідси: це кажуть посеред побудови.
+      scheduleMicrotask(_move);
     }
   }
 
@@ -491,11 +493,17 @@ class Library extends ChangeNotifier {
   }
 
   void _aim(int? id) {
-    if (_pointed == id) {
+    if (_pointed != id) {
+      _pointed = id;
+      _move();
+    }
+  }
+
+  void _move() {
+    if (_disposed) {
       return;
     }
-    _pointed = id;
-    final StockDoc? doc = id == null ? null : _known[id];
+    final StockDoc? doc = _known[_pointed];
     stickers.show(
       <Message>[if (doc != null && doc.media.moves) doc.asMessage],
       scale: _scale,

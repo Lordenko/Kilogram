@@ -10,10 +10,12 @@ use crate::friend::{self, Friend};
 use crate::say;
 
 mod duty;
+mod scene;
 mod stock;
 mod talk;
 
 use self::duty::{ChatDuty, Duty};
+use self::scene::Scenery;
 use self::stock::Stock;
 use self::talk::{ChatTalk, LetterTalk};
 
@@ -152,6 +154,7 @@ pub struct World {
     folders: Vec<(i32, enums::DialogFilter)>,
     duty: Duty,
     stock: Stock,
+    scenery: Scenery,
     /// Інші сесії акаунта: номер і чи не підтверджено.
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
@@ -252,6 +255,20 @@ fn channel_number(channel: &enums::InputChannel) -> Option<i64> {
     }
 }
 
+/// Фото людини; 0 — немає.
+fn portrait(photo_id: i64) -> Option<enums::UserProfilePhoto> {
+    (photo_id != 0).then(|| {
+        types::UserProfilePhoto {
+            has_video: false,
+            personal: false,
+            photo_id,
+            stripped_thumb: None,
+            dc_id: HOME,
+        }
+        .into()
+    })
+}
+
 fn unhex(text: &str) -> Option<Vec<u8>> {
     let pairs = text.as_bytes().chunks(2);
     pairs
@@ -294,6 +311,7 @@ impl World {
             folders: Vec::new(),
             duty: Duty::default(),
             stock: Stock::default(),
+            scenery: Scenery::default(),
             devices: vec![(11, false)],
             guarded: false,
             seen_by: vec![enums::PrivacyRule::PrivacyValueAllowAll],
@@ -583,7 +601,11 @@ impl World {
                 if photo != 0 {
                     self.files.face(chat, photo, std::fs::read(path).ok()?);
                 }
-                self.chat(chat)?.face = photo;
+                if chat == self.me {
+                    self.scenery.face = photo;
+                } else {
+                    self.chat(chat)?.face = photo;
+                }
             }
             // Дзвінки: відповідь на `phone <номер> <запит>` і оновлення, обидва — байтами.
             "reply" => {
@@ -628,9 +650,10 @@ impl World {
             "revoke" => self.trusted.clear(),
             "notice" => self.notice(line.split_once(' ')?.1),
             _ => {
-                let done = self.talk_command(command, chat, rest);
-                return done
+                return self
+                    .talk_command(command, chat, rest)
                     .or_else(|| self.duty_command(command, chat, rest))
+                    .or_else(|| self.scene_command(command, chat, rest))
                     .or_else(|| self.stock_command(command, first, rest));
             }
         }
@@ -786,7 +809,7 @@ impl World {
         }
         raw.media = letter.media.and_then(|media| self.files.show(media));
         let voice = letter.media.is_some_and(|media| self.files.is_voice(media));
-        raw.media_unread = voice && !letter.heard;
+        raw.media_unread = (voice || letter.mentioned) && !letter.heard;
         raw.grouped_id = letter.album;
         raw.edit_date = letter.edited.then(now);
         if let Some(to) = letter.reply {
@@ -805,6 +828,7 @@ impl World {
         user.premium = self.duty.premium;
         user.access_hash = Some(hash(self.me));
         user.first_name = Some(self.name.to_owned());
+        user.photo = portrait(self.scenery.face);
         Some(user.into())
     }
 
@@ -820,16 +844,8 @@ impl World {
                 user.bot_info_version = Some(1);
             }
             user.scam = chat.duty.scam;
-            user.photo = (chat.face != 0).then(|| {
-                types::UserProfilePhoto {
-                    has_video: false,
-                    personal: false,
-                    photo_id: chat.face,
-                    stripped_thumb: None,
-                    dc_id: HOME,
-                }
-                .into()
-            });
+            user.photo = portrait(chat.face);
+            user.status = self.status(chat.id);
             user.username.clone_from(&chat.talk.name);
             Some(user.into())
         });
@@ -1284,8 +1300,9 @@ impl World {
                     let mine = |l: &&mut Letter| l.id == *id && !is_channel(l.chat);
                     let letter = world.letters.iter_mut().find(mine)?;
                     let chat = letter.chat;
-                    match letter.media.as_mut()? {
-                        media if media.is_once() => {
+                    world.scenery.fresh.remove(&(chat, *id));
+                    match letter.media.as_mut() {
+                        Some(media) if media.is_once() => {
                             media.open();
                             say(&format!("opened {chat} {id}"));
                         }
@@ -1298,6 +1315,19 @@ impl World {
                 }
                 let count = i32::try_from(request.id.len()).ok()?;
                 Some(affected(world.common.pts(), count))
+            }
+        );
+        on!(
+            "opened",
+            functions::channels::ReadMessageContents,
+            |world, request| {
+                let chat = channel_number(&request.channel)?;
+                for id in &request.id {
+                    world.letter(chat, *id)?.heard = true;
+                    world.scenery.fresh.remove(&(chat, *id));
+                    say(&format!("heard {chat} {id}"));
+                }
+                Some(true.to_bytes())
             }
         );
         on!(
@@ -1396,6 +1426,7 @@ impl World {
         self.talk(body)
             .or_else(|| self.duty(body))
             .or_else(|| self.stock(body))
+            .or_else(|| self.scene(body))
             .or_else(|| self.secret(body))
     }
 
@@ -1587,6 +1618,7 @@ impl World {
         raw.mute_until = self.hushed.get(&chat.id.to_string()).copied();
         let unread = |l: &&Letter| l.chat == chat.id && !l.out && l.id > chat.read_in;
         let unread = self.letters.iter().filter(unread).count();
+        let (mentions, reactions) = self.stirred(chat.id);
         Some(
             types::Dialog {
                 pinned: chat.pinned,
@@ -1598,8 +1630,8 @@ impl World {
                 read_inbox_max_id: chat.read_in,
                 read_outbox_max_id: chat.read_out,
                 unread_count: i32::try_from(unread).ok()?,
-                unread_mentions_count: 0,
-                unread_reactions_count: 0,
+                unread_mentions_count: mentions,
+                unread_reactions_count: reactions,
                 unread_poll_votes_count: 0,
                 notify_settings: raw.into(),
                 pts: is_channel(chat.id).then(|| chat.flow.pts()),

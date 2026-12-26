@@ -14,6 +14,8 @@ import 'package:kilogram/src/screens/film_window.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 const int _chat = 5;
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
 
@@ -303,6 +305,31 @@ void main() {
       await _tap(tester, find.byType(PhotoFace));
       expect(scale(), 1);
       await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    // Розгортання бере фото за ключем, а гортання міняє його під тим самим ключем.
+    testWidgets('turn while they unfold and fold where they are', (
+      WidgetTester tester,
+    ) async {
+      moves(on: true);
+      await _open(tester, <Message>[_photo(1), _film(2), _photo(3)]);
+      await _tap(tester, find.byType(PhotoFace).last);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(_full(3), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(FilmStage), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_full(1), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.equal, character: '=');
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(_full(1), findsNothing);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(WindowLayer), findsNothing);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('are copied with the mark, unless it is forbidden', (
