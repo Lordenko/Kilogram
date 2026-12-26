@@ -82,6 +82,7 @@ pub(super) fn extra(extra: &Extra, now: i32) -> MessageExtra {
         rank: extra.rank.clone(),
         reactions: reactions.collect(),
         poll: extra.poll.as_ref().map(|one| poll(one, now)),
+        reach: super::reach::reach(&extra.reach),
     }
 }
 

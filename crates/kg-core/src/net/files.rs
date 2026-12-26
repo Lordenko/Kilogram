@@ -29,7 +29,7 @@ use tokio::time::Instant;
 
 use super::keys::{Temporary, server_now};
 use super::link::{CallError, Link, permanent_key};
-use super::remote::Remote;
+use super::remote::{Remote, WEB_DC, WEB_MAX};
 use super::scene::WallFile;
 use super::{Context, Dc, News};
 
@@ -329,6 +329,9 @@ impl Runner {
                     remote
                 }
             };
+            if let Some(location) = remote.web_location() {
+                return self.web(&home, remote, location, from).await;
+            }
             let request = functions::upload::GetFile {
                 precise: false,
                 cdn_supported: false,
@@ -364,6 +367,46 @@ impl Runner {
             }
         }
         Err(Stop::Trouble(FileTrouble::Failed))
+    }
+
+    /// Шматок файла, який сервер дістає деінде сам. Скільки в ньому, каже лише відповідь.
+    async fn web(
+        &self,
+        home: &Home,
+        mut remote: Remote,
+        location: enums::InputWebFileLocation,
+        from: u64,
+    ) -> Result<Passed, Stop> {
+        let failed = || Stop::Trouble(FileTrouble::Failed);
+        if home.dc.test && remote.dc == WEB_DC.0 {
+            remote.dc = WEB_DC.1;
+        }
+        let request = functions::upload::GetWebFile {
+            location,
+            offset: i32::try_from(from).map_err(|_| failed())?,
+            limit: i32::try_from(PART_MAX).unwrap_or(i32::MAX),
+        };
+        for _ in 0..ROUNDS {
+            match self.call(home, remote.dc, &request).await {
+                Ok(enums::upload::WebFile::File(file)) => {
+                    let size = u64::try_from(file.size).ok();
+                    remote.size = size
+                        .filter(|size| (1..=WEB_MAX).contains(size))
+                        .ok_or_else(failed)?;
+                    return Ok(Passed::Got {
+                        bytes: file.bytes,
+                        fresh: Some(Box::new(remote)),
+                        seconds: 0,
+                    });
+                }
+                Err(Stop::Call(CallError::Rpc(error))) => match moved(&error) {
+                    Some(there) => remote.dc = there,
+                    None => return Err(CallError::Rpc(error).into()),
+                },
+                Err(stop) => return Err(stop),
+            }
+        }
+        Err(failed())
     }
 
     async fn face(&self, face: &Face) -> Result<Passed, Stop> {

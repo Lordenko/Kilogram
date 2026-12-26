@@ -14,6 +14,7 @@ use crate::files::Label;
 
 mod duty;
 mod held;
+mod reach;
 mod scene;
 mod secret;
 mod stock;
@@ -149,8 +150,8 @@ impl Base {
     }
 
     fn told(&mut self, told: Vec<Told>) -> Answer {
-        let chats = self.db.chats(1, self.ring.as_ref());
-        self.book.told(&chats, told, NOW).unwrap()
+        let mut chats = self.db.chats(1, self.ring.as_ref());
+        self.book.told(&mut chats, told, NOW).unwrap()
     }
 
     /// Без того, про що питає кожна відкрита розмова.
@@ -371,6 +372,7 @@ fn an_unknown_history_comes_from_the_server() {
         room: PERSON.into(),
         from: 90,
         side: Side::Older,
+        within: Within::Topic,
     };
     assert_eq!(asked_page(&answer), wanted);
 
@@ -501,6 +503,7 @@ fn new_messages_follow_the_shown_ones_without_gaps() {
         room: PERSON.into(),
         from: 12,
         side: Side::Newer,
+        within: Within::Topic,
     };
     assert_eq!(asked_page(&answer), wanted);
     // Доки чекаємо, нове не показується й удруге не питаємо.
@@ -855,7 +858,8 @@ fn a_forgotten_history_is_asked_again() {
         Page {
             room: PERSON.into(),
             from: 0,
-            side: Side::Older
+            side: Side::Older,
+            within: Within::Topic,
         }
     );
     // Нова синхронізація про цю сторінку не знає.

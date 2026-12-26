@@ -1,3 +1,5 @@
+use kg_ipc::LINE_MAX;
+
 use super::*;
 
 const ME: i64 = 7;
@@ -567,12 +569,14 @@ fn a_message_knows_its_topic() {
         h.reply_to_top_id = Some(4);
     });
     assert_eq!(answered, (4, Some(6)));
-    // Коментар до допису каналу — гілка, а не тема.
+    // Коментар до допису каналу — гілка, а не тема; чи вона в нас відкрита, знає сховище.
     let comment = topic(|h| {
         h.reply_to_msg_id = Some(6);
         h.reply_to_top_id = Some(4);
     });
-    assert_eq!(comment, (0, Some(6)));
+    assert_eq!(comment, (4, Some(6)));
+    let first = topic(|h| h.reply_to_msg_id = Some(6));
+    assert_eq!(first, (6, Some(6)));
 }
 
 fn service(id: i32, action: enums::MessageAction) -> enums::Message {

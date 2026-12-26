@@ -731,8 +731,9 @@ impl Worker {
             Task::Apply(seat, batch) => self.apply(seat, &batch),
             Task::Told(seat, told) => {
                 let (mut rooms, tenant) = self.at(seat)?;
-                let chats = rooms.chats(tenant.space);
-                let answer = tenant.book.told(&chats, told, now()).unwrap_or_default();
+                let mut chats = rooms.chats(tenant.space);
+                let answer = tenant.book.told(&mut chats, told, now());
+                let answer = answer.unwrap_or_default();
                 self.answered(seat, Whom::Nobody, answer)
             }
             Task::Restart(seat) => self.restart(seat)?,
@@ -1112,6 +1113,7 @@ impl Worker {
             return self.prefs(seat, new);
         }
         let (chat, edit, posting) = (ask.chat(), ask.edit(), ask.posting());
+        let missed = ask.missed();
         let reads = matches!(ask, Ask::Read { .. } | Ask::Opened { .. });
         let done = self.at(seat).map(|(mut rooms, tenant)| {
             let mut random = [0; 8];
@@ -1136,7 +1138,10 @@ impl Worker {
                 answer
             }
             (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit).about_post(posting),
-            _ => Answer::default(),
+            _ => Answer {
+                tell: missed.into_iter().collect(),
+                ..Answer::default()
+            },
         }
     }
 

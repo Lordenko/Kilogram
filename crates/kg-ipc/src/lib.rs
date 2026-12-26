@@ -28,9 +28,11 @@ mod look;
 mod marks;
 mod panel;
 mod play;
+mod reach;
 mod scene;
 mod schema;
 mod search;
+mod spot;
 mod system;
 mod talk;
 mod warm;
@@ -75,6 +77,15 @@ pub use play::{
     MediaKind, PlayAsk, PlayNews, PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave,
     unpack_wave,
 };
+pub use reach::{
+    BoardInfo, CARD_TEXT_MAX, COMMANDS_MAX, CommandInfo, CommandList, CommentsInfo, ContactInfo,
+    DEED_NAMES_MAX, DeedInfo, DeedKind, FACES_MAX, FILL_MAX, ForumAct, Gift, HINTS_MAX, Hint,
+    HintKind, HintList, INLINE_MAX, InlineAct, InlineItem, InlineList, InlineStep, InviteInfo,
+    InviteStep, KEYS_MAX, KeyInfo, KeyKind, KeyLook, Keys, MenuKind, MessageReach, PeerWanted,
+    PlaceInfo, PressStep, Pressed, Quest, ReachAsk, ReachNews, SAVED_MAX, Said, SavedChat,
+    SavedList, SavedTag, TAGS_MAX, TOAST_MAX, TOPIC_PINS_MAX, Thing, WebCard, board_bits, consent,
+    is_on_earth,
+};
 pub use scene::{
     COLORS_MAX, ChatTheme, Motion, OUTFITS_MAX, PRESENCE_MAX, Paint, Presence, SCENE_MAX, Scene,
     SceneAsk, SceneNews, THEME_NAME_MAX, WALL_PHOTO_MAX, Wall, Wearing, motion_off,
@@ -84,6 +95,7 @@ pub use schema::{
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
 };
 pub use search::{ChatPrefs, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk, SearchFilter};
+pub use spot::read_spot;
 pub use system::{
     LastSeen, Notify, PROXY_LINK_MAX, Privacy, PrivacyRefusal, ProxyInfo, ProxyRefusal, SystemAsk,
     SystemNews,
@@ -141,6 +153,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("warm.rs"));
     hash = fnv(hash, include_bytes!("scene.rs"));
+    hash = fnv(hash, include_bytes!("reach.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

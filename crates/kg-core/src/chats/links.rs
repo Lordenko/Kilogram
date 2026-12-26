@@ -1,9 +1,9 @@
 //! Куди веде посилання. Адреса — недовірена (інваріант 10): її вигадав той, хто писав.
 //!
-//! Свого в застосунку небагато: публічне ім'я, допис і бот із параметром. Решту `t.me` (запрошення,
-//! набори стікерів, проксі) ця версія не вміє й чесно каже про це, а не відкриває навмання.
+//! Свого в застосунку небагато: публічне ім'я, допис, бот із параметром і запрошення. Решту `t.me`
+//! (набори стікерів, проксі, рахунки) ця версія не вміє й чесно каже про це, а не відкриває навмання.
 
-use kg_ipc::URL_MAX;
+use kg_ipc::{LINE_MAX, URL_MAX};
 
 /// Хости самого Telegram: рекламу з адресою на них відкривають без питання
 /// (`api/sponsored-messages`).
@@ -21,6 +21,9 @@ const OWN_HOSTS: [&str; 9] = [
 /// Хости, чиї посилання ведуть у сам застосунок.
 const APP_HOSTS: [&str; 3] = ["t.me", "telegram.me", "telegram.dog"];
 
+/// Найдовше запрошення: Telegram дає 16–22 знаки, запас — на зміни в ньому.
+const INVITE_MAX: usize = 64;
+
 /// Куди веде адреса.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
@@ -36,6 +39,8 @@ pub(super) enum Target {
     },
     /// Допис у каналі без імені: номер каналу без префікса.
     Private { channel: i64, topic: i32, post: i32 },
+    /// Запрошення в чат без імені: те, що стоїть після «+».
+    Invite(String),
     /// Своє, але ще не вміємо.
     Unsupported,
     /// Не адреса.
@@ -111,6 +116,12 @@ pub(super) fn is_own(url: &str) -> bool {
             parts.scheme.eq_ignore_ascii_case("https") || parts.scheme.eq_ignore_ascii_case("http");
         parts.scheme.eq_ignore_ascii_case("tg") || (web && under(&parts.host, &OWN_HOSTS))
     })
+}
+
+/// Куди саме веде адреса: це людина читає перед згодою. `None` — браузер зрозумів би її інакше.
+pub(super) fn host(url: &str) -> Option<String> {
+    let host = parts(url)?.host;
+    (host.contains('.') && host.len() <= LINE_MAX).then_some(host)
 }
 
 /// Чи можна відкрити видиму в тексті адресу, не показуючи її ще раз. Хост не з латинських літер
@@ -214,6 +225,17 @@ fn private(channel: &str, rest: &[&str], query: &str) -> Target {
     }
 }
 
+/// Запрошення. Телефон після «+» — теж посилання, але на людину, а не на чат.
+fn invite(hash: &str) -> Target {
+    let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let phone = hash.chars().all(|c| c.is_ascii_digit());
+    if (1..=INVITE_MAX).contains(&hash.len()) && hash.chars().all(known) && !phone {
+        Target::Invite(hash.to_owned())
+    } else {
+        Target::Unsupported
+    }
+}
+
 fn web(parts: &Parts<'_>) -> Target {
     let mut path: Vec<&str> = parts
         .path
@@ -233,6 +255,8 @@ fn web(parts: &Parts<'_>) -> Target {
     }
     match path.as_slice() {
         ["c", channel, rest @ ..] => private(channel, rest, parts.query),
+        ["joinchat", hash] => invite(hash),
+        [name] if name.starts_with('+') => invite(name.trim_start_matches('+')),
         [name, rest @ ..] if !is_reserved(name) => named(name, rest, parts.query),
         _ => Target::Unsupported,
     }
@@ -281,6 +305,7 @@ fn app(parts: &Parts<'_>) -> Target {
             (Some(channel), Some(post)) => private(channel, &[post], parts.query),
             _ => Target::Unsupported,
         },
+        "join" => get("invite").map_or(Target::Unsupported, invite),
         _ => Target::Unsupported,
     }
 }
@@ -395,10 +420,33 @@ mod tests {
     }
 
     #[test]
+    fn an_invitation_is_known_by_what_is_after_the_plus() {
+        for url in [
+            "https://t.me/+AbC_d-1",
+            "t.me/joinchat/AbC_d-1",
+            "https://telegram.me/+AbC_d-1?x=1",
+            "tg://join?invite=AbC_d-1",
+        ] {
+            assert_eq!(target(url), Target::Invite("AbC_d-1".into()), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_site_is_named_by_where_it_leads() {
+        let host = |url| host(url).unwrap();
+        assert_eq!(host("https://a@evil.example/telegram.org"), "evil.example");
+        assert_eq!(host("https://Shop.Example:443/?x"), "shop.example");
+        assert!(super::host("https://evil.example\\@t.me").is_none());
+    }
+
+    #[test]
     fn what_we_cannot_do_is_not_pretended() {
         for url in [
-            "https://t.me/+AbCdEf",
-            "https://t.me/joinchat/AbCdEf",
+            "https://t.me/+380501234567",
+            "https://t.me/+",
+            "https://t.me/+AbC%2FdEf",
+            "https://t.me/joinchat",
+            "tg://join",
             "https://t.me/addstickers/Name",
             "https://t.me/proxy?server=a&port=1&secret=b",
             "https://t.me/some_bot?startgroup=x",

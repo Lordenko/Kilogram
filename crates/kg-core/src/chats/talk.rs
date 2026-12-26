@@ -246,14 +246,34 @@ pub(super) struct Watching {
     secret: std::collections::HashMap<i64, Draft>,
 }
 
-/// Розмова, про яку насправді йдеться: у групі з темами сказане без теми — у «General».
-pub(super) fn room_of(header: &Header, room: Room) -> Room {
+/// Розмова, про яку насправді йдеться: у групі з темами сказане без теми — у «General», якщо її не
+/// показують одним чатом. Без тем окремою розмовою буває лише гілка коментарів чи чиєсь «Збережене».
+pub(super) fn room_of(db: &Chats<'_>, header: &Header, room: Room) -> Result<Room, StoreError> {
     let topic = if header.flags & peer_flags::FORUM != 0 {
-        room.topic.max(GENERAL)
+        if room.topic == 0 && header.flags & peer_flags::FLAT != 0 {
+            0
+        } else {
+            room.topic.max(GENERAL)
+        }
+    } else if room.topic != 0 && db.is_thread(room)? {
+        room.topic
     } else {
         0
     };
-    Room { topic, ..room }
+    Ok(Room { topic, ..room })
+}
+
+/// Чи можна писати в гілці чату без тем. У чуже «Збережене» — ні: нове йде в чат цілий. А коментувати
+/// здебільшого можна й не вступивши.
+fn may_reply(db: &Chats<'_>, header: &Header) -> Result<bool, StoreError> {
+    if kind(header) == ChatKind::Saved {
+        return Ok(false);
+    }
+    if header.flags & (peer_flags::WRITE | peer_flags::HIDDEN) != peer_flags::HIDDEN {
+        return Ok(header.flags & peer_flags::WRITE != 0);
+    }
+    let raw = db.raw_peer(header.chat)?;
+    Ok(raw.is_some_and(|(layer, tl)| net::takes_comments(layer, &tl)))
 }
 
 /// Розмова очима решти коду: права й назва — від чату, а межі прочитаного й лічильник у теми свої.
@@ -268,6 +288,12 @@ pub(super) fn place(db: &Chats<'_>, room: Room) -> Result<Option<Header>, StoreE
             .is_some_and(|topic| !may_write(&header, topic))
         {
             header.flags &= !peer_flags::WRITE;
+        }
+        if header.flags & peer_flags::FORUM == 0 {
+            header.flags &= !peer_flags::WRITE;
+            if may_reply(db, &header)? {
+                header.flags |= peer_flags::WRITE;
+            }
         }
         let topic = topic.as_ref();
         header.top = topic.map_or(0, |topic| topic.top);
@@ -712,7 +738,7 @@ impl Book {
         let name = if group { db.title(who)? } else { String::new() };
         Ok(Some(told(TalkNews::Typing(TypingInfo {
             chat: room.chat,
-            topic: room_of(&header, room).topic,
+            topic: room_of(db, &header, room)?.topic,
             who,
             name,
             act,
@@ -855,7 +881,10 @@ impl Book {
             }
             let open = self.open.as_ref().map(|open| open.room);
             let room = open.filter(|room| room.chat == chat);
-            let room = room.unwrap_or_else(|| room_of(&header, chat.into()));
+            let room = match room {
+                Some(room) => room,
+                None => room_of(db, &header, chat.into())?,
+            };
             answer.works.push(Work::Talk(TalkWork::UnpinAll(room)));
             return Ok(answer);
         }
@@ -902,7 +931,7 @@ impl Book {
         let (Some(source), Some(target)) = (db.header(from)?, db.header(to.chat)?) else {
             return refuse(ChatRefusal::Gone);
         };
-        let to = room_of(&target, to);
+        let to = room_of(db, &target, to)?;
         let writes = place(db, to)?.is_some_and(|place| place.flags & peer_flags::WRITE != 0);
         if !writes || is_secret(to.chat) || is_secret(from) {
             return refuse(ChatRefusal::Forbidden);
@@ -966,7 +995,7 @@ impl Book {
         if draft.text.encode_utf16().count() > TEXT_MAX {
             return Ok(Answer::refuse(chat, ChatRefusal::TooLong));
         }
-        draft.room = room_of(&header, draft.room);
+        draft.room = room_of(db, &header, draft.room)?;
         draft.marks = own_marks(&draft.text, &draft.marks, &draft.text);
         draft.date = now;
         let Some((touched, kept)) = db.set_draft(&draft)? else {

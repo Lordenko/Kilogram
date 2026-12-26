@@ -52,7 +52,7 @@ CREATE TABLE tg_dialog (
     marked INTEGER NOT NULL CHECK (marked IN (0, 1)),
     pinned INTEGER NOT NULL,
     archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
-    date INTEGER NOT NULL, topics INTEGER NOT NULL DEFAULT 0 CHECK (topics IN (0, 1)), pins INTEGER NOT NULL DEFAULT 0 CHECK (pins IN (0, 1)), guest INTEGER NOT NULL DEFAULT 0 CHECK (guest IN (0, 1)), blank INTEGER NOT NULL DEFAULT 0 CHECK (blank IN (0, 1)), mentions INTEGER NOT NULL DEFAULT 0 CHECK (mentions >= 0), reactions INTEGER NOT NULL DEFAULT 0 CHECK (reactions >= 0), scene BLOB NOT NULL DEFAULT x'',
+    date INTEGER NOT NULL, topics INTEGER NOT NULL DEFAULT 0 CHECK (topics IN (0, 1)), pins INTEGER NOT NULL DEFAULT 0 CHECK (pins IN (0, 1)), guest INTEGER NOT NULL DEFAULT 0 CHECK (guest IN (0, 1)), blank INTEGER NOT NULL DEFAULT 0 CHECK (blank IN (0, 1)), mentions INTEGER NOT NULL DEFAULT 0 CHECK (mentions >= 0), reactions INTEGER NOT NULL DEFAULT 0 CHECK (reactions >= 0), scene BLOB NOT NULL DEFAULT x'', flat INTEGER NOT NULL DEFAULT 0 CHECK (flat IN (0, 1)),
     PRIMARY KEY (space, chat)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX tg_dialog_order ON tg_dialog (space, archived, pinned DESC, date DESC, chat);
@@ -234,7 +234,7 @@ CREATE TABLE tg_topic (
     unread INTEGER NOT NULL CHECK (unread >= 0),
     pinned INTEGER NOT NULL,
     muted INTEGER,
-    date INTEGER NOT NULL, mentions INTEGER NOT NULL DEFAULT 0 CHECK (mentions >= 0), reactions INTEGER NOT NULL DEFAULT 0 CHECK (reactions >= 0),
+    date INTEGER NOT NULL, mentions INTEGER NOT NULL DEFAULT 0 CHECK (mentions >= 0), reactions INTEGER NOT NULL DEFAULT 0 CHECK (reactions >= 0), peer INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space, chat, id)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE tg_draft (
@@ -378,3 +378,37 @@ CREATE TABLE tg_shelf (
     items BLOB NOT NULL,
     PRIMARY KEY (space, kind, owner)
 ) STRICT;
+CREATE TABLE tg_reach (
+    space INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    body BLOB NOT NULL,
+    who BLOB NOT NULL,
+    card BLOB NOT NULL,
+    page INTEGER NOT NULL,
+    talk INTEGER NOT NULL,
+    count INTEGER NOT NULL CHECK (count >= 0),
+    top INTEGER NOT NULL,
+    seen INTEGER NOT NULL,
+    PRIMARY KEY (space, chat, id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX tg_reach_page ON tg_reach (space, page) WHERE page <> 0;
+CREATE TABLE tg_board (
+    space INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    topic INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    used INTEGER NOT NULL CHECK (used IN (0, 1)),
+    body BLOB NOT NULL,
+    PRIMARY KEY (space, chat, topic)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE tg_inline (
+    space INTEGER NOT NULL,
+    bot INTEGER NOT NULL,
+    PRIMARY KEY (space, bot)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER tg_reach_gone AFTER DELETE ON tg_message BEGIN
+    DELETE FROM tg_reach WHERE space = OLD.space AND chat = OLD.chat AND id = OLD.id;
+    DELETE FROM tg_board WHERE space = OLD.space AND chat = OLD.chat AND id = OLD.id;
+END;
+CREATE UNIQUE INDEX tg_topic_peer ON tg_topic (space, chat, peer) WHERE peer <> 0;

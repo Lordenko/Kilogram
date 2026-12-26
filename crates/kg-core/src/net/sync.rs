@@ -27,6 +27,11 @@ pub(crate) use self::duty::Manager;
 pub(crate) use self::duty::{
     Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Postponed,
 };
+use self::reach::Reach;
+pub(crate) use self::reach::{
+    Asker, Button, Caller, Choice, Goods, Helper, Invited, Item, Outcome, Question, ReachTold,
+    ReachWork, Results, Saying, Thread,
+};
 pub(crate) use self::scene::{SceneTold, SceneWork};
 use self::search::Searching;
 pub(crate) use self::search::{Found, Search, SearchWork};
@@ -41,6 +46,7 @@ use super::scene as look;
 use super::secret::{self, SecretWork};
 
 mod duty;
+mod reach;
 mod scene;
 mod search;
 pub(super) mod stock;
@@ -124,6 +130,8 @@ pub(crate) enum Work {
     Stock(StockWork),
     /// Вигляд чату й скільки людей у мережі.
     Scene(SceneWork),
+    /// Кнопки ботів, inline-боти, запрошення, коментарі й «Збережене».
+    Reach(ReachWork),
 }
 
 /// Яку частину історії забрати.
@@ -133,6 +141,19 @@ pub(crate) struct Page {
     /// Повідомлення, від якого рахувати; 0 — кінець чату.
     pub(crate) from: i32,
     pub(crate) side: Side,
+    pub(crate) within: Within,
+}
+
+/// Чим є розмова, яка не весь чат: сервер питають про кожну інакше.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Within {
+    /// Тема групи — або чат цілий.
+    #[default]
+    Topic,
+    /// Коментарі до допису.
+    Comments,
+    /// «Збережене» від когось: номер розмови — наш, сервер знає лише, чиє воно.
+    Saved(i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +219,8 @@ pub(crate) enum Told {
     Stock(Box<StockTold>),
     /// Хто в мережі й вигляд чату.
     Scene(Box<SceneTold>),
+    /// Кнопки ботів, inline-боти, запрошення, коментарі й «Збережене».
+    Reach(Box<ReachTold>),
 }
 
 /// Що саме спитано. За цим розбирається відповідь.
@@ -252,10 +275,14 @@ pub(super) enum Kind {
     Stock,
     /// Пошук стікерів і GIF.
     Seek,
+    /// Кнопки ботів.
+    Press,
+    /// Набране після імені бота й підказки до нього.
+    Inline,
     Other,
 }
 
-const KINDS: [Kind; 19] = [
+const KINDS: [Kind; 21] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -274,6 +301,8 @@ const KINDS: [Kind; 19] = [
     Kind::Names,
     Kind::Stock,
     Kind::Seek,
+    Kind::Press,
+    Kind::Inline,
     Kind::Other,
 ];
 
@@ -300,6 +329,7 @@ impl Work {
             Self::Duty(work) => work.kind(),
             Self::Stock(work) => work.kind(),
             Self::Scene(work) => work.kind(),
+            Self::Reach(work) => work.kind(),
             _ => Kind::Other,
         }
     }
@@ -310,6 +340,20 @@ impl Work {
     pub(crate) fn posting(&self) -> Option<u32> {
         match self {
             Self::Duty(work) => work.posting(),
+            Self::Reach(work) => work.posting(),
+            _ => None,
+        }
+    }
+
+    /// Чи йде вона й у наступну синхронізацію: у базі про неї нічого немає, а людина чекає.
+    pub(super) fn outlives(&self) -> bool {
+        self.posting().is_some() || matches!(self, Self::Reach(_))
+    }
+
+    /// Що сказати, коли цього вже не зроблять, а каже про це не чат.
+    pub(crate) fn lost(&self) -> Option<Told> {
+        match self {
+            Self::Reach(work) => work.lost(ChatRefusal::Offline),
             _ => None,
         }
     }
@@ -399,6 +443,7 @@ pub(super) struct Sync {
     talk: Talk,
     searching: Searching,
     duty: Duty,
+    reach: Reach,
     /// У кого питати про GIF, коли вже знаємо.
     gif_bot: Option<i64>,
     /// Чиї спільні налаштування сповіщень ще треба спитати.
@@ -453,6 +498,7 @@ impl Sync {
             talk: Talk::new(),
             searching: Searching::default(),
             duty: Duty::default(),
+            reach: Reach::default(),
             gif_bot: None,
             unhushed: snapshot.unhushed,
             paused: Pauses::new(),
@@ -513,8 +559,13 @@ impl Sync {
     /// відкладене й опитування (`AUDIT.md` C138). Сервер упізнає повтор за їхнім числом.
     pub(super) fn posted(&self) -> Vec<Work> {
         let works = self.works.iter().map(|q| &q.work);
-        let posted = works.filter(|work| work.posting().is_some());
+        let posted = works.filter(|work| work.outlives());
         posted.cloned().collect()
+    }
+
+    /// Про що ще не сказала попередня синхронізація.
+    pub(super) fn recall(&mut self, lost: Vec<Told>) {
+        self.told.extend(lost);
     }
 
     /// Право звертатись до людини; `None` — ми її не знаємо.
@@ -555,7 +606,7 @@ impl Sync {
     /// перезапуск, нова вже має зі знімка бази.
     pub(super) fn take(&mut self, epoch: u32, work: Work) {
         // Набраного в базі немає: робота, що розминулась із перезапуском, іде й у нову.
-        if epoch == self.epoch || work.posting().is_some() {
+        if epoch == self.epoch || work.outlives() {
             self.add(work);
         }
     }
@@ -657,6 +708,7 @@ impl Sync {
             Work::Scene(new) => self
                 .works
                 .retain(|q| !matches!(&q.work, Work::Scene(old) if new.replaces(old))),
+            Work::Reach(new) => self.add_reach(new),
             Work::Edit { .. }
             | Work::Delete { .. }
             | Work::Opened(_)
@@ -725,7 +777,8 @@ impl Sync {
         let waits = boxes <= Instant::now() && !self.paused.is_empty();
         let boxes = (!waits && !self.fresh).then_some(boxes);
         let nearest = after.chain(paused).chain(boxes);
-        let nearest = nearest.chain(self.duty_deadline()).min();
+        let nearest = nearest.chain(self.duty_deadline());
+        let nearest = nearest.chain(self.reach_deadline()).min();
         nearest.unwrap_or_else(|| later(TROUBLE))
     }
 
@@ -808,6 +861,11 @@ impl Sync {
         let mut index = 0;
         while let Some(queued) = self.works.get(index) {
             let (number, work, file) = (queued.number, queued.work.clone(), queued.file.clone());
+            // На ці відповідає бот: вони йдуть поруч.
+            if matches!(&work, Work::Reach(work) if work.is_aside()) {
+                index = index.saturating_add(1);
+                continue;
+            }
             // Файл ще в дорозі. Тексти за ним не чекають: велике відео тримало б їх годину.
             if matches!(&work, Work::Send(out) if out.load.is_some()) && file.is_none() {
                 index = index.saturating_add(1);
@@ -1168,6 +1226,7 @@ impl Sync {
             Work::Duty(work) => return self.duty_request(work),
             Work::Stock(work) => return self.stock_request(work),
             Work::Scene(work) => return self.scene_request(work),
+            Work::Reach(work) => return self.reach_request(work),
             Work::Typing(room) => functions::messages::SetTyping {
                 peer: self.input(room.chat)?,
                 top_msg_id: (room.topic != 0).then_some(room.topic),
@@ -1183,7 +1242,20 @@ impl Sync {
                     Side::Around => (HISTORY >> 1).saturating_neg(),
                 };
                 let (limit, max_id, min_id, hash) = (HISTORY, 0, 0, 0);
-                if page.room.topic == 0 {
+                if let Within::Saved(from) = page.within {
+                    functions::messages::GetSavedHistory {
+                        parent_peer: None,
+                        peer: self.input(from)?,
+                        offset_id,
+                        offset_date,
+                        add_offset,
+                        limit,
+                        max_id,
+                        min_id,
+                        hash,
+                    }
+                    .to_bytes()
+                } else if page.room.topic == 0 {
                     functions::messages::GetHistory {
                         peer,
                         offset_id,
@@ -1578,7 +1650,8 @@ impl Sync {
                     if self.overhear(other)
                         || self.overhear_scene(other)
                         || self.overhear_duty(other)
-                        || self.overhear_stock(other) => {}
+                        || self.overhear_stock(other)
+                        || self.overhear_reach(other) => {}
                 other => {
                     self.changes
                         .extend(parse::edited_topic(other).map(Change::TopicStale));
@@ -1690,6 +1763,7 @@ impl Sync {
             (Work::Duty(work), Ok(body)) => return self.duty_done(work, &body),
             (Work::Stock(work), Ok(body)) => return self.stock_done(work, &body),
             (Work::Scene(work), Ok(body)) => return self.scene_done(work, &body),
+            (Work::Reach(work), Ok(body)) => return self.reach_done(work, &body),
             (_, Ok(_)) => return self.done(&queued.work),
             (_, Err(e)) => Some(e),
         };
@@ -1772,6 +1846,7 @@ impl Sync {
                     Work::Secret(work) => self.changes.extend(work.refused(error)),
                     Work::Duty(work) if self.duty_refused(work, error) => return,
                     Work::Stock(work) if self.stock_refused(work, error) => return,
+                    Work::Reach(work) if self.reach_refused(work, error) => return,
                     _ => all.iter().for_each(|queued| self.unsent(&queued.work)),
                 }
                 self.refuse(&work, refusal(error), 0);
@@ -1871,6 +1946,13 @@ impl Sync {
                     None => return,
                 }
             }
+            Work::Reach(work) => {
+                self.reach_failed(work, why);
+                match work.blamed() {
+                    Some(chat) => (chat, 0),
+                    None => return,
+                }
+            }
             Work::Scene(work) => {
                 self.scene_failed(work);
                 match work.blamed() {
@@ -1921,7 +2003,12 @@ impl Sync {
         let Some((messages, whole)) = self.unpacked(history) else {
             return self.refuse(&Work::Page(page), ChatRefusal::Failed, 0);
         };
-        let Page { room, from, side } = page;
+        let Page {
+            room,
+            from,
+            side,
+            within,
+        } = page;
         // Порожні теж рахуються: вони кажуть, доки сервер переглянув.
         let ids = messages.iter().map(enums::Message::id).filter(|id| *id > 0);
         let (lowest, highest) = ids.fold((None, None), |(low, high), id| {
@@ -1948,7 +2035,7 @@ impl Sync {
             // Новіших немає, а ми їх чекали: останнє повідомлення тут уже не те.
             if room.topic == 0 {
                 self.peeks.insert(room.chat);
-            } else {
+            } else if within == Within::Topic {
                 self.talk.peek(room);
             }
         }

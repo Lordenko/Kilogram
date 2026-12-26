@@ -23,7 +23,8 @@ impl Chats<'_> {
     }
 
     /// Відкрити чат, якого немає в списку: людину чи канал із пошуку. `peer` — хто це, якщо в базі
-    /// його ще немає. `None` — звертатись до нього немає права.
+    /// його ще немає. `None` — звертатись до нього немає права. Переглянутий так само раніше
+    /// забувається — окрім `beside`: від коментарів вертаються до допису.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -32,12 +33,13 @@ impl Chats<'_> {
         layer: i32,
         chat: i64,
         peer: Option<&Peer>,
+        beside: i64,
     ) -> Result<Option<Touched>, StoreError> {
         let known = peer.is_some_and(|peer| peer.id == chat && peer.hash.is_some());
         if !known && self.hash(chat)?.is_none() {
             return Ok(None);
         }
-        self.write(layer, |w| w.meet(chat, peer)).map(Some)
+        self.write(layer, |w| w.meet(chat, peer, beside)).map(Some)
     }
 
     /// Людина прочитала до `upto`. `false` — уже було прочитано.
@@ -523,6 +525,16 @@ impl Writer<'_> {
             Change::Folder(folder) => self.folder(folder),
             Change::FolderGone(id) => self.folder_gone(*id),
             Change::Stock(stock) => self.stock(stock),
+            Change::Paged { page, card, file } => self.paged(*page, card, file.as_ref()),
+            Change::Talked {
+                chat,
+                id,
+                count,
+                top,
+                seen,
+            } => self.talked((*chat, *id), *count, (*top, *seen)),
+            Change::Flat { chat, on } => self.flatten(*chat, *on),
+            Change::Saved { chat, all, whole } => self.all_saved(*chat, all, *whole),
             Change::FolderOrder(order) => self.folder_order(order),
         }
     }
@@ -742,13 +754,14 @@ impl Writer<'_> {
 
     /// Чат, якого немає в списку, відкрили: попередній такий уже ні до чого, а про цей треба
     /// спитати сервер.
-    fn meet(&mut self, chat: i64, peer: Option<&Peer>) -> Result<(), StoreError> {
+    fn meet(&mut self, chat: i64, peer: Option<&Peer>, beside: i64) -> Result<(), StoreError> {
         let others: Vec<i64> = self
             .tx
             .prepare_cached(
-                "SELECT chat FROM tg_dialog WHERE space = ?1 AND guest = 1 AND chat <> ?2",
+                "SELECT chat FROM tg_dialog
+                 WHERE space = ?1 AND guest = 1 AND chat NOT IN (?2, ?3)",
             )?
-            .query_map([self.space, chat], |r| r.get(0))?
+            .query_map([self.space, chat, beside], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         others
             .into_iter()
@@ -896,7 +909,8 @@ impl Writer<'_> {
                  AND NOT EXISTS (SELECT 1 FROM tg_secret WHERE space = ?1 AND user = ?2)"
         );
         self.tx.prepare_cached(&sql)?.execute([self.space, chat])?;
-        self.forget(Some(chat))
+        self.forget(Some(chat))?;
+        self.drop_threads(chat)
     }
 
     /// З чату вийшли: надсилати туди вже нічого.
@@ -978,12 +992,24 @@ impl Writer<'_> {
 
     /// Розмови, до яких належить повідомлення: чат і, якщо в ньому є теми, тема.
     fn rooms(&self, m: &Message) -> Result<(Room, Option<Room>), StoreError> {
-        let place = Room {
-            chat: m.chat,
-            topic: m.topic,
+        let chat = m.chat;
+        let saved = m.extra.reach.saved;
+        let topic = if saved != 0 {
+            self.saved(chat, saved)?
+        } else {
+            let topic = self.room(Room {
+                chat,
+                topic: m.topic,
+            })?;
+            // Допис, під яким коментарі, — початок їхньої розмови.
+            let starts = || self.is_thread(Room { chat, topic: m.id });
+            if topic.topic == 0 && chat < CHANNELS_BELOW && starts()? {
+                m.id
+            } else {
+                topic.topic
+            }
         };
-        let room = self.room(place)?;
-        Ok((m.chat.into(), (room.topic != 0).then_some(room)))
+        Ok((chat.into(), (topic != 0).then_some(Room { chat, topic })))
     }
 
     /// Прапорці й подробиця для запису. Відкрите одноразове сервер, який про це ще не знає чи склав
@@ -1073,6 +1099,7 @@ impl Writer<'_> {
                 m.album, topic, threaded, m.marks, origin, name,
             ])?;
         self.extra(m)?;
+        self.reach(m, topic)?;
         if flags & message_flags::PINNED != 0 {
             self.touched.pins.insert(m.chat);
         }
@@ -1093,6 +1120,8 @@ impl Writer<'_> {
         if (old ^ flags) & message_flags::PINNED != 0 {
             self.touched.pins.insert(m.chat);
         }
+        // Коментарі до допису могли відкрити вже після того, як повідомлення тут з'явилось.
+        let topic = self.rooms(m)?.1.map_or(0, |room| room.topic);
         if let Some(file) = file {
             // Своє щойно надіслане: файл уже тут, а номер йому сервер дав лише тепер.
             self.tx
@@ -1108,17 +1137,18 @@ impl Writer<'_> {
                 "UPDATE tg_message SET date = ?4, sender = ?5, out = ?6, content = ?7, text = ?8,
                      detail = ?9, reply = ?10, quote = ?11, edited = ?12, expires = ?13,
                      flags = ?14, layer = ?15, tl = ?16, file = ?17, place = ?18, album = ?19,
-                     marks = ?20, origin = ?21, origin_name = coalesce(?22, '')
+                     marks = ?20, origin = ?21, origin_name = coalesce(?22, ''),
+                     threaded = iif(topic = ?23, threaded, id = ?23), topic = ?23
                  WHERE space = ?1 AND chat = ?2 AND id = ?3",
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
                 m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place, m.album,
-                m.marks, origin, name,
+                m.marks, origin, name, topic,
             ])?;
         self.extra(m)?;
+        self.reach(m, topic)?;
         self.touch(m.chat, m.id);
-        let topic = self.rooms(m)?.1.map_or(0, |room| room.topic);
         if (old ^ flags) & STIRS != 0 {
             self.doubt_stirs(m.chat, topic);
         }
@@ -1558,8 +1588,12 @@ impl Writer<'_> {
                 r.get(0)
             })?
             .collect::<Result<_, _>>()?;
-        for id in stored.into_iter().filter(|id| !kept.contains(id)) {
-            self.remove(chat, id)?;
+        // Допису, під яким коментарі, сервер серед них не називає.
+        let start = if self.is_thread(room)? { room.topic } else { 0 };
+        for id in stored {
+            if !kept.contains(&id) && id != start {
+                self.remove(chat, id)?;
+            }
         }
         // Під найстаршим сторінки може бути діра, якщо це не початок. Сторінка всього чату суцільна
         // й для кожної його теми, а сторінка теми про чат не каже нічого.
@@ -1601,7 +1635,9 @@ impl Writer<'_> {
             Some(chat) => {
                 for sql in [
                     "DELETE FROM tg_message WHERE space = ?1 AND chat = ?2",
-                    "DELETE FROM tg_topic WHERE space = ?1 AND chat = ?2",
+                    // Коментарі й «Збережене» — окремі розмови з місцем і чернеткою, а не список, який
+                    // сервер назве наново.
+                    "DELETE FROM tg_topic WHERE space = ?1 AND chat = ?2 AND flags & 8 = 0",
                     "UPDATE tg_dialog SET topics = 0, pins = 0, blank = 0
                      WHERE space = ?1 AND chat = ?2",
                 ] {

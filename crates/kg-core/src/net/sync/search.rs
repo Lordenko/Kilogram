@@ -7,11 +7,11 @@
 use grammers_mtsender::RpcError;
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::{ChatRefusal, SearchFilter};
-use kg_store::chats::{Message, Peer, Room, peer_flags};
+use kg_store::chats::{Mark, Message, Peer, Room, peer_flags};
 
 use super::talk::TalkAsk;
 use super::{Answer, Kind, Sync, Told, read, refusal, wait};
-use crate::net::parse;
+use crate::net::{extra, parse};
 
 /// Повідомлень на сторінку.
 const PAGE: i32 = 50;
@@ -29,6 +29,43 @@ pub(crate) struct Search {
     pub(crate) room: Option<Room>,
     pub(crate) filter: SearchFilter,
     pub(crate) query: String,
+    /// Чиї повідомлення; 0 — усіх.
+    pub(crate) from: i64,
+    /// Не раніше й раніше за це, Unix; 0 — без межі.
+    pub(crate) since: i32,
+    pub(crate) until: i32,
+    /// Серед відкритих дописів усього Telegram: запит — хештег.
+    pub(crate) public: bool,
+    /// З цим тегом у «Збереженому».
+    pub(crate) tag: Option<Mark>,
+    /// Чиє «Збережене»; 0 — усе.
+    pub(crate) peer: i64,
+}
+
+impl Search {
+    pub(crate) const fn new(number: u32, filter: SearchFilter, query: String) -> Self {
+        Self {
+            number,
+            room: None,
+            filter,
+            query,
+            from: 0,
+            since: 0,
+            until: 0,
+            public: false,
+            tag: None,
+            peer: 0,
+        }
+    }
+
+    /// Нема чого шукати: без слів сервер шукає лише за видом, автором, датою чи тегом, а всюди —
+    /// лише за датою.
+    pub(crate) fn is_empty(&self) -> bool {
+        let dated = self.since != 0 || self.until != 0;
+        let narrow = self.filter != SearchFilter::All || self.from != 0 || self.tag.is_some();
+        let known = dated || (narrow && self.room.is_some());
+        self.query.is_empty() && (self.public || !known)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -111,7 +148,10 @@ impl Sync {
         match work {
             SearchWork::Start(what) => {
                 let everywhere = what.room.is_none();
-                let names = everywhere && what.filter == SearchFilter::All;
+                let names = everywhere
+                    && !what.public
+                    && what.filter == SearchFilter::All
+                    && !what.query.is_empty();
                 if names && self.searching.contacts.is_none() {
                     self.searching.contacts = Some(true);
                 }
@@ -180,8 +220,22 @@ impl Sync {
 
     fn search_page(&self, now: &Seeking) -> Option<Vec<u8>> {
         let (rate, offset_id, chat) = now.from;
-        let (q, filter) = (now.what.query.clone(), filter(now.what.filter));
-        let Some(room) = now.what.room else {
+        let what = &now.what;
+        let (q, filter) = (what.query.clone(), filter(what.filter));
+        if what.public {
+            let request = functions::channels::SearchPosts {
+                hashtag: Some(q.trim_start_matches('#').to_owned()),
+                query: None,
+                offset_rate: rate,
+                offset_peer: self.input(chat).unwrap_or(enums::InputPeer::Empty),
+                offset_id,
+                limit: PAGE,
+                // За гроші не шукаємо: хештег безплатний.
+                allow_paid_stars: None,
+            };
+            return Some(request.to_bytes());
+        }
+        let Some(room) = what.room else {
             let request = functions::messages::SearchGlobal {
                 broadcasts_only: false,
                 groups_only: false,
@@ -190,8 +244,8 @@ impl Sync {
                 community: None,
                 q,
                 filter,
-                min_date: 0,
-                max_date: 0,
+                min_date: what.since,
+                max_date: what.until,
                 offset_rate: rate,
                 offset_peer: self.input(chat).unwrap_or(enums::InputPeer::Empty),
                 offset_id,
@@ -202,13 +256,20 @@ impl Sync {
         let request = functions::messages::Search {
             peer: self.input(room.chat)?,
             q,
-            from_id: None,
-            saved_peer_id: None,
-            saved_reaction: None,
-            top_msg_id: (room.topic != 0).then_some(room.topic),
+            from_id: match what.from {
+                0 => None,
+                from => Some(self.input(from)?),
+            },
+            saved_peer_id: match what.peer {
+                0 => None,
+                peer => Some(self.input(peer)?),
+            },
+            saved_reaction: what.tag.as_ref().map(|tag| vec![extra::reaction(tag)]),
+            // Номер розмови «Збереженого» — наш: сервер знає її за тим, звідки збережено.
+            top_msg_id: (room.topic != 0 && what.peer == 0).then_some(room.topic),
             filter,
-            min_date: 0,
-            max_date: 0,
+            min_date: what.since,
+            max_date: what.until,
             offset_id,
             add_offset: 0,
             limit: PAGE,

@@ -290,7 +290,7 @@ fn header_sql(pinned: &str, joins: &str) -> String {
              (SELECT t.photo FROM tg_face t WHERE t.space = d.space AND t.peer = coalesce(
                  (SELECT s.user FROM tg_secret s WHERE s.space = d.space AND s.chat = d.chat),
                  d.chat)),
-             d.mentions, d.reactions
+             d.mentions, d.reactions, d.flat
          FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat {joins}
          WHERE d.space = ?1 AND"
     )
@@ -301,6 +301,9 @@ fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
     // Хто саме захистив чат, тут байдуже: копіювати не можна в обох випадках.
     if flags & peer_flags::GUARDED != 0 {
         flags |= peer_flags::PROTECTED;
+    }
+    if r.get(15)? {
+        flags |= peer_flags::FLAT;
     }
     Ok(Header {
         chat: r.get(0)?,
@@ -775,7 +778,8 @@ impl Chats<'_> {
                 }
             }
         }
-        self.dress(chat, messages)
+        self.dress(chat, messages)?;
+        self.reach_out(chat, messages)
     }
 
     /// Кінець розмови на сервері; 0 — повідомлень немає чи про неї нічого не відомо.

@@ -374,6 +374,8 @@ pub struct ChatInfo {
     pub secret: Option<SecretInfo>,
     /// Група з темами.
     pub forum: bool,
+    /// Її показують одним чатом.
+    pub flat: bool,
     /// Відкрита тема: межі прочитаного й право писати — її.
     pub topic: Option<TopicInfo>,
     /// Можна закріплювати повідомлення.
@@ -687,7 +689,7 @@ impl ChatList {
 
 impl ChatInfo {
     pub(crate) const MAX: usize =
-        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 7 + TopicInfo::MAX + 8;
+        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 8 + TopicInfo::MAX + 8;
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
@@ -705,6 +707,7 @@ impl ChatInfo {
                 None
             },
             forum: r.bool()?,
+            flat: r.bool()?,
             topic: if r.bool()? {
                 Some(TopicInfo::read(r)?)
             } else {
@@ -731,7 +734,7 @@ impl ChatInfo {
         if let Some(secret) = &self.secret {
             secret.write(body)?;
         }
-        body.extend([self.forum, self.topic.is_some()].map(u8::from));
+        body.extend([self.forum, self.flat, self.topic.is_some()].map(u8::from));
         if let Some(topic) = &self.topic {
             topic.write(body)?;
         }
@@ -1029,6 +1032,7 @@ pub(crate) mod samples {
             unread: 13,
             secret: None,
             forum: true,
+            flat: true,
             topic: Some(crate::talk::samples::topic()),
             can_pin: false,
             muted: true,

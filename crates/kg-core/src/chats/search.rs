@@ -6,13 +6,13 @@
 use std::collections::{HashMap, HashSet};
 
 use kg_ipc::{
-    ChatKind, ChatRefusal, Content, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk,
-    SearchFilter, TalkNews, ToUi, Trust, cover,
+    ChatKind, ChatRefusal, Content, Found, FoundChat, FoundMessage, QUERY_MAX, Quest, Reacting,
+    SearchAsk, SearchFilter, TalkNews, ToUi, Trust, cover,
 };
 use kg_store::StoreError;
-use kg_store::chats::{Chats, Message, Peer, Room, Touched, message_flags, peer_flags};
+use kg_store::chats::{Chats, Mark, Message, Peer, Room, Touched, message_flags, peer_flags};
 
-use super::{Answer, Book, content, extra};
+use super::{Answer, Book, content, duty, extra, room_of};
 use crate::net::{self, DutyWork, LAYER, Search, SearchWork, TalkWork, Work, line};
 use crate::secret::is_secret;
 
@@ -42,14 +42,33 @@ impl From<SearchAsk<'_>> for Seek {
                 filter,
                 query,
             } => Self::Start(Search {
-                number: search,
                 room: (chat != 0).then_some(Room { chat, topic }),
-                filter,
-                query: line_of(query),
+                ..Search::new(search, filter, line_of(query))
             }),
             SearchAsk::More(search) => Self::More(search),
             SearchAsk::Stop => Self::Stop,
         }
+    }
+}
+
+impl From<Quest<'_>> for Seek {
+    fn from(quest: Quest<'_>) -> Self {
+        let room = Room {
+            chat: quest.chat,
+            topic: quest.topic,
+        };
+        Self::Start(Search {
+            room: (quest.chat != 0).then_some(room),
+            from: quest.from,
+            since: quest.since,
+            until: quest.until,
+            public: quest.public,
+            tag: quest.tag.map(|tag| match tag {
+                Reacting::Emoji(emoji) => Mark::Emoji(emoji.to_owned()),
+                Reacting::Custom(id) => Mark::Custom(id),
+            }),
+            ..Search::new(quest.search, quest.filter, line_of(quest.query))
+        })
     }
 }
 
@@ -84,6 +103,7 @@ struct Now {
     number: u32,
     words: Vec<String>,
     names: bool,
+    room: Option<Room>,
     loading: bool,
     more: bool,
     told: HashSet<i64>,
@@ -155,8 +175,8 @@ impl Book {
             Seek::Start(mut what) => {
                 self.seeking.now = None;
                 let mut found = silent(what.number);
-                let whole = what.filter == SearchFilter::All;
-                if what.query.is_empty() && (whole || what.room.is_none()) {
+                let whole = what.filter == SearchFilter::All && !what.public;
+                if what.is_empty() {
                     answer.tell.push(told(found));
                     return Ok(answer);
                 }
@@ -173,15 +193,23 @@ impl Book {
                         answer.tell.push(told(found));
                         return Ok(answer);
                     }
-                    if header.is_some_and(|header| header.flags & peer_flags::FORUM == 0) {
-                        room.topic = 0;
+                    // Групу з темами шукають і всю: тоді теми не названо.
+                    if let Some(header) = header.filter(|_| room.topic != 0) {
+                        *room = room_of(db, &header, *room)?;
                     }
+                    if what.tag.is_some() && !duty::is_premium(db)? {
+                        found.trouble = Some(ChatRefusal::Forbidden);
+                        answer.tell.push(told(found));
+                        return Ok(answer);
+                    }
+                    what.peer = db.saved_from(*room)?;
                 }
                 self.seeking.met.clear();
                 self.seeking.now = Some(Now {
                     number: what.number,
                     words: words(&what.query),
                     names: whole && what.room.is_none(),
+                    room: what.room,
                     loading: true,
                     more: false,
                     told: HashSet::new(),
@@ -320,6 +348,20 @@ impl Book {
         Ok(extra::trust(flags))
     }
 
+    /// У якій розмові чату відкрити знайдене: у темі, якщо чат ними й показують, а в гілці — лише
+    /// коли в ній і шукали.
+    fn whose(&self, db: &Chats<'_>, m: &Message) -> Result<i32, StoreError> {
+        let within = self.seeking.now.as_ref().and_then(|now| now.room);
+        let within = within.filter(|room| room.chat == m.chat);
+        if let Some(room) = within.filter(|room| room.topic != 0) {
+            return Ok(room.topic);
+        }
+        let forum = db.header(m.chat)?.is_none_or(|header| {
+            header.flags & (peer_flags::FORUM | peer_flags::FLAT) == peer_flags::FORUM
+        });
+        Ok(if forum { m.topic } else { 0 })
+    }
+
     fn hit(
         &self,
         db: &Chats<'_>,
@@ -336,7 +378,7 @@ impl Book {
         };
         Ok(FoundMessage {
             chat: m.chat,
-            topic: m.topic,
+            topic: self.whose(db, m)?,
             id: m.id.into(),
             kind,
             title,
@@ -357,11 +399,12 @@ impl Book {
         &self,
         db: &mut Chats<'_>,
         chat: i64,
+        beside: i64,
     ) -> Result<Option<Touched>, StoreError> {
         if is_secret(chat) || db.header(chat)?.is_some() {
             return Ok(None);
         }
-        db.meet(LAYER, chat, self.seeking.met.get(&chat))
+        db.meet(LAYER, chat, self.seeking.met.get(&chat), beside)
     }
 }
 

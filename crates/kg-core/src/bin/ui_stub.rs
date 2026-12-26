@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 mod duty;
 #[path = "ui_stub/panel.rs"]
 mod panel;
+#[path = "ui_stub/reach.rs"]
+mod reach;
 #[path = "ui_stub/scene.rs"]
 mod scene;
 #[path = "ui_stub/talk.rs"]
@@ -193,7 +195,10 @@ fn serve(core: UnixStream) -> io::Result<()> {
                     let frame = match talk::command(command, rest)? {
                         None => match duty::command(command, rest)? {
                             None => match scene::command(command, rest)? {
-                                None => panel::command(command, rest)?,
+                                None => match panel::command(command, rest)? {
+                                    None => reach::command(command, rest)?,
+                                    frame => frame,
+                                },
                                 frame => frame,
                             },
                             frame => frame,
@@ -635,6 +640,7 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
         }
         talk::tell_more(told, m)?;
         duty::tell_more(told, m)?;
+        reach::tell_more(told, m)?;
         panel::tell_more(told, m)?;
     }
     Ok(())
@@ -767,6 +773,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             ToUi::Scene(news) => scene::tell(told, news)?,
             ToUi::Duty(news) => duty::tell(told, &news)?,
             ToUi::Panel(news) => panel::tell(told, &news)?,
+            ToUi::Reach(news) => reach::tell(told, &news)?,
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
                 let (chat, count) = (history.chat, history.messages.len());

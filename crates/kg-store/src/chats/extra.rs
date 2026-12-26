@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use super::reach::Reach;
 use super::read::{Shown, listing};
 use super::write::Writer;
 use super::{Chats, Message, OptionalExtension, StoreError, message_flags, params};
@@ -109,6 +110,8 @@ pub struct Extra {
     pub min: bool,
     /// Опитування.
     pub poll: Option<Poll>,
+    /// Кнопки, картка, коментарі.
+    pub reach: Reach,
 }
 
 /// Чим саме відреагували.
