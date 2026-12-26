@@ -1,4 +1,7 @@
-//! Чи просить система темне: `org.freedesktop.appearance` порталу робочого столу.
+//! Чи просить система темне й менше руху: `org.freedesktop.appearance` порталу робочого столу.
+//!
+//! Про рух питаємо й у старому місці, `enable-animations` від GNOME: ключ `reduced-motion` з'явився
+//! в порталі пізніше, а перемикач у людини той самий. Не знає портал жодного — руху не зменшуємо.
 //!
 //! Питає не ядро, а окремий процес без ключів: порталу треба `/proc/<pid>/root` того, хто просить
 //! (`AUDIT.md` P11). Сигнал приймається лише від власника імені порталу, якого ми спитали.
@@ -21,18 +24,52 @@ const KEY: &str = "color-scheme";
 /// Решта — «байдуже» (0) і «світле» (2) — для нас світле.
 const PREFER_DARK: u32 = 1;
 
-/// Стеження за темою системи. Дескриптор ([`AsFd`]) стає читабельним, коли є що обробити, — тоді
+const CALM_KEY: &str = "reduced-motion";
+/// Решта значень, як і невідомі, — «байдуже».
+const REDUCED: u32 = 1;
+const GNOME: &str = "org.gnome.desktop.interface";
+const GNOME_KEY: &str = "enable-animations";
+
+/// Стеження за темою системи й тим, чи просить вона менше руху. Дескриптор ([`AsFd`]) стає читабельним, коли є що обробити, — тоді
 /// [`Self::poll`].
 pub struct SchemeWatch {
     conn: Connection,
     owner: String,
+    wish: Wish,
+}
+
+/// Чого просить система.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Wish {
     dark: bool,
+    /// Просить `reduced-motion`.
+    reduced: bool,
+    /// Просить `enable-animations`.
+    still: bool,
+}
+
+/// Одна новина від порталу.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum News {
+    Dark(bool),
+    Reduced(bool),
+    Still(bool),
+}
+
+impl Wish {
+    const fn take(&mut self, news: News) {
+        match news {
+            News::Dark(on) => self.dark = on,
+            News::Reduced(on) => self.reduced = on,
+            News::Still(on) => self.still = on,
+        }
+    }
 }
 
 impl fmt::Debug for SchemeWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SchemeWatch")
-            .field("dark", &self.dark)
+            .field("wish", &self.wish)
             .finish_non_exhaustive()
     }
 }
@@ -46,29 +83,45 @@ impl SchemeWatch {
     pub fn open_at(bus: &Path) -> Result<Self, PortalError> {
         let (mut conn, owner) = attach(bus, PORTAL)?;
         // Спершу підписка: зміна між нею й питанням інакше загубилась би.
-        add_match(
-            &mut conn,
-            &format!(
-                "type='signal',sender='{PORTAL}',interface='{SETTINGS}',member='SettingChanged',path='{PORTAL_PATH}',arg0='{NAMESPACE}'"
-            ),
-        )?;
-        let ask = vec![Value::Str(NAMESPACE.into()), Value::Str(KEY.into())];
-        let reply = conn.call(
-            Message::method_call(&owner, PORTAL_PATH, SETTINGS, "ReadOne", ask),
-            &owner,
-            TIMEOUT,
-        )?;
-        let [value] = reply.message.body.as_slice() else {
-            return Err(BusError::Unexpected.into());
+        for namespace in [NAMESPACE, GNOME] {
+            add_match(
+                &mut conn,
+                &format!(
+                    "type='signal',sender='{PORTAL}',interface='{SETTINGS}',member='SettingChanged',path='{PORTAL_PATH}',arg0='{namespace}'"
+                ),
+            )?;
+        }
+        let dark = ask(&mut conn, &owner, NAMESPACE, KEY)?;
+        let dark = number(&dark).ok_or(PortalError::BadAnswer)?;
+        let mut wish = Wish {
+            dark: dark == PREFER_DARK,
+            ..Wish::default()
         };
-        let dark = prefers_dark(value).ok_or(PortalError::BadAnswer)?;
-        Ok(Self { conn, owner, dark })
+        for (namespace, key) in [(NAMESPACE, CALM_KEY), (GNOME, GNOME_KEY)] {
+            match ask(&mut conn, &owner, namespace, key) {
+                Ok(value) => {
+                    if let Some(news) = meaning(namespace, key, &value) {
+                        wish.take(news);
+                    }
+                }
+                // Про рух цей портал не знає: тема від того не гірша.
+                Err(PortalError::Bus(BusError::Call)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Self { conn, owner, wish })
     }
 
     /// Чого система просить зараз — за тим, що вже оброблено.
     #[must_use]
     pub const fn is_dark(&self) -> bool {
-        self.dark
+        self.wish.dark
+    }
+
+    /// Чи просить система менше руху.
+    #[must_use]
+    pub const fn is_calm(&self) -> bool {
+        self.wish.reduced || self.wish.still
     }
 
     /// Обробляє те, що вже прийшло, без очікування.
@@ -80,8 +133,8 @@ impl SchemeWatch {
             let Some(r) = self.conn.receive()? else {
                 break;
             };
-            if let Some(dark) = judge(&r.message, &self.owner)? {
-                self.dark = dark;
+            if let Some(news) = judge(&r.message, &self.owner)? {
+                self.wish.take(news);
             }
         }
         Ok(())
@@ -101,8 +154,26 @@ impl AsFd for SchemeWatch {
     }
 }
 
-/// Нова тема з повідомлення; `None` — не про неї.
-fn judge(m: &Message, owner: &str) -> Result<Option<bool>, PortalError> {
+fn ask(
+    conn: &mut Connection,
+    owner: &str,
+    namespace: &str,
+    key: &str,
+) -> Result<Value, PortalError> {
+    let ask = vec![Value::Str(namespace.into()), Value::Str(key.into())];
+    let mut reply = conn.call(
+        Message::method_call(owner, PORTAL_PATH, SETTINGS, "ReadOne", ask),
+        owner,
+        TIMEOUT,
+    )?;
+    match (reply.message.body.pop(), reply.message.body.is_empty()) {
+        (Some(value), true) => Ok(value),
+        _ => Err(BusError::Unexpected.into()),
+    }
+}
+
+/// Новина з повідомлення; `None` — не про нас.
+fn judge(m: &Message, owner: &str) -> Result<Option<News>, PortalError> {
     if m.kind != Kind::Signal {
         return Ok(None);
     }
@@ -117,24 +188,38 @@ fn judge(m: &Message, owner: &str) -> Result<Option<bool>, PortalError> {
         return Ok(None);
     }
     Ok(match m.body.as_slice() {
-        [Value::Str(namespace), Value::Str(key), value] if namespace == NAMESPACE && key == KEY => {
-            prefers_dark(value)
-        }
+        [Value::Str(namespace), Value::Str(key), value] => meaning(namespace, key, value),
         _ => None,
     })
 }
 
-/// Число у варіанті, а в старих порталів — у варіанті варіанта.
-fn prefers_dark(value: &Value) -> Option<bool> {
+/// Що каже ключ; незнайомий чи не того виду — нічого.
+fn meaning(namespace: &str, key: &str, value: &Value) -> Option<News> {
+    Some(match (namespace, key) {
+        (NAMESPACE, KEY) => News::Dark(number(value)? == PREFER_DARK),
+        (NAMESPACE, CALM_KEY) => News::Reduced(number(value)? == REDUCED),
+        (GNOME, GNOME_KEY) => match bare(value)? {
+            Value::Bool(moves) => News::Still(!moves),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// Те, що у варіанті, а в старих порталів — у варіанті варіанта.
+fn bare(value: &Value) -> Option<&Value> {
     let Value::Variant(value) = value else {
         return None;
     };
-    match &**value {
-        Value::U32(scheme) => Some(*scheme == PREFER_DARK),
-        Value::Variant(inner) => match &**inner {
-            Value::U32(scheme) => Some(*scheme == PREFER_DARK),
-            _ => None,
-        },
+    Some(match &**value {
+        Value::Variant(inner) => inner,
+        value => value,
+    })
+}
+
+fn number(value: &Value) -> Option<u32> {
+    match bare(value)? {
+        Value::U32(number) => Some(*number),
         _ => None,
     }
 }
@@ -162,11 +247,27 @@ mod tests {
     fn only_the_portal_changes_the_theme() {
         let dark = variant(Value::U32(1));
         let judged = |m| judge(&m, OWNER);
-        assert_eq!(judged(changed(OWNER, KEY, dark.clone())), Ok(Some(true)));
+        let is_dark = Ok(Some(News::Dark(true)));
+        assert_eq!(judged(changed(OWNER, KEY, dark.clone())), is_dark);
         assert_eq!(judged(changed(":1.8", KEY, dark.clone())), Ok(None));
         assert_eq!(judged(changed(OWNER, "contrast", dark)), Ok(None));
         let broken = variant(Value::Str("dark".into()));
         assert_eq!(judged(changed(OWNER, KEY, broken)), Ok(None));
+    }
+
+    #[test]
+    fn less_motion_is_heard_from_both_places() {
+        let said = |on| meaning(NAMESPACE, CALM_KEY, &variant(Value::U32(on)));
+        assert_eq!(said(0), Some(News::Reduced(false)));
+        assert_eq!(said(1), Some(News::Reduced(true)));
+        assert_eq!(said(9), Some(News::Reduced(false)));
+        let gnome = |on| meaning(GNOME, GNOME_KEY, &variant(Value::Bool(on)));
+        assert_eq!(gnome(true), Some(News::Still(false)));
+        assert_eq!(gnome(false), Some(News::Still(true)));
+        // Той самий ключ у чужому просторі — не він.
+        let moves = variant(Value::Bool(false));
+        assert_eq!(meaning(NAMESPACE, GNOME_KEY, &moves), None);
+        assert_eq!(meaning(GNOME, GNOME_KEY, &variant(Value::U32(0))), None);
     }
 
     #[test]
@@ -179,11 +280,12 @@ mod tests {
 
     #[test]
     fn numbers_mean_dark_only_when_they_say_so() {
-        for (number, dark) in [(0, false), (1, true), (2, false), (7, false)] {
-            let one = variant(Value::U32(number));
-            assert_eq!(prefers_dark(&one), Some(dark));
-            assert_eq!(prefers_dark(&variant(one)), Some(dark));
+        for (code, dark) in [(0, false), (1, true), (2, false), (7, false)] {
+            let one = variant(Value::U32(code));
+            let news = Some(News::Dark(dark));
+            assert_eq!(meaning(NAMESPACE, KEY, &one), news);
+            assert_eq!(meaning(NAMESPACE, KEY, &variant(one)), news);
         }
-        assert_eq!(prefers_dark(&Value::U32(1)), None);
+        assert_eq!(number(&Value::U32(1)), None);
     }
 }

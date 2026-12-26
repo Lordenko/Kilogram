@@ -3,6 +3,7 @@ use grammers_tl_types::Identifiable;
 use super::*;
 
 mod duty;
+mod scene;
 mod secret;
 mod talk;
 

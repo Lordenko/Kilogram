@@ -160,6 +160,32 @@ impl Files {
         Some(self.store(stored, ttl))
     }
 
+    /// Шпалери: фото, але документом.
+    pub fn wallpaper(&mut self, sides: &str, path: &str) -> Option<i64> {
+        let (w, h) = sides.split_once('x')?;
+        let sides = types::DocumentAttributeImageSize {
+            w: w.parse().ok()?,
+            h: h.parse().ok()?,
+        };
+        let stored = Stored {
+            bytes: std::fs::read(path).ok()?,
+            name: "wallpaper".to_owned(),
+            special: Some(("image/jpeg".to_owned(), vec![sides.into()])),
+            cover: std::fs::read(format!("{path}.x")).ok(),
+            sides: (0, 0),
+            said: HOME,
+            dc: HOME,
+        };
+        Some(self.store(stored, None).file)
+    }
+
+    pub fn document(&self, file: i64) -> Option<enums::Document> {
+        match self.show(Media { file, ttl: None })? {
+            enums::MessageMedia::Document(media) => media.document,
+            _ => None,
+        }
+    }
+
     /// Чи це голосове або кружечок: про них кажуть, коли їх прослухали.
     pub fn is_voice(&self, media: Media) -> bool {
         let special = self.stored.get(&media.file).map(|stored| &stored.special);

@@ -213,12 +213,26 @@ class _DemoCore implements CoreClient {
   DutyClient get duty => const _DemoDuty();
 
   @override
+  SceneClient get scene => const _DemoScene();
+
+  @override
   Object? noSuchMethod(Invocation invocation) => false;
 }
 
 @immutable
 class _DemoDuty implements DutyClient {
   const _DemoDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => false;
+}
+
+@immutable
+class _DemoScene implements SceneClient {
+  const _DemoScene();
+
+  @override
+  List<int> dressColors(List<int> colors, {Coat? paint, Wall? wall}) => colors;
 
   @override
   Object? noSuchMethod(Invocation invocation) => false;

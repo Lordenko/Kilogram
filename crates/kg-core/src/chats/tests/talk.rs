@@ -27,6 +27,7 @@ fn topic(id: i32, top: i32, unread: u32, flags: u32) -> Change {
         read_in: 0,
         read_out: 0,
         unread,
+        stirs: Stirs::default(),
         pinned: false,
         muted: None,
     })

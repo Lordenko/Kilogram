@@ -148,10 +148,12 @@ impl Shelves {
                     Err(e) => Err(e),
                 }
             }
-            // Повідомленнями відає `Book`: сюди вони не доходять.
-            Shelf::Send(..) | Shelf::SendOnce(..) | Shelf::Opened { .. } | Shelf::Loaded { .. } => {
-                Err(Fault(FileTrouble::Failed))
-            }
+            // Повідомленнями й шпалерами відає `Book`: сюди вони не доходять.
+            Shelf::Send(..)
+            | Shelf::SendOnce(..)
+            | Shelf::Opened { .. }
+            | Shelf::Loaded { .. }
+            | Shelf::Wall(_) => Err(Fault(FileTrouble::Failed)),
             Shelf::Read { stash, from, len } => self.read(profile, stash, from, len),
             Shelf::Drop => {
                 // На `Create` ще чекають: без відповіді робота лишилась би боргом назавжди.

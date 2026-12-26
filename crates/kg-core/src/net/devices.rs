@@ -92,6 +92,8 @@ pub(super) struct Devices {
     pauses: Vec<(Method, Instant)>,
     /// Останній список, який знає екран.
     list: Option<Vec<Device>>,
+    /// Ми самі, як щойно сказав сервер: чатам звідси потрібне фото.
+    me: Option<enums::User>,
     privacy: Privacy,
 }
 
@@ -104,8 +106,13 @@ impl Devices {
             flights: Vec::new(),
             pauses: Vec::new(),
             list: None,
+            me: None,
             privacy: Privacy::default(),
         }
+    }
+
+    pub(super) const fn take_me(&mut self) -> Option<enums::User> {
+        self.me.take()
     }
 
     /// Поки зв'язку не було, міг увійти чужий, а оновлень про це сервер удруге не шле
@@ -291,6 +298,7 @@ impl Devices {
                         name: full_name(&me),
                         premium: me.premium,
                     });
+                    self.me = Some(me.into());
                 }
             }
         }

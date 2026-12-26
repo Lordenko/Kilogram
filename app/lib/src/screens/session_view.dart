@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../accounts/accounts.dart';
 import '../calls/call_show.dart';
 import '../chats/chats.dart';
+import '../chats/faces.dart';
 import '../core/core_client.dart';
 import '../core/user_activity.dart';
 import '../design/design_show.dart';
@@ -47,6 +48,7 @@ class SessionView extends StatefulWidget {
     required this.lockLook,
     required this.lockColors,
     required this.onLockLook,
+    required this.onMotion,
     required this.link,
     required this.chats,
     required this.noted,
@@ -99,6 +101,7 @@ class SessionView extends StatefulWidget {
   final LockLook lockLook;
   final List<int> Function(List<int> cells, {bool? dark}) lockColors;
   final ValueChanged<List<int>>? onLockLook;
+  final ValueChanged<MotionOff> onMotion;
   final LinkState link;
 
   /// Чати акаунта; `null` — вхід ще не зроблено, і головним лишається цей екран.
@@ -297,7 +300,15 @@ class _SessionViewState extends State<SessionView> {
             ),
           ),
         ?over,
-        Positioned.fill(child: CallView(calls: widget.calls)),
+        Positioned.fill(
+          // Обличчя того, хто дзвонить, — те саме, що в чатах.
+          child: chats == null
+              ? CallView(calls: widget.calls)
+              : FaceScope(
+                  faces: chats.faces,
+                  child: CallView(calls: widget.calls, photoOf: chats.photoOf),
+                ),
+        ),
       ],
     );
     return Column(

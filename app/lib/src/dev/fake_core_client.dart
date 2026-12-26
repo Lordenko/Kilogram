@@ -259,6 +259,9 @@ class FakeCoreClient implements CoreClient {
   DutyClient get duty => const _SilentDuty();
 
   @override
+  SceneClient get scene => const _SilentScene();
+
+  @override
   void showChats({
     required int first,
     required int count,
@@ -727,6 +730,16 @@ class FakeCoreClient implements CoreClient {
 /// Бере всі команди й мовчить.
 class _SilentTalk implements TalkClient {
   const _SilentTalk();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => true;
+}
+
+class _SilentScene implements SceneClient {
+  const _SilentScene();
+
+  @override
+  List<int> dressColors(List<int> colors, {Coat? paint, Wall? wall}) => colors;
 
   @override
   Object? noSuchMethod(Invocation invocation) => true;

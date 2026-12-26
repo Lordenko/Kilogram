@@ -2,10 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../calls/call_show.dart';
 import '../core/core_client.dart';
+import '../design/parts/avatar.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/activity.dart';
+import '../motion/motion.dart';
 import '../widgets/countdown.dart' show durationText;
 import '../widgets/window_layer.dart';
-import 'chat_texts.dart';
 
 const Color _hangUp = Color(0xFFC62828);
 const Color _answer = Color(0xFF2E7D32);
@@ -13,9 +15,12 @@ const Color _answer = Color(0xFF2E7D32);
 /// Дзвінок на все вікно. Згорнутий лишається рядком угорі ([CallBar]), тож чати доступні й під час
 /// розмови.
 class CallView extends StatelessWidget {
-  const CallView({required this.calls, super.key});
+  const CallView({required this.calls, this.photoOf, super.key});
 
   final CallShow calls;
+
+  /// Яке фото в чату; `null` — чатів немає.
+  final int Function(int chat)? photoOf;
 
   static const double _gap = 12;
   static const double _ownWidth = 160;
@@ -82,7 +87,11 @@ class CallView extends StatelessWidget {
               builder: (BuildContext context, BoxConstraints box) => Column(
                 children: <Widget>[
                   Expanded(
-                    child: _Person(calls: calls, call: call),
+                    child: _Person(
+                      calls: calls,
+                      call: call,
+                      photo: photoOf?.call(call.chat) ?? 0,
+                    ),
                   ),
                   if (trouble != null)
                     ConstrainedBox(
@@ -173,10 +182,15 @@ class CallView extends StatelessWidget {
 
 /// Хто на тому кінці, поки відео немає.
 class _Person extends StatelessWidget {
-  const _Person({required this.calls, required this.call});
+  const _Person({required this.calls, required this.call, required this.photo});
+
+  static const double _face = 80;
 
   final CallShow calls;
   final Call call;
+
+  /// Номер фото; 0 — немає.
+  final int photo;
 
   @override
   Widget build(BuildContext context) {
@@ -191,9 +205,24 @@ class _Person extends StatelessWidget {
           spacing: 12,
           children: <Widget>[
             ExcludeSemantics(
-              child: CircleAvatar(
-                radius: 48,
-                child: Text(initialOf(name), style: text.headlineMedium),
+              // Поки не відповіли, обличчя ледь дихає.
+              child: Pulsing(
+                on:
+                    call.stage != CallStage.talking &&
+                    call.stage != CallStage.ended,
+                moves: (Motion motion) => motion.calls,
+                builder: (_, double t) => Transform.scale(
+                  scale: 0.94 + 0.06 * t,
+                  child: Avatar(
+                    face: AvatarFace.chat(
+                      call.chat,
+                      ChatKind.person,
+                      name,
+                      photo: photo,
+                    ),
+                    size: _face,
+                  ),
+                ),
               ),
             ),
             Text(name, style: text.headlineSmall, textAlign: TextAlign.center),

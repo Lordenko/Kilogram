@@ -38,6 +38,7 @@ class KeptChat {
     this.pinAt = 0,
     this.pinsClosed = false,
     this.draft,
+    this.dress,
     this.card,
   }) : asked = asked ?? topic;
 
@@ -55,6 +56,7 @@ class KeptChat {
   final int pinAt;
   final bool pinsClosed;
   final Draft? draft;
+  final DressChanged? dress;
   final ChatCard? card;
 
   void _gone(List<int> ids) {
@@ -78,6 +80,10 @@ class KeptChats {
   final List<KeptChat> _all = <KeptChat>[];
 
   int get length => _all.length;
+
+  /// Як вдягнені залишені.
+  Iterable<DressChanged> get dresses =>
+      _all.map((KeptChat kept) => kept.dress).nonNulls;
 
   void keep(KeptChat chat) {
     take(chat.chat, chat.topic)?.pictures.dispose();

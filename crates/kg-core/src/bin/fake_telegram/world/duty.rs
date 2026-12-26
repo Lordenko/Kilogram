@@ -92,6 +92,9 @@ impl World {
                 let id = word.parse().ok()?;
                 self.letter(chat, id)?;
                 self.reacted(chat, id, more, None);
+                if self.letter(chat, id)?.out {
+                    self.scenery.fresh.insert((chat, id));
+                }
                 let update = self.reactions_update(chat, id)?;
                 self.push_updates(vec![update]);
             }
@@ -255,6 +258,22 @@ impl World {
             .into()
         });
         raw.results = results.collect();
+        // Хто й чим відреагував, коли власник цього ще не бачив.
+        let last = all
+            .last()
+            .filter(|_| self.scenery.fresh.contains(&(chat, id)));
+        raw.recent_reactions = last.map(|one| {
+            let emoticon = one.emoji.clone();
+            let recent = types::MessagePeerReaction {
+                big: false,
+                unread: true,
+                my: false,
+                peer_id: peer(if chat > 0 { chat } else { 5 }),
+                date: now(),
+                reaction: types::ReactionEmoji { emoticon }.into(),
+            };
+            vec![recent.into()]
+        });
         Some(raw.into())
     }
 
@@ -643,6 +662,7 @@ impl World {
             (full.noforwards_my_enabled, full.noforwards_peer_enabled) = guards;
             full.has_scheduled = world.has_later(chat);
             full.unofficial_security_risk = world.chats.iter().any(|c| c.id == chat && c.duty.scam);
+            world.dress_card(&mut full);
             let full = types::users::UserFull {
                 full_user: full.into(),
                 chats: Vec::new(),
@@ -668,6 +688,7 @@ impl World {
                         &[0; 4],
                     ])?;
                     full.participants_count = Some(1200);
+                    full.online_count = world.crowd(chat);
                     let all = types::ChatReactionsAll {
                         allow_custom: false,
                     };

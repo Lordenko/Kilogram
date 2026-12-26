@@ -23,6 +23,7 @@ use kg_store::chats::{
 
 use self::duty::Duties;
 use self::held::{Held, forget, forgot, origins};
+use self::scene::Scenes;
 use self::search::Seeking;
 use self::talk::{Watching, place, room_of};
 use crate::files::{Envelope, Letter, Stash, Unloaded};
@@ -35,10 +36,12 @@ mod duty;
 mod extra;
 mod held;
 mod links;
+mod scene;
 mod search;
 mod talk;
 
 pub(crate) use self::duty::Errand;
+pub(crate) use self::scene::Dressing;
 pub(crate) use self::talk::Talking;
 
 /// Скільки тексту везе один кадр: менше за найбільший кадр IPC, і UI встигає показати.
@@ -136,6 +139,8 @@ pub(crate) enum Ask {
     Talk(Talking),
     /// Реакції, опитування, відкладене, реклама, картка чату, боти й посилання.
     Duty(Box<Errand>),
+    /// Вигляд чату, порядок закріплених і побачені згадки.
+    Scene(Dressing),
 }
 
 /// Повідомлення з файлом.
@@ -165,6 +170,7 @@ impl Ask {
             Self::Open { room, .. } | Self::Send { room, .. } => Some(room.chat),
             Self::Talk(talking) => Some(talking.chat()),
             Self::Duty(errand) => Some(errand.chat()),
+            Self::Scene(dressing) => dressing.chat(),
             Self::Page { chat, .. }
             | Self::Edit { chat, .. }
             | Self::Delete { chat, .. }
@@ -371,6 +377,7 @@ pub(crate) struct Book {
     watching: Watching,
     seeking: Seeking,
     duties: Duties,
+    scenes: Scenes,
     /// Кому відмовити, коли базі знову вдасться записати.
     stumbled: Vec<ToUi>,
 }
@@ -386,6 +393,7 @@ impl Book {
             watching: Watching::default(),
             seeking: Seeking::default(),
             duties: Duties::default(),
+            scenes: Scenes::default(),
             stumbled: Vec::new(),
         }
     }
@@ -524,6 +532,7 @@ impl Book {
             }
             Ask::Talk(talking) => self.talk(db, talking, stamp),
             Ask::Duty(errand) => self.errand(db, *errand, stamp),
+            Ask::Scene(dressing) => self.dress(db, dressing, stamp),
             // Ці виконує `grant`.
             Ask::Loaded { .. }
             | Ask::StartSecret(_)
@@ -712,6 +721,10 @@ impl Book {
         let mut answer = self.show(db, touched, now)?;
         answer.add(out);
         answer.tell.append(&mut self.stumbled);
+        let own = |change: &Change| matches!(change, Change::Peer(peer) if self.is_me(peer.id));
+        if changes.iter().any(own) {
+            answer.tell.extend(self.tell_me(db)?);
+        }
         let came = |wait: &mut Wait| {
             changes.iter().any(|change| {
                 matches!(change, Change::Page { room, lo, next, .. } if wait.is(*room, *lo, *next))
@@ -786,6 +799,11 @@ impl Book {
                     join(&mut answer, more);
                     continue;
                 }
+                Told::Scene(news) => {
+                    let more = self.heard_scene(db, *news)?;
+                    join(&mut answer, more);
+                    continue;
+                }
                 Told::NoGroup { why, wait } => {
                     answer.tell.extend(self.whisper.give_up(why, wait));
                     continue;
@@ -845,6 +863,7 @@ impl Book {
         works.extend(more);
         works.extend(self.unanswered_talk(db).unwrap_or_default());
         works.extend(self.unanswered_duty());
+        works.extend(self.unanswered_scene());
         (works, loads)
     }
 
@@ -875,6 +894,7 @@ impl Book {
         });
         let mut answer = Answer::default();
         answer.tell.extend(self.info(db, now)?);
+        join(&mut answer, self.opened_scene(db, &header)?);
         // Прочитаним чат із непрочитаними робить показане, а позначку, поставлену руками, — вже
         // те, що його відкрили.
         if header.marked && !is_secret(chat) {
@@ -1459,7 +1479,7 @@ impl Book {
     }
 
     fn list(
-        &self,
+        &mut self,
         db: &Chats<'_>,
         view: ChatView,
         (first, count): (u32, u16),
@@ -1469,8 +1489,10 @@ impl Book {
         let mut rows: Vec<ChatRow> = rows.iter().map(|chat| row(chat, now)).collect();
         for row in rows.iter_mut().filter(|row| is_secret(row.chat)) {
             row.draft = self.secret_draft(row.chat);
+            self.know_whose(db, row.chat)?;
         }
         let mut answer = Answer::default();
+        answer.tell.extend(self.tell_me(db)?);
         answer.tell.push(ToUi::Chats(ChatList {
             view,
             first,
@@ -1721,6 +1743,8 @@ fn row(row: &chats::ChatRow, now: i32) -> ChatRow {
         text: String::new(),
         date: 0,
         unread: header.unread,
+        mentions: header.stirs.mentions,
+        reactions: header.stirs.reactions,
         marked: header.marked,
         pinned: header.pinned,
         archived: header.archived,
@@ -1880,9 +1904,17 @@ impl View {
             pinned: shown.flags & message_flags::PINNED != 0,
             can_forward: sent && !secret && !service && !protected && content != Content::OneTime,
             can_pin: sent && !secret && !service && may(peer_flags::PIN),
+            stirs: stirs(shown.flags),
             extra: extra::extra(&shown.extra, self.now),
         }
     }
+}
+
+/// Чи є тут згадка чи реакція, якої людина ще не бачила. Згадку в голосовому «бачать», лише
+/// прослухавши: обидва прапорці сервер знімає разом.
+const fn stirs(flags: u32) -> bool {
+    let mentioned = flags & message_flags::MENTION != 0 && flags & message_flags::UNHEARD == 0;
+    mentioned || flags & message_flags::STIRRED != 0
 }
 
 /// Фото окремо від файлів: разом Telegram їх не показує. Друге — котре з усіх несе підпис.

@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support.dart' show moves;
+
 /// Справжні шрифти замість тестового, де кожна літера — квадрат: розміри дизайну мають зміст лише з
 /// ними.
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
@@ -21,5 +23,8 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
     }
     await loader.load();
   }
+  // Що робить застосунок, перевіряємо без руху: так само він мусить працювати й у того, хто рух
+  // вимкнув. Сам рух — у `motion_test.dart`.
+  setUp(() => moves(on: false));
   await testMain();
 }

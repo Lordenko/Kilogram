@@ -250,6 +250,8 @@ void main() {
                     draft: 'draft',
                     trust: duty.TrustKind.fake,
                     photo: 77,
+                    mentions: 2,
+                    reactions: 1,
                   ),
                 ),
               ],
@@ -422,6 +424,7 @@ void main() {
         canPin: false,
         rank: '',
         reactions: [],
+        stirs: false,
       ),
     );
     expect(

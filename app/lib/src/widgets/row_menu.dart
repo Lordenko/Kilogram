@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../motion/motion.dart';
+
 /// Меню рядка списку: одне на список, відкривається в точці екрана.
 class RowMenu extends StatefulWidget {
   const RowMenu({
@@ -35,6 +37,7 @@ class RowMenuState extends State<RowMenu> {
 
   @override
   Widget build(BuildContext context) => MenuAnchor(
+    animated: Motion.of(context).chat,
     controller: _menu,
     consumeOutsideTap: true,
     semanticLabel: widget.label,
