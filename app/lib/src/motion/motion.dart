@@ -21,6 +21,9 @@ abstract final class Times {
 
   /// Фото розгортається.
   static const Duration zoom = Duration(milliseconds: 200);
+
+  /// Повідомлення піднімається з чату, а решта вікна розмивається.
+  static const Duration lift = Duration(milliseconds: 200);
 }
 
 /// Що зараз може рухатись: вибір людини разом із проханням системи. Рух — оздоба: усе, що він

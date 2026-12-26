@@ -22,6 +22,9 @@ class Mover {
   final Map<Object, Offset> _held = <Object, Offset>{};
   Duration _now = Duration.zero;
 
+  /// Рядок, який зараз показує хтось інший: на своєму місці він лише тримає висоту.
+  Object? _absent;
+
   /// Рядки, що зараз у дереві.
   Map<Object, RenderMovingRow> get rows => _rows;
 
@@ -73,6 +76,16 @@ class Mover {
     }
   }
 
+  /// Рядка [id] у списку поки не видно; `null` — видно всі.
+  void hide(Object? id) {
+    if (id != _absent) {
+      final RenderMovingRow? old = _rows[_absent];
+      _absent = id;
+      old?.isAbsent = false;
+      _rows[id]?.isAbsent = true;
+    }
+  }
+
   /// Усі — на своїх місцях.
   void stop() {
     _moves.clear();
@@ -110,6 +123,7 @@ class Mover {
 
   void _enter(Object id, RenderMovingRow row) {
     _rows[id] = row;
+    row.isAbsent = id == _absent;
     _put(id);
   }
 
@@ -176,6 +190,23 @@ class RenderMovingRow extends RenderProxyBox with StillSource {
   Offset _shift = Offset.zero;
   double _scale = 1;
   Alignment _anchor = Alignment.center;
+  bool _isAbsent = false;
+
+  bool get isAbsent => _isAbsent;
+
+  set isAbsent(bool absent) {
+    if (absent != _isAbsent) {
+      _isAbsent = absent;
+      markNeedsPaint();
+    }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (!_isAbsent) {
+      super.paint(context, offset);
+    }
+  }
 
   void become(Mover mover, Object id) {
     if (id != _id || !identical(mover, _mover)) {

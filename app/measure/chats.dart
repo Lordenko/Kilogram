@@ -12,6 +12,8 @@ import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/core/binding.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
+import 'package:kilogram/src/motion/dust.dart' show BubbleSpot;
+import 'package:kilogram/src/motion/lift.dart';
 import 'package:kilogram/src/screens/chat_list_view.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:material_ui/material_ui.dart';
@@ -59,6 +61,21 @@ Future<void> main() async {
   await _pause(600);
   _say(await frames.measure('гортання вгору', () => _scroll(hand, -_step)));
   _say(await frames.measure('гортання вниз', () => _scroll(hand, _step)));
+  // Повідомлення у фокусі: лише поява й зникнення, бо поміж ними кадрів немає.
+  _say(
+    await frames.measure('фокус', () async {
+      for (int n = 0; n < _chats; n++) {
+        await hand.tapRow(_first + n);
+        await _pause(1200);
+        for (int turn = 0; turn < 4; turn++) {
+          await hand.hold(turn);
+          await _pause(500);
+          await hand.leave();
+          await _pause(500);
+        }
+      }
+    }),
+  );
   await stdout.flush();
   exit(0);
 }
@@ -200,6 +217,67 @@ class _Hand {
     await SchedulerBinding.instance.endOfFrame;
   }
 
+  /// Затискає [nth] з видимих цілком повідомлень і чекає, поки воно підніметься.
+  Future<void> hold(int nth) async {
+    final Element list = _under(_root, (Widget w) => w is MessageList)!;
+    final Rect area = _rect(list);
+    final List<Rect> bubbles = <Rect>[];
+    void visit(Element element) {
+      if (element.widget is BubbleSpot) {
+        final Rect rect = _rect(element);
+        if (rect.top >= area.top && rect.bottom <= area.bottom) {
+          bubbles.add(rect);
+        }
+      } else {
+        element.visitChildren(visit);
+      }
+    }
+
+    list.visitChildren(visit);
+    final Offset at = bubbles[nth % bubbles.length].center;
+    final int pointer = ++_pointer;
+    GestureBinding.instance.handlePointerEvent(
+      PointerDownEvent(
+        pointer: pointer,
+        position: at,
+        kind: PointerDeviceKind.mouse,
+      ),
+    );
+    await _pause(kLongPressTimeout.inMilliseconds + 50);
+    GestureBinding.instance.handlePointerEvent(
+      PointerUpEvent(
+        pointer: pointer,
+        position: at,
+        kind: PointerDeviceKind.mouse,
+      ),
+    );
+    // Інакше заміряли б спокій.
+    if (_under(_root, (Widget w) => w is Lift) == null) {
+      throw StateError('фокус не відкрився');
+    }
+  }
+
+  /// Закриває те, що зверху: клац повз.
+  Future<void> leave() async {
+    final Element layer = _under(_root, (Widget w) => w is Lift)!;
+    final Offset at = _rect(layer).topRight + const Offset(-3, 3);
+    final int pointer = ++_pointer;
+    for (final PointerEvent event in <PointerEvent>[
+      PointerDownEvent(
+        pointer: pointer,
+        position: at,
+        kind: PointerDeviceKind.mouse,
+      ),
+      PointerUpEvent(
+        pointer: pointer,
+        position: at,
+        kind: PointerDeviceKind.mouse,
+      ),
+    ]) {
+      GestureBinding.instance.handlePointerEvent(event);
+    }
+  }
+
   void wheel(double by) {
     final Element? list = _under(_root, (Widget w) => w is MessageList);
     if (list != null) {
@@ -269,6 +347,9 @@ class _Core extends FakeCoreClient {
   /// Готові заздалегідь: справжні пікселі дає Rust, і часу цього потоку вони не займають.
   static final List<Uint8List> _photos = List<Uint8List>.generate(4, _paint);
   static final Uint8List _tiny = Uint8List(40 * 30 * 4)..fillRange(0, 4800, 99);
+
+  @override
+  late final DutyClient duty = _Duty(this);
 
   final Map<int, List<Message>> _all = <int, List<Message>>{
     for (int n = 0; n < _chats; n++) _first + n: _write(_first + n),
@@ -442,6 +523,39 @@ class _Core extends FakeCoreClient {
       _later(_picture, _serve);
     }
   }
+}
+
+/// З усього потрібні лише реакції.
+class _Duty implements DutyClient {
+  _Duty(this._core);
+
+  final _Core _core;
+
+  @override
+  void askReactions(int chat, int id) => _core._later(
+    _Core._history,
+    () => _core.emit(
+      DutyChanged(
+        ReactionChoice(
+          chat: chat,
+          id: id,
+          limit: 1,
+          marks: const <ReactionMark>[
+            ReactionMark.emoji('👍'),
+            ReactionMark.emoji('❤'),
+            ReactionMark.emoji('🔥'),
+            ReactionMark.emoji('🎉'),
+            ReactionMark.emoji('😁'),
+            ReactionMark.emoji('🤔'),
+            ReactionMark.emoji('😢'),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 /// Час кадрів. `addTimingsCallback`, а не журнал подій: той на довгому сценарії губить більшість

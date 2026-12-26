@@ -32,6 +32,7 @@ import 'devices_view.dart';
 import 'film_window.dart';
 import 'folder_places.dart';
 import 'main_menu.dart';
+import 'message_focus.dart';
 import 'notice_strip.dart';
 import 'once_view.dart';
 import 'photo_view.dart';
@@ -199,8 +200,12 @@ class _ChatsViewState extends State<ChatsView> {
                   widget.safety,
                 ]),
                 builder: (BuildContext context, Widget? child) => LayoutBuilder(
-                  builder: (BuildContext context, BoxConstraints box) =>
-                      Sparks(child: _panes(context, box.biggest)),
+                  builder: (BuildContext context, BoxConstraints box) => Sparks(
+                    child: MessageFocus(
+                      chats: widget.chats,
+                      child: _panes(context, box.biggest),
+                    ),
+                  ),
                 ),
               ),
             ),
