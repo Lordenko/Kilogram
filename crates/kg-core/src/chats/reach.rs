@@ -1107,26 +1107,30 @@ impl Book {
         };
         let kept = db.board(room)?;
         let board = kept.as_ref().and_then(|kept| Board::decode(&kept.body));
-        let now = kept.zip(board).map(|(kept, board)| BoardInfo {
-            chat: room.chat,
-            topic: room.topic,
-            id: kept.id.into(),
-            flags: board.flags | if kept.used { board_bits::USED } else { 0 },
-            hint: board.hint,
-            keys: keys(&board.keys),
-        });
-        if now == self.reaching.board {
-            return Ok(None);
-        }
-        self.reaching.board.clone_from(&now);
-        Ok(Some(told(ReachNews::Board(now.unwrap_or(BoardInfo {
+        let blank = BoardInfo {
             chat: room.chat,
             topic: room.topic,
             id: 0,
             flags: 0,
             hint: String::new(),
             keys: Vec::new(),
-        })))))
+        };
+        let now = kept.zip(board).map_or_else(
+            || blank.clone(),
+            |(kept, board)| BoardInfo {
+                id: kept.id.into(),
+                flags: board.flags | if kept.used { board_bits::USED } else { 0 },
+                hint: board.hint,
+                keys: keys(&board.keys),
+                ..blank.clone()
+            },
+        );
+        // Порожню теж кажемо: в UI з минулого разу могла лишитись та, якої вже немає.
+        if self.reaching.board.as_ref() == Some(&now) {
+            return Ok(None);
+        }
+        self.reaching.board = Some(now.clone());
+        Ok(Some(told(ReachNews::Board(now))))
     }
 
     /// Команди ботів чату; `None` — ще не знаємо або їх немає.

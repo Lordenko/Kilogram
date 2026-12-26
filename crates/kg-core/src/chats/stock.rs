@@ -437,6 +437,10 @@ impl Book {
         let mut answer = Answer::default();
         self.stall.meets = Some((chat, id));
         self.stall.met = None;
+        if (chat, id) == (0, 0) {
+            answer.works.push(stock(StockWork::Kit(Kit::TOPICS, 0)));
+            return Ok(answer);
+        }
         match attached(db, chat, id)? {
             Some(Remote { kit: Some(kit), .. }) => return self.show_met(db, kit, now),
             // Записане давніше набору не називає: його знає саме повідомлення.
@@ -765,6 +769,7 @@ impl Book {
                 }
                 failed(place(list), why, wait)
             }
+            StockWork::Kit(Kit::TOPICS, _) => return Ok(Some(self.unmet(why, wait))),
             StockWork::Kit(kit, _) => {
                 let met = self.stall.met == Some(kit.id);
                 if met {

@@ -401,6 +401,26 @@ fn a_message_gives_its_sticker_and_not_what_is_protected() {
     assert_eq!(said(&strange), ["failed Set(0) Gone"]);
 }
 
+/// Який це набір, сервер каже лише у відповіді.
+#[test]
+fn icons_of_topics_come_without_a_message() {
+    let mut base = base();
+    let ask = || panel(StockAsk::KitOf { chat: 0, id: 0 });
+    let answer = base.ask(ask());
+    assert!(asked(&answer) == [StockWork::Kit(Kit::TOPICS, 0)]);
+    let answer = heard(&mut base, StockTold::Met(Some(kit(7))));
+    assert!(asked(&answer).contains(&StockWork::Kit(kit(7), 0)));
+    let answer = base.apply(stock(&[1], vec![pack(7, 1)], Vec::new()));
+    assert_eq!(said(&answer), ["met [\"7\"]"]);
+    base.ask(ask());
+    let refused = StockTold::Failed {
+        work: Box::new(StockWork::Kit(Kit::TOPICS, 0)),
+        why: ChatRefusal::Failed,
+        wait: 0,
+    };
+    assert_eq!(said(&heard(&mut base, refused)), ["failed Set(0) Failed"]);
+}
+
 /// Записаний до цієї версії стікер набору не називає: про нього питають саме повідомлення.
 #[test]
 fn a_sticker_without_a_known_set_is_asked_about() {

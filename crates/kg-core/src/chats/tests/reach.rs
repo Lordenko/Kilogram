@@ -377,10 +377,10 @@ fn a_keyboard_types_for_the_person_and_hides_when_used() {
         ids: vec![6],
     }]);
     assert!(boards(&answer)[0].id == 0);
-    // Інша розмова про неї не знає, а повернувшись, бачимо знову.
+    // Інша розмова своєї не має й каже про це: UI міг пам'ятати давню. Повернувшись, бачимо знову.
     base.apply(vec![board(8, "Ні", 0)]);
     let other = base.ask(open(PERSON, 0));
-    assert!(boards(&other).is_empty());
+    assert!(boards(&other)[0].id == 0 && boards(&other)[0].chat == PERSON);
     let back = base.ask(open(BOT, 0));
     assert!(boards(&back)[0].id == 8);
 }

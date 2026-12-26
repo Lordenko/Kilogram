@@ -115,6 +115,13 @@ pub(crate) struct Kit {
 const KIT_LEN: usize = 8 + 8 + 1;
 
 impl Kit {
+    /// Значки тем, які сервер дає всім. Справжній номер набору назве він сам.
+    pub(crate) const TOPICS: Self = Self {
+        id: 0,
+        hash: 0,
+        emoji: true,
+    };
+
     fn of(set: &enums::InputStickerSet, emoji: bool) -> Option<Self> {
         match set {
             enums::InputStickerSet::Id(set) => Some(Self {
@@ -127,6 +134,9 @@ impl Kit {
     }
 
     pub(super) fn input(self) -> enums::InputStickerSet {
+        if self == Self::TOPICS {
+            return enums::InputStickerSet::EmojiDefaultTopicIcons;
+        }
         types::InputStickerSetId {
             id: self.id,
             access_hash: self.hash,
