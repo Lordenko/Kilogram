@@ -36,13 +36,14 @@ Iterable<MessageAction> dutyActions(
       );
     }
   }
-  if (message.content.isService) {
+  final int? reacts = reactsTo(chat, message);
+  if (reacts == null) {
     return;
   }
   yield (
     icon: AppIcon.reaction,
     label: l10n.dutyReact,
-    run: () => chat.openSheet(ReactSheet(_reacts(chat, message))),
+    run: () => chat.openSheet(ReactSheet(reacts)),
     danger: false,
   );
   for (final (int at, Mark mark) in message.more.marks.indexed) {
@@ -148,7 +149,14 @@ String _cut(String text) =>
 
 /// На що ставити реакцію: на альбом вона одна, і стоїть на першому з його повідомлень, як в
 /// офіційних клієнтів.
-int _reacts(OpenChat chat, Message message) {
+///
+/// `null` — тут не реагують: ненадісланого сервер ще не знає, а секретний чат реакцій не має.
+int? reactsTo(OpenChat chat, Message message) {
+  if (message.id <= 0 ||
+      chat.kind == ChatKind.secret ||
+      message.content.isService) {
+    return null;
+  }
   final List<Message> messages = chat.window.messages;
   final int at = messages.indexOf(message);
   return at < 0 ? message.id : messages[albumStart(messages, at)].id;

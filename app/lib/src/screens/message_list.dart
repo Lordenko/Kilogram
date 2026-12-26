@@ -34,6 +34,7 @@ import 'chat_slots.dart';
 import 'chat_texts.dart';
 import 'duty_actions.dart' show asksUnguard;
 import 'message_bubble.dart';
+import 'message_focus.dart';
 
 /// Повідомлення відкритого чату: два списки, що ростуть у різні боки від опори вікна. Чому саме
 /// так — `docs/research/ui.md` §8.
@@ -59,7 +60,8 @@ class MessageList extends StatefulWidget {
 }
 
 class MessageListState extends State<MessageList>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin
+    implements FocusSource {
   static const Duration _flashTime = Duration(milliseconds: 1500);
   static const Duration _moveTime = Duration(milliseconds: 300);
 
@@ -573,7 +575,8 @@ class MessageListState extends State<MessageList>
     );
     _chat.moved();
     _nameTop();
-    _chat.isWatched = _shown && life == AppLifecycleState.resumed;
+    _chat.isWatched =
+        _shown && life == AppLifecycleState.resumed && !_chat.isHazed;
     if (_chat.isWatched) {
       _tellSeen();
     }
@@ -830,6 +833,35 @@ class MessageListState extends State<MessageList>
     });
   }
 
+  @override
+  OpenChat get chat => _chat;
+
+  @override
+  RenderBox? get area => _area.currentContext?.findRenderObject() as RenderBox?;
+
+  @override
+  RenderBox? rowOf(int id) {
+    final RenderObject? row = mounted && _shown
+        ? _rows[id]?.context.findRenderObject()
+        : null;
+    return row is RenderBox && row.attached && row.hasSize ? row : null;
+  }
+
+  @override
+  Widget? copyOf(BuildContext context, int id) {
+    final List<Message> messages = _window.messages;
+    final int at = messages.indexWhere((Message one) => one.id == id);
+    return at < 0
+        ? null
+        : _row(albumStart(messages, at)).bubble(context, lifted: id);
+  }
+
+  @override
+  List<MessageAction> actionsOf(Message message) => widget.actions(message);
+
+  @override
+  void hide(int? id) => _mover.hide(_rows[id]?.widget.messages.first.id);
+
   List<Widget> _menuItems() {
     final Message? message = _menuFor == null ? null : _window[_menuFor!];
     return <Widget>[
@@ -1060,7 +1092,7 @@ class MessageListState extends State<MessageList>
     },
   );
 
-  Widget _row(int index) {
+  _Row _row(int index) {
     final List<Message> messages = _window.messages;
     final Message message = messages[index];
     final int end = albumEnd(messages, index);
@@ -1128,6 +1160,52 @@ class _Row extends StatefulWidget {
 
   @override
   State<_Row> createState() => _RowState();
+
+  /// Сама бульбашка. [lifted] — друга, у фокусі: котре з повідомлень затиснули.
+  MessageBubble bubble(BuildContext context, {int? lifted}) {
+    final OpenChat chat = list._chat;
+    final Message message = messages.first;
+    final int quoted = message.reply?.id ?? 0;
+    final int? chosen = lifted ?? selected;
+    void menu(int id, Offset at) => list._openMenu(id, at);
+    void hold(int id) => MessageFocus.of(list.context)?.lift(list, id);
+    return MessageBubble(
+      message: message,
+      peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
+      album: <AlbumPart>[
+        if (messages.length > 1)
+          for (final Message message in messages)
+            (
+              message: message,
+              moving: chat.movingOf(message.id),
+              commands: chat.commandsFor(message),
+              selected: chosen == message.id,
+              onMenu: (Offset at) => menu(message.id, at),
+              onHold: () => hold(message.id),
+            ),
+      ],
+      read:
+          messages.last.id > 0 && messages.last.id <= (chat.info?.readOut ?? 0),
+      inGroup: chat.kind == ChatKind.group,
+      joinedUp: joinedUp,
+      joinedDown: joinedDown,
+      selected: lifted == null && selected != null,
+      flashed: lifted == null && flashed,
+      onMenu: (Offset at) => menu(selected ?? message.id, at),
+      onHold: () => hold(message.id),
+      onQuote: quoted == 0 ? null : () => list.goTo(quoted),
+      pictures: chat.pictures,
+      stickers: chat.stickers,
+      voices: chat.voices,
+      films: chat.films,
+      chat: chat.chat,
+      moving: chat.movingOf(message.id),
+      commands: chat.commandsFor(message),
+      onUnguard: asksUnguard(chat, message)
+          ? (bool yes) => chat.duties.answerUnprotect(message.id, yes: yes)
+          : null,
+    );
+  }
 }
 
 class _RowState extends State<_Row> {
@@ -1183,43 +1261,6 @@ class _RowState extends State<_Row> {
   Widget build(BuildContext context) {
     final OpenChat chat = widget.list._chat;
     final List<Message> messages = widget.messages;
-    final Message message = messages.first;
-    final int quoted = message.reply?.id ?? 0;
-    void menu(int id, Offset at) => widget.list._openMenu(id, at);
-    final Widget bubble = MessageBubble(
-      message: message,
-      peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
-      album: <AlbumPart>[
-        if (messages.length > 1)
-          for (final Message message in messages)
-            (
-              message: message,
-              moving: chat.movingOf(message.id),
-              commands: chat.commandsFor(message),
-              selected: widget.selected == message.id,
-              onMenu: (Offset at) => menu(message.id, at),
-            ),
-      ],
-      read:
-          messages.last.id > 0 && messages.last.id <= (chat.info?.readOut ?? 0),
-      inGroup: chat.kind == ChatKind.group,
-      joinedUp: widget.joinedUp,
-      joinedDown: widget.joinedDown,
-      selected: widget.selected != null,
-      flashed: widget.flashed,
-      onMenu: (Offset at) => menu(widget.selected ?? message.id, at),
-      onQuote: quoted == 0 ? null : () => widget.list.goTo(quoted),
-      pictures: chat.pictures,
-      stickers: chat.stickers,
-      voices: chat.voices,
-      films: chat.films,
-      chat: chat.chat,
-      moving: chat.movingOf(message.id),
-      commands: chat.commandsFor(message),
-      onUnguard: asksUnguard(chat, message)
-          ? (bool yes) => chat.duties.answerUnprotect(message.id, yes: yes)
-          : null,
-    );
     return PickRow(
       picked: widget.picked,
       onPick: ({required bool range}) => range
@@ -1227,7 +1268,7 @@ class _RowState extends State<_Row> {
           : chat.picks.toggle(messages),
       child: SwipeReply(
         find: _reply,
-        child: PickSlot(picked: widget.picked, child: bubble),
+        child: PickSlot(picked: widget.picked, child: widget.bubble(context)),
       ),
     );
   }

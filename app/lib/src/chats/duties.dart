@@ -14,10 +14,16 @@ final class CardSheet extends ChatSheet {
 }
 
 /// Чим відреагувати на повідомлення.
-final class ReactSheet extends ChatSheet {
+base class ReactSheet extends ChatSheet {
   const ReactSheet(this.id);
 
   final int id;
+}
+
+/// Повідомлення у фокусі (F451); [id] — на якому ставити реакцію, 0 — не можна. Малює його не картка,
+/// а `MessageFocus`: тут — лише те, що чат накрито, і саме прохання про реакції.
+final class LiftSheet extends ReactSheet {
+  const LiftSheet(super.id);
 }
 
 /// Подробиці повідомлення (F56).
@@ -175,6 +181,8 @@ class Duties extends ChangeNotifier {
     switch (next) {
       case CardSheet():
         _core.showCard(chat);
+      case LiftSheet(id: 0):
+        break;
       case ReactSheet(:final int id):
         _core.askReactions(chat, id);
       case FactsSheet(:final int id):
