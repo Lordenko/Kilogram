@@ -16,8 +16,8 @@ use kg_ipc::{
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
-    self, Attached, Change, Chats, Header, Load, Outgoing, Room, Shown, Stretch, Touched, Unread,
-    message_flags, peer_flags,
+    self, Attached, Change, Chats, Header, Load, Outgoing, Quoted, Room, Shown, Stretch, Touched,
+    Unread, message_flags, peer_flags,
 };
 use kg_store::{MediaId, StoreError};
 
@@ -627,6 +627,7 @@ impl Book {
                     }
                 } else if fresh {
                     answer.works.push(Work::Read { room, upto });
+                    join(&mut answer, self.read_comments(db, room, upto, stamp.now)?);
                 }
                 Ok(answer)
             }
@@ -1153,7 +1154,7 @@ impl Book {
             Some(id) => db.message(chat, id.into())?.map(|row| (id, row)),
             None => None,
         };
-        let view = View::new(&header, now);
+        let view = View::new(&header, now).within(room.topic);
         let history = if let Some((id, row)) = row {
             // Повна частина в кожен бік: UI замінює цим показане, тож вона мусить накрити й високе
             // вікно коротких повідомлень, хоч би де в ньому стояло `id`.
@@ -1219,7 +1220,7 @@ impl Book {
         let Some(header) = place(db, room)? else {
             return Ok(Answer::default());
         };
-        let view = View::new(&header, now);
+        let view = View::new(&header, now).within(room.topic);
         let mut history = History {
             chat: room.chat,
             topic: room.topic,
@@ -1420,7 +1421,7 @@ impl Book {
             let ids = ids.to_vec();
             answer.tell.push(ToUi::Gone { chat, ids });
         }
-        let view = View::new(&header, now);
+        let view = View::new(&header, now).within(room.topic);
         let ids: Vec<i64> = changed.iter().map(|(id, _)| *id).collect();
         let all = db.messages(chat, &ids)?;
         let mut messages = Vec::new();
@@ -1450,7 +1451,8 @@ impl Book {
         };
         let from = i32::try_from(last).unwrap_or(0);
         let newer = db.newer(room, from, PART, false)?;
-        let (mut messages, done) = View::new(&header, now).after(&newer, FRAME);
+        let view = View::new(&header, now).within(room.topic);
+        let (mut messages, done) = view.after(&newer, FRAME);
         let Some(last) = messages.last().map(|m| m.id) else {
             if is_secret(room.chat) {
                 return Ok(Answer::default());
@@ -2036,6 +2038,8 @@ struct View {
     /// Канал чи велика група: повідомлення в них одне на всіх.
     shared: bool,
     now: i32,
+    /// Тема чи допис, про які вся розмова; 0 — показуємо весь чат.
+    topic: i32,
 }
 
 impl View {
@@ -2046,7 +2050,13 @@ impl View {
             shared: channel_number(1).is_some_and(|first| header.chat <= first)
                 && !is_secret(header.chat),
             now,
+            topic: 0,
         }
+    }
+
+    /// Те саме, але для однієї теми чи коментарів до допису.
+    const fn within(self, topic: i32) -> Self {
+        Self { topic, ..self }
     }
 
     /// Старіші, що влазять у кадр, і чи це вже початок чату.
@@ -2101,6 +2111,9 @@ impl View {
             ChatKind::Saved => false,
             ChatKind::Group | ChatKind::Channel => shown.out || may(peer_flags::DELETE),
         };
+        // У розмові про допис кожен коментар відповідає на нього, і цитата була б під кожним
+        // (`AUDIT.md` U223). Уривок, який автор вибрав сам, — інша річ.
+        let answers = |reply: &&Quoted| self.topic == 0 || reply.id != self.topic || reply.chosen;
         // В уривка мітки — від цілого тексту: тоді без них, але й без схованого.
         let (text, marks) = match unpack(&shown.text, &shown.marks) {
             Ok(marks) => (shown.text.clone(), marks),
@@ -2123,7 +2136,7 @@ impl View {
             content,
             text,
             detail: shown.detail.clone(),
-            reply: shown.reply.as_ref().map(|reply| {
+            reply: shown.reply.as_ref().filter(answers).map(|reply| {
                 let content = reply.content.map(self::content);
                 Reply {
                     id: reply.id.into(),

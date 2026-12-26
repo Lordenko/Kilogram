@@ -342,7 +342,11 @@ class Chats extends ChangeNotifier {
   }
 
   void _follow(LinkFollowed link, {required bool starts}) {
+    final int from = open?.chat ?? 0;
     goToChat(link.chat, topic: link.topic, at: link.at);
+    if (link.topic != 0 && from != link.chat) {
+      open?.cameFrom = from;
+    }
     if (starts && open?.chat == link.chat) {
       open?.duties.offerStart();
     }
@@ -1614,6 +1618,9 @@ class OpenChat extends ChangeNotifier {
     final String title when title.isNotEmpty => title,
     _ => _topicName,
   };
+
+  /// Чат, з допису якого прийшли сюди; 0 — нізвідки.
+  int cameFrom = 0;
 
   /// Це коментарі до допису, а не тема: група тем не має.
   bool get hasComments =>

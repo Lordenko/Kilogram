@@ -69,23 +69,28 @@ class _TipPanelState extends State<TipPanel> {
       }
       final Look look = Look.of(context);
       _height = math.max(_row, MediaQuery.textScalerOf(context).scale(_row));
-      return Material(
-        color: look.color(ColorRole.composerBg),
-        child: Container(
-          // Рамка теж займає місце.
-          height: _height * math.min(tips.length, _seen) + 1,
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: look.color(ColorRole.line))),
-          ),
-          child: ListView.builder(
-            controller: _scroll,
-            primary: false,
-            itemExtent: _height,
-            itemCount: tips.length,
-            itemBuilder: (BuildContext context, int index) => _TipRow(
-              tip: tips[index],
-              chosen: index == widget.hinting.chosen,
-              onTap: () => widget.onTake(tips[index]),
+      // Клац по підказці — продовження набору, і фокус лишається в полі (`AUDIT.md` U222).
+      return TextFieldTapRegion(
+        child: Material(
+          color: look.color(ColorRole.composerBg),
+          child: Container(
+            // Рамка теж займає місце.
+            height: _height * math.min(tips.length, _seen) + 1,
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(color: look.color(ColorRole.line)),
+              ),
+            ),
+            child: ListView.builder(
+              controller: _scroll,
+              primary: false,
+              itemExtent: _height,
+              itemCount: tips.length,
+              itemBuilder: (BuildContext context, int index) => _TipRow(
+                tip: tips[index],
+                chosen: index == widget.hinting.chosen,
+                onTap: () => widget.onTake(tips[index]),
+              ),
             ),
           ),
         ),

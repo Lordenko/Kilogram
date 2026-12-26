@@ -95,7 +95,8 @@ const Map<int, ChatKind> _kinds = <int, ChatKind>{
 const Map<int, String> _titles = <int, String>{
   _ann: 'Ann',
   _bot: 'Helper',
-  _saved: '',
+  // Сервер каже тут ім'я самого акаунта.
+  _saved: 'Me Myself',
   _group: 'Friends',
   _secret: 'Nameless',
   _news: 'News',
@@ -923,6 +924,69 @@ void main() {
     });
   });
 
+  // Лише на настільних системах клац поза полем знімає з нього фокус (`AUDIT.md` U222).
+  testWidgets('buttons, tips and a consent leave the field at work', (
+    WidgetTester tester,
+  ) async {
+    Future<void> click(Finder target) async {
+      await tester.tapAt(
+        tester.getCenter(target),
+        kind: PointerDeviceKind.mouse,
+      );
+      await _settle(tester);
+    }
+
+    bool works() => tester.testTextInput.hasAnyClients;
+    final _Core core = await _open(tester, _bot, messages: <Message>[_keyed()]);
+    await click(_field);
+    expect(works(), isTrue);
+    await click(find.text('One'));
+    expect(works(), isTrue, reason: 'a button under a message');
+    await _tell(
+      tester,
+      core,
+      const BoardChanged(
+        chat: _bot,
+        id: 2,
+        keys: <List<BotKey>>[
+          <BotKey>[BotKey('Small', kind: KeyKind.text)],
+        ],
+      ),
+    );
+    await click(find.text('Small'));
+    expect(works(), isTrue, reason: 'the keyboard of the bot');
+    await click(find.byTooltip(_l10n.reachBoardHide));
+    expect(works(), isTrue, reason: 'folding the keyboard');
+    await _tell(
+      tester,
+      core,
+      const CommandsChanged(
+        chat: _bot,
+        commands: <BotCommand>[
+          BotCommand('start', about: 'Begin', bot: 'helper_bot'),
+        ],
+      ),
+    );
+    await _type(tester, '/st');
+    await click(find.text('Begin'));
+    expect(works(), isTrue, reason: 'a hint');
+    await _type(tester, '@gif cats');
+    await _tell(
+      tester,
+      core,
+      InlineFound(
+        number: _number(core, #askInline),
+        step: InlineStep.ask,
+        bot: 'gif',
+      ),
+    );
+    await click(find.widgetWithText(FilledButton, _l10n.reachInlineTrust));
+    expect(works(), isTrue, reason: 'a consent');
+    // Поза ними поле, як і завжди, відпускає.
+    await click(find.byType(ChatListView));
+    expect(works(), isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   group('things in a message', () {
     testWidgets('a link card, a place and comments open by their number', (
       WidgetTester tester,
@@ -966,6 +1030,29 @@ void main() {
       expect(core.reach.take(), <String>[
         'open($_news, 2, place, sure: false)',
       ]);
+    });
+
+    testWidgets('comments name their group and lead back to the post', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, _news);
+      expect(find.byTooltip(_l10n.actionBack), findsNothing);
+      await _emit(
+        tester,
+        core,
+        const DutyChanged(
+          LinkFollowed(step: LinkStep.chat, chat: _group, topic: 9),
+        ),
+      );
+      await _load(tester, core, _group, <Message>[
+        _message(9),
+      ], more: const ChatMore(topic: Topic(topic: 9, title: '')));
+      expect(find.text(_l10n.reachToComments), findsOneWidget);
+      expect(find.text(_l10n.reachCommentIn(_titles[_group]!)), findsOneWidget);
+      await _press(tester, find.byTooltip(_l10n.actionBack));
+      expect(find.text(_l10n.reachToComments), findsNothing);
+      expect(find.byTooltip(_l10n.actionBack), findsNothing);
+      expect(core.opened.last, _news);
     });
 
     testWidgets('a contact is written to and added', (
@@ -1260,6 +1347,9 @@ void main() {
       );
       expect(find.byType(HoardView), findsNothing);
       expect(core.reach.take(), <String>['showSaved(on: false)']);
+      await _press(tester, find.byTooltip(_l10n.talkSearchHere));
+      expect(find.text(_l10n.talkSearchIn(_l10n.chatSaved)), findsOneWidget);
+      expect(find.textContaining('Me Myself'), findsNothing);
     });
   });
 

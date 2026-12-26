@@ -1152,6 +1152,7 @@
   "reachJoinFailed": "Сервер не пустив. Спробуйте пізніше.",
   "reachJoinBot": "Сюди пускають через міні-застосунок бота, а Kilogram їх іще не відкриває.",
   "reachJoinPaid": "Цей чат платний, а Kilogram оплат іще не підтримує.",
+  "reachCommentIn": "Коментар у групі: {name}",
   "reachToComments": "Коментарі",
   "reachToSaved": "Збережене з «{name}»",
   "reachFlat": "Показати одним чатом",

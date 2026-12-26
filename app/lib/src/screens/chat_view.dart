@@ -1167,6 +1167,14 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
     ],
   );
 
+  /// З коментарів — назад до допису, у вузькому вікні — до списку.
+  VoidCallback? get _back {
+    final int from = _chat.cameFrom;
+    return from != 0 && _chat.hasComments
+        ? () => widget.chats.goToChat(from)
+        : widget.onBack;
+  }
+
   Widget _header(AppLocalizations l10n, Look look, String title) {
     final SecretInfo? secret = _chat.secret;
     final bool isSecret = _chat.kind == ChatKind.secret;
@@ -1177,11 +1185,11 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
         screen: DesignScreen.chatHeader,
         pieces: PartPieces(
           <DesignNode, WidgetBuilder>{
-            if (widget.onBack != null)
+            if (_back case final VoidCallback back)
               DesignNode.back: (_) => IconAction(
                 icon: AppIcon.back,
                 tip: l10n.actionBack,
-                onPressed: widget.onBack,
+                onPressed: back,
               ),
             if (isSecret)
               DesignNode.secretBadge: (_) => Semantics(
@@ -1582,7 +1590,8 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
                 // Бот підказує, що йому написати, але кому — кажемо однаково.
                 ChatKind.bot when _botHint.isNotEmpty =>
                   '${l10n.composerTo(title)} · $_botHint',
-                _ when _chat.hasComments || _chat.kind == ChatKind.saved =>
+                _ when _chat.hasComments => l10n.reachCommentIn(_chat.title),
+                ChatKind.saved =>
                   _chat.topic == 0 ? l10n.composerTo(title) : title,
                 _ when _chat.topic != 0 => l10n.talkToTopic(title, _chat.title),
                 ChatKind.group => l10n.composerToGroup(title),

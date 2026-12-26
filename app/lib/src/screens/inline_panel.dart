@@ -39,7 +39,8 @@ class InlinePanel extends StatelessWidget {
     listenable: hinting,
     builder: (BuildContext context, _) => switch (hinting.inline) {
       null => const SizedBox.shrink(),
-      final InlineFound now => _view(context, now),
+      // Погодився чи глянув на знайдене — і набирає далі (`AUDIT.md` U222).
+      final InlineFound now => TextFieldTapRegion(child: _view(context, now)),
     },
   );
 

@@ -613,10 +613,24 @@ fn a_new_bot_hears_nothing_until_the_person_knows_it_listens() {
     };
     let answer = reach(&mut base, pick(3, 4));
     assert!(works(&answer).is_empty());
+    // Набране — теж чернетка, і разом із надісланим її не стає.
+    let draft = kg_ipc::TalkAsk::Draft {
+        chat: PERSON,
+        topic: 0,
+        reply: 0.into(),
+        marks: &[],
+        text: "@gif пес",
+    };
+    base.ask(Ask::from(draft));
     let answer = reach(&mut base, pick(3, 3));
     let [ReachWork::Pick(choice)] = works(&answer)[..] else {
         panic!();
     };
+    let emptied = answer
+        .works
+        .iter()
+        .any(|work| matches!(work, Work::Talk(TalkWork::Draft(draft)) if draft.text.is_empty()));
+    assert!(emptied && answer.list, "the draft outlives the message");
     assert!((choice.query, &*choice.id, choice.room) == (77, "b", PERSON.into()));
 }
 
@@ -905,9 +919,35 @@ fn comments_open_in_a_conversation_of_their_own() {
         next: 13,
         messages: vec![row(TALKS, 9), comment(12)],
     }]);
-    let answer = base.apply(vec![Change::New(comment(13)), Change::New(row(TALKS, 14))]);
-    let ids: Vec<i64> = messages(&answer).iter().map(|m| m.id).collect();
-    assert_eq!(ids, [13]);
+    // Кожен коментар відповідає на допис, і під кожним його не показуємо; уривок, вибраний
+    // автором, і відповідь на чужий коментар — показуємо.
+    let answers = |id, to, quote: &str| {
+        let mut comment = comment(id);
+        (comment.reply, comment.quote) = (Some(to), quote.into());
+        comment
+    };
+    let answer = base.apply(vec![
+        Change::New(answers(13, 9, "")),
+        Change::New(row(TALKS, 14)),
+        Change::New(answers(15, 9, "уривок")),
+        Change::New(answers(16, 13, "")),
+    ]);
+    let told = messages(&answer).into_iter();
+    let told: Vec<_> = told
+        .map(|m| (m.id, m.reply.as_ref().map(|to| to.id)))
+        .collect();
+    assert_eq!(told, [(13, None), (15, Some(9)), (16, Some(13))]);
+    // Прочитане тут прочитане й під дописом: про своє сервер цього не каже.
+    let seen = |base: &mut Base| {
+        let post = base.db.chats(1, None).message(CHANNEL, 5).unwrap().unwrap();
+        post.extra.reach.talk.unwrap().seen
+    };
+    assert_eq!(seen(&mut base), 0);
+    base.ask(Ask::Read {
+        chat: TALKS,
+        id: 13,
+    });
+    assert_eq!(seen(&mut base), 13);
 
     // У групі ми вже є: писати в коментарях можна так само, як і в ній.
     base.apply(vec![peer(TALKS, ChatKind::Group, peer_flags::WRITE)]);

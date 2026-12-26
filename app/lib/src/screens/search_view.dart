@@ -74,7 +74,7 @@ class _SearchViewState extends State<SearchView> {
               children: <Widget>[
                 Expanded(
                   child: Text(
-                    l10n.talkSearchIn(place.title),
+                    l10n.talkSearchIn(chatTitle(l10n, place.kind, place.title)),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: look.text(TextRole.section, ColorRole.windowBoldFg),

@@ -97,7 +97,7 @@ Widget withBotButtons(
       // Одне й те саме місце в дереві, навіть коли кнопок немає: інакше перша ж літера сховала б
       // «команди», поле збудувалось би наново й губило б фокус (`AUDIT.md` U221).
       Expanded(child: field),
-      ...buttons,
+      for (final Widget button in buttons) TextFieldTapRegion(child: button),
     ],
   );
 }

@@ -2575,6 +2575,8 @@
   "@reachJoinBot": {"description": "A bot of the chat wants to show a mini app first."},
   "reachJoinPaid": "This chat is paid, and Kilogram does not support payments yet.",
   "@reachJoinPaid": {"description": "The chat costs money."},
+  "reachCommentIn": "Comment in the group: {name}",
+  "@reachCommentIn": {"description": "In the empty message field under a post: which group the comment goes to.", "placeholders": {"name": {"type": "String"}}},
   "reachToComments": "Comments",
   "@reachToComments": {"description": "Name of the place where a post is discussed."},
   "reachToSaved": "Saved from {name}",

@@ -12,8 +12,8 @@ use kg_ipc::{
 };
 use kg_store::StoreError;
 use kg_store::chats::{
-    Change, Chats, Doc, Header, Mark, Outgoing, Peer, Reach, Room, Shown, Stock, Touched, Who,
-    peer_flags,
+    Change, Chats, Doc, Draft, Header, Mark, Outgoing, Peer, Reach, Room, Shown, Stock, Touched,
+    Who, peer_flags,
 };
 
 use super::acts::answering;
@@ -368,6 +368,8 @@ pub(super) struct Reaching {
     named: Option<(Button, String)>,
     /// Допис, коментарі до якого відкривають.
     thread: Option<(i64, i32)>,
+    /// Коментарі, які відкрили останніми, і допис, до якого вони.
+    post: Option<(Room, (i64, i32))>,
     board: Option<BoardInfo>,
     inline: Option<Inline>,
     /// Хто відповідає на набране; `None` — хтось інший.
@@ -555,7 +557,20 @@ impl Book {
                     id: id.clone(),
                 };
                 self.reaching.inline = None;
-                Ok(ReachWork::Pick(Box::new(choice)).into())
+                // Набрана назва бота своє відслужила: інакше вона лишилась би чернеткою в списку
+                // (`AUDIT.md` C225).
+                let nothing = Draft {
+                    room,
+                    text: String::new(),
+                    marks: Vec::new(),
+                    reply: 0,
+                    quote: None,
+                    date: stamp.now,
+                };
+                let mut answer = Answer::from(ReachWork::Pick(Box::new(choice)));
+                let empty = self.draft(db, nothing, ReplyTo::default(), stamp.now)?;
+                join(&mut answer, empty);
+                Ok(answer)
             }
             Wanted::Hint {
                 number,
@@ -1570,9 +1585,33 @@ impl Book {
         let name = db.title(thread.post.0)?;
         let counts = (thread.top, thread.seen, thread.unread);
         let touched = db.open_thread(room, &name, counts)?;
+        self.reaching.post = Some((room, thread.post));
         join(&mut answer, self.show(db, touched, now)?);
         answer.tell.push(chat_link(room.chat, room.topic));
         Ok(answer)
+    }
+
+    /// Коментарі прочитано — і під дописом вони вже не нові. З іншого пристрою про це каже сервер, а
+    /// про прочитане тут не скаже ніхто (`AUDIT.md` U226).
+    pub(super) fn read_comments(
+        &mut self,
+        db: &mut Chats<'_>,
+        room: Room,
+        seen: i32,
+        now: i32,
+    ) -> Result<Answer, StoreError> {
+        let Some((_, (chat, id))) = self.reaching.post.filter(|(kept, _)| *kept == room) else {
+            return Ok(Answer::default());
+        };
+        let read = Change::Talked {
+            chat,
+            id,
+            count: None,
+            top: 0,
+            seen,
+        };
+        let touched = db.apply(LAYER, &[read])?;
+        self.show(db, touched, now)
     }
 
     fn answered_invite(&mut self, number: u32, what: Invited) -> Answer {

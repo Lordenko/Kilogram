@@ -381,10 +381,13 @@ pub(crate) fn spot(media: &enums::MessageMedia, date: i32) -> Option<Spot> {
     })
 }
 
-/// Телефон — цифри, пробіли й дужки: решта в ньому лише для обману.
+/// Телефон — цифри, пробіли й дужки: решта в ньому лише для обману. Самі цифри — це міжнародний
+/// номер: так його каже сервер, а набрати його можна лише з плюсом.
 pub(crate) fn phone(text: &str) -> String {
     let known = |c: &char| c.is_ascii_digit() || "+-() ".contains(*c);
-    one_line(&text.chars().filter(known).collect::<String>(), 32)
+    let phone: String = text.chars().filter(known).collect();
+    let bare = phone.len() > 6 && phone.chars().all(|c| c.is_ascii_digit());
+    one_line(&format!("{}{phone}", if bare { "+" } else { "" }), 32)
 }
 
 pub(crate) fn person(media: &enums::MessageMedia) -> Option<Person> {
@@ -1343,6 +1346,8 @@ mod tests {
     #[test]
     fn a_phone_is_only_digits() {
         assert_eq!(phone("+380 (50) 1-2\u{202e}<b>3"), "+380 (50) 1-23");
+        assert_eq!(phone("380501112233"), "+380501112233");
+        assert_eq!(phone("112"), "112");
         assert!(phone(&"1".repeat(500)).len() <= 32);
     }
 

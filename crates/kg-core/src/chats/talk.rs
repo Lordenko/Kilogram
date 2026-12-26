@@ -1061,7 +1061,7 @@ impl Book {
         Ok(answer)
     }
 
-    fn draft(
+    pub(super) fn draft(
         &mut self,
         db: &mut Chats<'_>,
         mut draft: Draft,

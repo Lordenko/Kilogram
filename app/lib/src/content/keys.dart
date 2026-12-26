@@ -72,24 +72,28 @@ class KeyRows extends StatelessWidget {
   final VoidCallback? onPressed;
 
   @override
-  Widget build(BuildContext context) => Column(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    spacing: board ? 6 : 4,
-    children: <Widget>[
-      for (final (int row, List<BotKey> keys) in this.keys.indexed)
-        // Довгий напис робить вищим увесь ряд.
-        IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: board ? 6 : 4,
-            children: <Widget>[
-              for (final (int column, BotKey key) in keys.indexed)
-                Expanded(child: _key(key, keyAt(this.keys, row, column))),
-            ],
+  // Поле лишається в роботі: клац поза ним зняв би фокус, і набране далі пішло б у нікуди
+  // (`AUDIT.md` U222).
+  Widget build(BuildContext context) => TextFieldTapRegion(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: board ? 6 : 4,
+      children: <Widget>[
+        for (final (int row, List<BotKey> keys) in this.keys.indexed)
+          // Довгий напис робить вищим увесь ряд.
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: board ? 6 : 4,
+              children: <Widget>[
+                for (final (int column, BotKey key) in keys.indexed)
+                  Expanded(child: _key(key, keyAt(this.keys, row, column))),
+              ],
+            ),
           ),
-        ),
-    ],
+      ],
+    ),
   );
 
   Widget _key(BotKey key, int at) => _KeyFace(
@@ -122,6 +126,9 @@ class _KeyFace extends StatelessWidget {
   final VoidCallback? onTap;
 
   static const double _height = 36;
+
+  /// Наскільки кнопка під вказівником світліша чи темніша.
+  static const double _lit = 0.12;
 
   /// Скільки місця з боків під знак у кутку.
   static const double _side = 16;
@@ -160,6 +167,10 @@ class _KeyFace extends StatelessWidget {
           // У розмові клавіатура робить це з меню повідомлення.
           canRequestFocus: board,
           onTap: onTap,
+          // Звичайна підсвітка — непрозоре світле тло, а напис тут буває білий.
+          overlayColor: WidgetStatePropertyAll<Color>(
+            color.withValues(alpha: _lit),
+          ),
           child: ConstrainedBox(
             constraints: BoxConstraints(
               minHeight: small || !board ? _height : _height + 8,

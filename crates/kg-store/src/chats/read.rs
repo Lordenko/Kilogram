@@ -148,6 +148,8 @@ pub struct Quoted {
     pub text: String,
     /// Оформлення всього тексту, від якого цей уривок: зі схованим його не показують.
     pub marks: Vec<u8>,
+    /// Уривок вибрав сам автор відповіді.
+    pub chosen: bool,
 }
 
 /// Суцільний шматок історії, від старіших до новіших.
@@ -246,6 +248,7 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
             id,
             author: String::new(),
             content: None,
+            chosen: !quote.is_empty(),
             text: quote,
             marks: Vec::new(),
         }),
@@ -488,6 +491,7 @@ impl Chats<'_> {
                 content: None,
                 text: String::new(),
                 marks: Vec::new(),
+                chosen: false,
             });
             // У відкритій колонці — лише номер: чи він тут, а не що це.
             let here = matches!(message.file, Some(Attached::There { here: true, .. }));
@@ -782,6 +786,7 @@ impl Chats<'_> {
                     id: reply,
                     author: String::new(),
                     content: None,
+                    chosen: !excerpt.is_empty(),
                     text: excerpt,
                     marks: Vec::new(),
                 }),
