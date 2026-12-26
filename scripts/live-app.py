@@ -1496,8 +1496,8 @@ def media(app, server, sound, report):
     pause(1)
     app.shot("m6-plays")
 
-    # Далі — кнопка «вниз», вкладення, поле, а за ним мікрофон.
-    app.focus("tab", "tab", "tab", "tab")
+    # Далі — кнопка «вниз», вкладення, поле, панель емодзі, а за нею мікрофон.
+    app.focus(*["tab"] * 5)
     app.keys("enter")
     wait("мікрофон", sound.listens)
     assert not sound.plays(), "запис іде, а голосове грає"
@@ -1515,7 +1515,7 @@ def media(app, server, sound, report):
     pause(2)
     app.shot("m8-again")
     server.said("")
-    app.focus("tab")
+    app.focus("tab", "tab")
     app.keys("enter")
     wait("мікрофон", sound.listens)
     time.sleep(1.5)
@@ -1569,8 +1569,8 @@ def films(app, server, sound, report):
     pause(0.5)
     assert moving(app, "f3-film"), "відео стоїть"
     assert "ffmpeg" in helpers(app), "пошук не бачить декодера"
-    # Далі за «Закрити» — «грати», а за ним — місце.
-    app.focus("tab")
+    # Далі за «Закрити» — «попереднє», «грати», а за ним — місце.
+    app.focus("tab", "tab")
     app.keys("space")
     wait("пауза", lambda: not sound.plays())
     pause(0.5)

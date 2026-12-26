@@ -277,7 +277,12 @@ class _PhotoViewState extends State<PhotoView> {
       child: Padding(
         padding: const EdgeInsets.all(8),
         child: IconButton.filledTonal(
-          onPressed: _seeks == step ? null : () => _turn(step),
+          // Вимкнена кнопка віддала б фокус «Закрити», і наступний пробіл закрив би перегляд.
+          onPressed: () {
+            if (_seeks != step) {
+              _turn(step);
+            }
+          },
           tooltip: back ? l10n.viewerOlder : l10n.viewerNewer,
           icon: _seeks == step
               ? SizedBox.square(

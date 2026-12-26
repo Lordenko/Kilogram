@@ -7,6 +7,7 @@ import 'package:kilogram/src/content/photo.dart';
 import 'package:kilogram/src/core/binding.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/core/full_screen.dart';
+import 'package:kilogram/src/design/parts/app_icon.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/film_view.dart';
@@ -245,6 +246,29 @@ void main() {
       expect(find.byTooltip(_l10n.viewerOlder), findsNothing);
       await _tap(tester, find.byTooltip(_l10n.viewerNewer));
       expect(_full(4), findsOneWidget);
+    });
+
+    // Стрілка, яку вимкнули б на час пошуку, віддала б фокус «Закрити».
+    testWidgets('stay open when the button of the older is pressed twice', (
+      WidgetTester tester,
+    ) async {
+      await _open(tester, <Message>[_photo(10)], start: false);
+      await _tap(tester, find.byType(PhotoFace));
+      Focus.of(
+        tester.element(
+          find.descendant(
+            of: find.byTooltip(_l10n.viewerOlder),
+            matching: find.byType(AppIconView),
+          ),
+        ),
+      ).requestFocus();
+      await tester.pump();
+      for (int time = 0; time < 2; time++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+      }
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+      expect(_full(10), findsOneWidget);
     });
 
     testWidgets('go on into the history that is not here yet', (
