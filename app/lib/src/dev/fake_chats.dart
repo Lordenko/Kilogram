@@ -82,7 +82,7 @@ class FakeChats {
     size: 345678,
     picture: true,
     save: true,
-    tiny: _pixels(id, 64),
+    tiny: pixels(id, 64),
     kind: MediaKind.picture,
   );
 
@@ -98,7 +98,7 @@ class FakeChats {
   );
 
   /// Кольоровий перехід завширшки [width]: у кожного повідомлення — свій.
-  static Pixels _pixels(int id, int width) {
+  static Pixels pixels(int id, int width) {
     final int height = width * _photoHeight ~/ _photoWidth;
     final Uint8List rgba = Uint8List(width * height * 4);
     int at = 0;
@@ -140,7 +140,7 @@ class FakeChats {
               height: 512,
               save: true,
               kind: MediaKind.sticker,
-              tiny: _pixels(last.id + 1, 64),
+              tiny: pixels(last.id + 1, 64),
             ),
             Content.file ||
             Content.video => const Media(size: 34567890, save: true),
@@ -304,7 +304,7 @@ class FakeChats {
   void showFace(int id, {required bool loads}) => scheduleMicrotask(
     () => _emit(
       loads
-          ? FaceArrived(id, _photoOf(id), _pixels(id, 100))
+          ? FaceArrived(id, _photoOf(id), pixels(id, 100))
           : FaceFailed(id, FileTrouble.off),
     ),
   );
@@ -323,7 +323,7 @@ class FakeChats {
           ? PictureArrived(
               id,
               message,
-              _pixels(message, full ? _photoWidth : _photoWidth ~/ 2),
+              pixels(message, full ? _photoWidth : _photoWidth ~/ 2),
               full: full,
             )
           : PictureFailed(id, message, FileTrouble.gone),
@@ -440,7 +440,7 @@ class FakeChats {
           _later(
             () => _emit(
               PickedPicture(
-                _pixels(file.place + 1, _photoWidth ~/ 2),
+                pixels(file.place + 1, _photoWidth ~/ 2),
                 place: file.place,
               ),
             ),
@@ -460,6 +460,7 @@ class FakeChats {
     int reply, {
     required List<int> photos,
     required bool once,
+    bool postponed = false,
   }) {
     final List<FilePicked> files = _picked;
     if (files.isEmpty) {
@@ -471,7 +472,7 @@ class FakeChats {
       _carry(id, 0, size, () => identical(_picked, files)).then((bool whole) {
         unpick();
         _emit(FileMoved(id, 0, whole ? null : FileTrouble.cancelled));
-        if (!whole) {
+        if (!whole || postponed) {
           return;
         }
         // Фото й файли разом Telegram не показує: це два альбоми.

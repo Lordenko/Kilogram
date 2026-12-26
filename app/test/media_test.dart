@@ -30,6 +30,7 @@ class _Core extends FakeCoreClient {
   final List<String> commands = <String>[];
   final List<Mark> marks = <Mark>[];
   List<PickedLook> looks = const <PickedLook>[];
+  int later = 0;
 
   @override
   final HeardTalk talk = HeardTalk();
@@ -126,8 +127,10 @@ class _Core extends FakeCoreClient {
     List<Mark> marks = const <Mark>[],
     bool hd = false,
     bool quiet = false,
+    int later = 0,
   }) {
     this.looks = looks;
+    this.later = later;
     final List<int> photos = <int>[
       for (final PickedLook look in looks)
         if (look.photo) look.place,

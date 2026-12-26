@@ -49,6 +49,8 @@ class HeardTalk extends Heard implements TalkClient {}
 
 class HeardDuty extends Heard implements DutyClient {}
 
+class HeardStudio extends Heard implements StudioClient {}
+
 class HeardScene extends Heard implements SceneClient {
   @override
   List<int> dressColors(List<int> colors, {Coat? paint, Wall? wall}) => colors;

@@ -57,6 +57,10 @@ pub(crate) use stirs::MIGRATION as MIGRATION_15;
 pub use stirs::Stirs;
 pub use topics::{Topic, TopicRow, topic_flags};
 
+/// Міграція 17: коли надіслати; 0 — щойно файл буде на сервері.
+pub(crate) const MIGRATION_17: &str =
+    "ALTER TABLE tg_outbox ADD COLUMN later INTEGER NOT NULL DEFAULT 0;";
+
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
 /// завантажувати історію знову. Меж на довжину тексту тут немає: провал перевірки на даних
 /// сервера зупинив би оновлення назавжди, тож обрізає той, хто розбирає.
@@ -606,6 +610,9 @@ pub struct Outgoing {
     pub forward: Option<Forward>,
     /// Без звуку в тих, хто одержить.
     pub quiet: bool,
+    /// Коли надіслати, Unix; 0 — одразу. Відкладене в історії не стоїть: у нього свій список
+    /// ([`Chats::outbox_later`]), а далі його тримає сервер.
+    pub later: i32,
 }
 
 /// Повідомлення, яке пересилається. Текст і вид вмісту в черзі — лише щоб показати, що чекає.
@@ -991,6 +998,8 @@ pub struct Touched {
     pub gone: BTreeSet<(i64, i64)>,
     /// Чати, про які треба перепитати сервер.
     pub unsure: BTreeSet<i64>,
+    /// Чати, у яких змінилось відкладене, що ще в черзі.
+    pub later: BTreeSet<i64>,
     /// Чати, чию історію забуто; `None` — усі, крім каналів.
     pub forgotten: BTreeSet<Option<i64>>,
     /// Групи, у яких змінився список тем.

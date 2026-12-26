@@ -6,6 +6,7 @@
 import 'api/duty.dart';
 import 'api/panel.dart';
 import 'api/scene.dart';
+import 'api/studio.dart';
 import 'api/talk.dart';
 import 'api/warm.dart';
 import 'frb_generated.dart';
@@ -2115,6 +2116,9 @@ class FromCore {
   /// Панель стікерів, GIF і емодзі, перетягнуте.
   final PanelInfo? panel;
 
+  /// Автозавантаження за видом чату, обрізання, кружечок і музика.
+  final StudioInfo? studio;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -2180,6 +2184,7 @@ class FromCore {
     this.designNotPicked,
     this.lockLook,
     this.panel,
+    this.studio,
     this.note,
   });
 
@@ -2246,6 +2251,7 @@ class FromCore {
       designNotPicked.hashCode ^
       lockLook.hashCode ^
       panel.hashCode ^
+      studio.hashCode ^
       note.hashCode;
 
   @override
@@ -2314,6 +2320,7 @@ class FromCore {
           designNotPicked == other.designNotPicked &&
           lockLook == other.lockLook &&
           panel == other.panel &&
+          studio == other.studio &&
           note == other.note;
 }
 
@@ -3248,10 +3255,19 @@ class PickedHow {
   /// Одноразове: лише для одного фото чи відео.
   final OnceLimit? once;
 
-  const PickedHow({required this.hd, required this.quiet, this.once});
+  /// Коли надіслати, Unix; 0 — одразу, [`kg_ipc::WHEN_ONLINE`] — щойно людина буде в мережі.
+  final int later;
+
+  const PickedHow({
+    required this.hd,
+    required this.quiet,
+    this.once,
+    required this.later,
+  });
 
   @override
-  int get hashCode => hd.hashCode ^ quiet.hashCode ^ once.hashCode;
+  int get hashCode =>
+      hd.hashCode ^ quiet.hashCode ^ once.hashCode ^ later.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3260,7 +3276,8 @@ class PickedHow {
           runtimeType == other.runtimeType &&
           hd == other.hd &&
           quiet == other.quiet &&
-          once == other.once;
+          once == other.once &&
+          later == other.later;
 }
 
 /// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить. Про схожий на відео кажуть двічі:
@@ -3438,6 +3455,9 @@ enum PictureKind {
 
   /// Вибраного файла: чат — 0, а замість повідомлення — місце серед вибраних.
   picked,
+
+  /// Так само, але без правок і великим: для редактора.
+  origin,
 }
 
 /// Наскільки потрібна картинка. Те саме, що `kg_ipc::Need`.

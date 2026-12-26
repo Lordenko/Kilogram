@@ -106,8 +106,7 @@ impl Chats<'_> {
                     "UPDATE tg_outbox SET failed = 0, album = NULL WHERE num = -?1",
                 )?
                 .execute([id])?;
-                w.touched.messages.insert((chat, id), 0);
-                w.touched.list = true;
+                w.show_queued(chat, id.saturating_neg(), out.later);
             }
             Ok(())
         })?;
@@ -143,15 +142,20 @@ impl Chats<'_> {
     pub fn cancel(&mut self, chat: i64, id: i64) -> Result<Option<(Touched, i64)>, StoreError> {
         let mut random = None;
         let touched = self.write(0, |w| {
-            random = w.queued(chat, id, false)?.map(|out| out.random);
-            if random.is_some() {
+            let out = w.queued(chat, id, false)?;
+            random = out.as_ref().map(|out| out.random);
+            if let Some(out) = out {
                 w.tx.prepare_cached("DELETE FROM tg_outbox WHERE num = -?1")?
                     .execute([id])?;
                 w.touched.gone.insert((chat, id));
+                if out.later != 0 {
+                    w.touched.later.insert(chat);
+                }
                 w.settle_all(chat)?;
                 w.touched.list = true;
                 // Чату в списку вже немає, а тримало його лише ненадіслане.
-                if w.known(chat)?.is_some_and(|dialog| dialog.top == 0) {
+                let empty = w.known(chat)?.is_some_and(|dialog| dialog.top == 0);
+                if empty && !w.is("guest", chat)? {
                     w.drop_dialog(chat)?;
                 }
             }
@@ -300,7 +304,8 @@ pub(super) fn in_turn(changes: &[Change]) -> impl Iterator<Item = &Change> {
 const QUEUED: &str =
     "SELECT random, chat, text, reply, content, detail, media, size, width, height,
         num, seconds, album, length, wave, topic, marks, source, source_id, bare, cover, quiet,
-        spoiler, doc, (SELECT d.place FROM tg_doc d WHERE d.space = tg_outbox.space AND d.id = doc)
+        spoiler, doc, (SELECT d.place FROM tg_doc d WHERE d.space = tg_outbox.space AND d.id = doc),
+        later
     FROM tg_outbox";
 
 fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
@@ -337,6 +342,7 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         album: r.get(12)?,
         forward,
         quiet: r.get(21)?,
+        later: r.get(25)?,
     })
 }
 
@@ -469,13 +475,13 @@ impl Writer<'_> {
             Change::SendFailed { random } => {
                 let mut s = self.tx.prepare_cached(
                     "UPDATE tg_outbox SET failed = 1 WHERE space = ?1 AND random = ?2
-                     RETURNING chat, num",
+                     RETURNING chat, num, later",
                 )?;
-                let failed: Option<(i64, i64)> = s
-                    .query_row([self.space, *random], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()?;
-                if let Some((chat, num)) = failed {
-                    self.show_queued(chat, num);
+                let place = |r: &super::SqlRow<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+                let failed: Option<(i64, i64, i32)> =
+                    s.query_row([self.space, *random], place).optional()?;
+                if let Some((chat, num, later)) = failed {
+                    self.show_queued(chat, num, later);
                 }
                 Ok(())
             }
@@ -1156,8 +1162,10 @@ impl Writer<'_> {
 
     fn queue(&mut self, out: &mut Outgoing, date: i32) -> Result<Option<Draft>, StoreError> {
         self.dialog(out.chat)?;
-        // Написали — чат уже свій.
-        self.update("guest = ?3", out.chat, 0)?;
+        // Написали — чат уже свій. Відкладене ще можна й передумати.
+        if out.later == 0 {
+            self.update("guest = ?3", out.chat, 0)?;
+        }
         let room = self.room(Room {
             chat: out.chat,
             topic: out.topic,
@@ -1170,9 +1178,9 @@ impl Writer<'_> {
             .prepare_cached(
                 "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
                      content, detail, media, size, width, height, topic, marks, source, source_id,
-                     bare, seconds, album, length, wave, cover, quiet, spoiler, doc)
+                     bare, seconds, album, length, wave, cover, quiet, spoiler, doc, later)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             )?
             .execute(params![
                 self.space,
@@ -1201,6 +1209,7 @@ impl Writer<'_> {
                 load.is_some_and(|load| load.spoiler),
                 load.and_then(|load| load.doc.as_ref())
                     .map_or(0, |doc| doc.id),
+                out.later,
             ])?;
         out.num = self.tx.last_insert_rowid();
         // З текстом чернетку сервер стирає сам (`clear_draft`). Файл же йде й годину, і за цей час
@@ -1211,12 +1220,16 @@ impl Writer<'_> {
         } else if out.is_typed() {
             empty = self.empty_draft(room, date)?;
         }
-        self.show_queued(out.chat, out.num);
+        self.show_queued(out.chat, out.num, out.later);
         self.settle_topic(room.chat, room.topic);
         Ok(empty)
     }
 
-    fn show_queued(&mut self, chat: i64, num: i64) {
+    fn show_queued(&mut self, chat: i64, num: i64, later: i32) {
+        if later != 0 {
+            self.touched.later.insert(chat);
+            return;
+        }
         self.touched
             .messages
             .insert((chat, num.saturating_neg()), 0);
@@ -1634,7 +1647,7 @@ impl Writer<'_> {
         let mut s = self.tx.prepare_cached(
             "DELETE FROM tg_outbox WHERE space = ?1 AND random = ?2
              RETURNING num, chat, text, reply, date, content, detail, media, size, topic, marks,
-                 source, bare, album",
+                 source, bare, album, later",
         )?;
         let row = s.query_row([self.space, random], |r| {
             let reply: i32 = r.get(3)?;
@@ -1677,12 +1690,21 @@ impl Writer<'_> {
                 tl: Vec::new(),
             };
             let load: Option<(i64, i64)> = media.zip(r.get(8)?);
-            Ok((r.get::<_, i64>(0)?, message, load))
+            Ok((r.get::<_, i64>(0)?, message, load, r.get::<_, i32>(14)?))
         });
         // Прибране людиною, коли воно вже летіло, прийде звичайним повідомленням.
-        let Some((num, message, load)) = row.optional()? else {
+        let Some((num, message, load, later)) = row.optional()? else {
             return Ok(());
         };
+        if later != 0 {
+            // Номер — серед відкладених, а не в історії: туди воно стане, коли прийде час.
+            self.touched.later.insert(message.chat);
+            let empty = self.known(message.chat)?.is_some_and(|d| d.top == 0);
+            if empty && !self.is("guest", message.chat)? {
+                self.drop_dialog(message.chat)?;
+            }
+            return Ok(());
+        }
         if id <= 0 {
             return Ok(());
         }
@@ -1732,7 +1754,7 @@ impl Writer<'_> {
                          coalesce((SELECT m.date FROM tg_message m WHERE m.space = ?1
                              AND m.chat = ?2 AND m.id = {table}.top), 0),
                          coalesce((SELECT max(o.date) FROM tg_outbox o WHERE o.space = ?1
-                             AND o.chat = ?2{}), 0),
+                             AND o.chat = ?2 AND o.later = 0{}), 0),
                          coalesce((SELECT r.date FROM tg_draft r WHERE r.space = ?1
                              AND r.chat = ?2 AND r.topic = ?3 AND r.text <> ''), 0),
                          coalesce((SELECT s.date FROM tg_secret s WHERE s.space = ?1

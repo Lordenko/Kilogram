@@ -40,6 +40,36 @@ class _Core extends FakeCoreClient {
 
   final List<int> opened = <int>[];
 
+  /// Коли просили надіслати вибране.
+  final List<(String, int)> postponed = <(String, int)>[];
+
+  final List<int> retried = <int>[];
+
+  @override
+  void pickFiles() {}
+
+  @override
+  void unpickFiles() {}
+
+  @override
+  void retryMessage(int chat, int id) => retried.add(id);
+
+  @override
+  bool sendPicked(
+    int chat,
+    String text, {
+    int reply = 0,
+    List<PickedLook> looks = const <PickedLook>[],
+    OnceLimit? once,
+    List<Mark> marks = const <Mark>[],
+    bool hd = false,
+    bool quiet = false,
+    int later = 0,
+  }) {
+    postponed.add((text, later));
+    return true;
+  }
+
   @override
   void userActive() {}
 
@@ -933,6 +963,45 @@ void main() {
       ]);
       await _tell(tester, core, later(const <Message>[]));
       expect(find.text(_l10n.dutyLaterEmpty), findsOneWidget);
+    });
+
+    testWidgets('a file waits too, and is ours until the server has it', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, _ann);
+      await _press(tester, find.byTooltip(_l10n.attachPick));
+      await _emit(tester, core, const FilePicked(name: 'a.pdf', size: 9));
+      await tester.enterText(_field, 'report');
+      await _settle(tester);
+      await _chatMenu(tester, _l10n.dutyDelay);
+      core.duty.take();
+      await _press(tester, find.text(_l10n.dutyWhenOnline));
+      expect(core.postponed, <(String, int)>[('report', whenOnline)]);
+      // Текст піде з файлом, а не ще й сам.
+      expect(core.duty.take(), <String>['watchLater($_ann)']);
+      await _emit(tester, core, const FileMoved(_ann, 0));
+      expect(_typed(tester), '');
+      Message own(Delivery delivery) => Message(
+        id: -3,
+        date: whenOnline,
+        out: true,
+        text: 'report',
+        content: Content.file,
+        delivery: delivery,
+      );
+      await _tell(tester, core, later(<Message>[own(Delivery.pending)]));
+      expect(find.byTooltip(_l10n.dutyLaterMove), findsNothing);
+      expect(find.byTooltip(_l10n.dutyLaterNow), findsNothing);
+      expect(find.byTooltip(_l10n.messageRetry), findsNothing);
+      await _tell(tester, core, later(<Message>[own(Delivery.failed)]));
+      expect(
+        find.text('${_l10n.dutyWhenOnline} · ${_l10n.messageFailed}'),
+        findsOneWidget,
+      );
+      await _press(tester, find.byTooltip(_l10n.messageRetry));
+      expect(core.retried, <int>[-3]);
+      await _press(tester, find.byTooltip(_l10n.messageDelete));
+      expect(core.duty.take(), <String>['deleteLater($_ann, -3)']);
     });
 
     test('a date is read as it is written', () {

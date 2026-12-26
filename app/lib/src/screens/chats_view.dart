@@ -31,6 +31,7 @@ import 'folder_places.dart';
 import 'main_menu.dart';
 import 'notice_strip.dart';
 import 'once_view.dart';
+import 'photo_editor.dart';
 import 'photo_view.dart';
 import 'pinned_strip.dart' show excerptOf;
 import 'quote_bar.dart';
@@ -281,6 +282,11 @@ class _ChatsViewState extends State<ChatsView> {
           Positioned.fill(
             key: ValueKey<int>(open.chat),
             child: SecretKeyView(chat: open),
+          ),
+        if (open != null)
+          Positioned.fill(
+            key: ObjectKey(open.attachment),
+            child: PhotoEditor(attachment: open.attachment),
           ),
         if (open != null)
           Positioned.fill(

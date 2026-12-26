@@ -21,6 +21,7 @@ import 'package:kilogram/src/rust/api.dart'
         VoiceSpeed;
 import 'package:kilogram/src/rust/api.dart' as rust;
 import 'package:kilogram/src/rust/api/duty.dart' as duty;
+import 'package:kilogram/src/rust/api/studio.dart' as rust;
 import 'package:kilogram/src/rust/api/talk.dart' as talk;
 import 'package:kilogram/src/rust/api/warm.dart';
 
@@ -850,6 +851,24 @@ void main() {
     }
     for (final bool on in <bool>[false, true]) {
       expect((event(FromCore(autoload: on)) as AutoloadChanged).on, on);
+    }
+    for (final rust.LoadsUpTo limit in rust.LoadsUpTo.values) {
+      final StudioNews news = (event(
+        FromCore(
+          studio: rust.StudioInfo(
+            loads: rust.LoadsInfo(
+              people: limit,
+              groups: rust.LoadsUpTo.mib1,
+              channels: rust.LoadsUpTo.nothing,
+            ),
+          ),
+        ),
+      ) as StudioChanged).news;
+      final LoadsChanged changed = news as LoadsChanged;
+      expect(
+        LoadPlace.values.map((LoadPlace place) => changed.rules.of(place).name),
+        <String>[limit.name, 'mib1', 'nothing'],
+      );
     }
     expect((event(const FromCore(open: -7)) as NoteOpened).chat, -7);
     final ChatResumed resumed = event(

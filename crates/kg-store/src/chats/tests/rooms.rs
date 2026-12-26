@@ -419,6 +419,7 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
         album: None,
         forward: None,
         quiet: false,
+        later: 0,
     };
     with("draft-sent", |chats| {
         forum(chats);
@@ -499,6 +500,7 @@ fn forwards_wait_in_the_queue_together() {
             bare: 0,
         }),
         quiet: false,
+        later: 0,
     };
     with("forwards", |chats| {
         fresh(chats, PERSON, 100, 100, 0);

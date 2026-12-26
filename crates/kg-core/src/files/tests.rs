@@ -7,6 +7,7 @@ mod walls;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use kg_ipc::LoadLimit;
 use kg_store::chats::Load;
 
 use super::*;
@@ -64,6 +65,9 @@ struct Bench {
     busy: bool,
     /// Автозавантаження вимкнено.
     manual: bool,
+    /// А ввімкнене — за цими правилами.
+    rules: LoadRules,
+    crowd: Option<Crowd>,
     log: Vec<String>,
     picture: Vec<u8>,
     envelopes: Vec<Envelope>,
@@ -96,7 +100,8 @@ impl Bench {
 
     fn run(&mut self) -> Vec<String> {
         loop {
-            self.files.turn(!self.busy, !self.manual);
+            let auto = (!self.manual).then_some(self.rules);
+            self.files.turn(!self.busy, auto);
             let mut idle = true;
             while let Some(what) = self.files.next() {
                 idle = false;
@@ -325,6 +330,7 @@ impl Bench {
                         }),
                         bytes: self.small.get(&file).cloned().unwrap_or_default(),
                         keys,
+                        crowd: self.crowd,
                         spot: Some(Spot {
                             id: 1,
                             channel: None,
@@ -536,6 +542,7 @@ fn out(random: i64, num: i64, media: Option<i64>, size: usize) -> Outgoing {
         }),
         album: None,
         quiet: false,
+        later: 0,
     }
 }
 
@@ -557,6 +564,7 @@ fn send(once: Option<OnceFor>) -> FileAsk<'static> {
         reply: 4,
         once,
         quiet: false,
+        later: 0,
         marks: &[],
         text: "підпис",
     }
@@ -829,6 +837,7 @@ fn a_recorded_voice_is_queued() {
         text: String::new(),
         once: None,
         quiet: false,
+        later: 0,
         marks: Vec::new(),
     };
     let mut bench = Bench {
@@ -894,6 +903,7 @@ fn picked_files_wait_for_a_voice() {
             text: String::new(),
             once: None,
             quiet: false,
+            later: 0,
             marks: Vec::new(),
         };
         let post = |bench: &mut Bench| bench.files.send_voice(envelope.clone(), voice.clone());
@@ -937,7 +947,7 @@ fn a_slow_window_gets_one_piece_at_a_time() {
     for piece in 1..=3 {
         bench.ask(show(5));
         assert_eq!(bench.picture.len(), piece * PART);
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
     }
     // Зайвих прохань — не більше за чергу, а останнє — першим.
     bench.busy = false;
@@ -1071,11 +1081,11 @@ fn a_picture_is_on_the_screen_before_it_is_on_the_disk() {
     }
     // Знайшли, а тоді сховище зайняте.
     bench.files.ask(show(1), 0);
-    bench.files.turn(true, true);
+    bench.files.turn(true, Some(LoadRules::default()));
     for _ in 0..2 {
         let what = bench.files.next().unwrap();
         bench.perform(what);
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
     }
     bench.stuck = Some(Vec::new());
     assert_eq!(bench.run(), ["get 0", "picture Message"]);
@@ -1275,6 +1285,79 @@ fn what_is_half_way_stops_without_a_tap() {
         bench.manual = false;
         bench.run();
     }
+}
+
+/// Без натиску йде лише те, що дозволяє правило цього виду чатів; натиснуте й уже забране — завжди.
+#[test]
+fn a_rule_weighs_what_was_not_asked_for() {
+    let rules = LoadRules {
+        people: LoadLimit::Any,
+        groups: LoadLimit::Mib1,
+        channels: LoadLimit::Nothing,
+    };
+    let small = [Crowd::People, Crowd::Groups, Crowd::Channels];
+    let big = (1 << 20) + 9;
+    for (crowd, size, goes) in small
+        .into_iter()
+        .zip([true, true, false])
+        .map(|(crowd, goes)| (Some(crowd), 9, goes))
+        .chain([
+            (Some(Crowd::People), big, true),
+            (Some(Crowd::Groups), big, false),
+            // Стікер із панелі нічийний: його тримає лише загальний вимикач.
+            (None, big, true),
+        ])
+    {
+        let mut bench = Bench {
+            server: bytes(size),
+            rules,
+            crowd,
+            ..Bench::default()
+        };
+        bench.shelf.insert(1, (true, false, false, None));
+        let shown = |log: Vec<String>| log.last().unwrap() == "picture Message";
+        assert_eq!(shown(bench.ask(show(1))), goes, "{size}");
+        assert!(shown(bench.ask(want(1, Need::Tapped))), "{size}");
+        // Тепер воно тут, і показати його можна й так.
+        bench.offline = true;
+        assert!(shown(bench.ask(show(1))), "{size}");
+        // А загальний вимикач сильніший за будь-яке правило (F450).
+        bench.shelf.insert(2, (true, false, false, None));
+        (bench.manual, bench.offline) = (true, false);
+        assert_eq!(bench.ask(show(2)), ["no picture Message Off"]);
+    }
+}
+
+/// Правило змінили, коли файли вже в дорозі: те, чого воно більше не дозволяє, далі не йде.
+#[test]
+fn a_new_rule_stops_what_is_on_its_way() {
+    let mut bench = Bench {
+        server: bytes(PART + 9),
+        offline: true,
+        crowd: Some(Crowd::Groups),
+        ..Bench::default()
+    };
+    for id in 1..=6 {
+        bench.shelf.insert(id, (true, false, false, None));
+    }
+    for id in 1..=5 {
+        bench.ask(show(id));
+    }
+    bench.ask(want(6, Need::Tapped));
+    // Інших чатів зміна не чіпає.
+    bench.rules.channels = LoadLimit::Nothing;
+    assert!(bench.run().is_empty());
+    bench.rules.groups = LoadLimit::Nothing;
+    let mut log = bench.run();
+    log.retain(|line| line != "ask");
+    assert_eq!(log, ["no picture Message Off"; 5]);
+    // Натиснуте доходить до кінця.
+    log.clear();
+    while !bench.asked.is_empty() {
+        log.extend(bench.answer());
+    }
+    let shown = log.iter().filter(|line| *line == "picture Message");
+    assert_eq!(shown.count(), 1, "{log:?}");
 }
 
 /// «Очистити», поки копія ще пишеться: показане лишається на екрані, а копії вже не буде.
@@ -1519,7 +1602,7 @@ fn several_files_are_sent_together_or_not_at_all() {
     pick(&mut bench, 2);
     bench.files.ask(send(None), 0);
     while bench.drafts.is_empty() || bench.files.batch.as_ref().unwrap().ready.is_empty() {
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
         let what = bench.files.next().unwrap();
         bench.perform(what);
     }
@@ -1681,14 +1764,14 @@ fn a_picked_video_is_built_anew_and_goes_after_its_cover() {
     let whole = [bytes(20), sent].concat();
     for _ in 0..2 {
         bench.uploaded.clear();
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
         while let Some(what) = bench.files.next() {
             if matches!(what, Do::Net(Piece::Put { part: 0, .. })) && bench.uploaded.len() == 20 {
                 bench.uploaded.clear();
                 assert!(bench.files.waiting[&2].thumb.is_some());
             }
             bench.perform(what);
-            bench.files.turn(true, true);
+            bench.files.turn(true, Some(LoadRules::default()));
         }
         assert_eq!(bench.log.pop().unwrap(), "uploaded 2 3 false");
         assert!(whole.ends_with(&bench.uploaded) && bench.uploaded.len() == whole.len() - 20);
@@ -1800,7 +1883,7 @@ fn lies_about_the_length_are_noticed() {
     };
     bench.shelf.insert(5, (true, false, false, None));
     bench.files.ask(show(5), 0);
-    bench.files.turn(true, true);
+    bench.files.turn(true, Some(LoadRules::default()));
     // Знайшли на повний шматок, а сервер віддав половину.
     let mut half = false;
     while let Some(what) = bench.files.next() {
@@ -1809,7 +1892,7 @@ fn lies_about_the_length_are_noticed() {
             half = true;
         }
         bench.perform(what);
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
     }
     assert_eq!(bench.log, ["get 0", "no picture Message Changed"]);
 }

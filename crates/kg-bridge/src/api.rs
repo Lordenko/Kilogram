@@ -15,6 +15,7 @@ use crate::frb_generated::StreamSink;
 pub mod duty;
 pub mod panel;
 pub mod scene;
+pub mod studio;
 pub mod talk;
 pub mod warm;
 
@@ -143,6 +144,8 @@ pub struct FromCore {
     pub lock_look: Option<LockLook>,
     /// Панель стікерів, GIF і емодзі, перетягнуте.
     pub panel: Option<panel::PanelInfo>,
+    /// Автозавантаження за видом чату, обрізання, кружечок і музика.
+    pub studio: Option<studio::StudioInfo>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -789,6 +792,8 @@ pub enum PictureKind {
     Message,
     /// Вибраного файла: чат — 0, а замість повідомлення — місце серед вибраних.
     Picked,
+    /// Так само, але без правок і великим: для редактора.
+    Origin,
 }
 
 /// Картинка.
@@ -1825,6 +1830,8 @@ pub struct PickedHow {
     pub quiet: bool,
     /// Одноразове: лише для одного фото чи відео.
     pub once: Option<OnceLimit>,
+    /// Коли надіслати, Unix; 0 — одразу, [`kg_ipc::WHEN_ONLINE`] — щойно людина буде в мережі.
+    pub later: i32,
 }
 
 /// Надіслати все вибране: по [`PickedLook`] на кожне. `text` — спільний підпис. `false` — котрийсь
@@ -1838,7 +1845,12 @@ pub fn send_picked(
     looks: Vec<PickedLook>,
     how: PickedHow,
 ) -> bool {
-    let PickedHow { hd, quiet, once } = how;
+    let PickedHow {
+        hd,
+        quiet,
+        once,
+        later,
+    } = how;
     let once = once.map(|once| match once {
         OnceLimit::View => kg_ipc::OnceFor::View,
         OnceLimit::Three => kg_ipc::OnceFor::Three,
@@ -1855,12 +1867,13 @@ pub fn send_picked(
             hd,
             quiet,
             once,
+            later,
         };
         crate::pictures::send_picked(sending)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, reply, text, marks, looks, hd, quiet, once);
+        let _ = (chat, reply, text, marks, looks, hd, quiet, once, later);
         false
     }
 }

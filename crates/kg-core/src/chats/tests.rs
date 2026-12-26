@@ -1164,6 +1164,7 @@ fn post(chat: i64, content: Content, text: &str) -> Ask {
         text: text.into(),
         once: None,
         quiet: false,
+        later: 0,
         marks: Vec::new(),
     };
     let parcels = vec![parcel(content, 1)];
@@ -1219,6 +1220,7 @@ fn picked_files_become_albums() {
                 text,
                 once: None,
                 quiet: false,
+                later: 0,
                 marks: bold.clone(),
             },
             parcels: parcels.collect(),

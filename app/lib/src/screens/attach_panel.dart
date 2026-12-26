@@ -152,6 +152,16 @@ class _AttachPanelState extends State<AttachPanel> {
                 ],
               ),
             ),
+            if (_edited case final PickedFile file when idle)
+              IconAction(
+                icon: AppIcon.edit,
+                tip: _many
+                    ? l10n.attachEditOf(file.file.place + 1)
+                    : l10n.attachEdit,
+                onPressed: _attachment.isReady
+                    ? () => _attachment.openEditor(file)
+                    : null,
+              ),
             IconAction(
               icon: AppIcon.close,
               tip: _many ? l10n.attachRemoveAll : l10n.attachRemove,
@@ -187,12 +197,19 @@ class _AttachPanelState extends State<AttachPanel> {
             _many ? l10n.attachAsIsNote(count) : l10n.attachPhotoAsFileNote,
             style: small,
           ),
+        if (_attachment.editFailed) ErrorNote(l10n.attachEditFailed),
         if (widget.tooLong)
           ErrorNote(l10n.attachCaptionTooLong(captionMax))
         else if (widget.noPlace)
           ErrorNote(l10n.attachCaptionNoPlace),
       ],
     );
+  }
+
+  /// Котре фото відкриє редактор; `null` — жодне.
+  PickedFile? get _edited {
+    final PickedFile? file = _many ? _chosen : _attachment.files.firstOrNull;
+    return file != null && file.canEdit ? file : null;
   }
 
   /// Скільки важить, а відео — ще й скільки триває.
@@ -319,11 +336,16 @@ class _AttachPanelState extends State<AttachPanel> {
         ])
           ChoiceChip(
             label: Text(label),
+            tooltip: !photo && _attachment.hasEdits
+                ? l10n.attachEditedNote
+                : null,
             selected: _attachment.asPhoto == photo,
-            onSelected: (_) {
-              _attachment.asPhoto = photo;
-              widget.onChanged();
-            },
+            onSelected: !photo && _attachment.hasEdits
+                ? null
+                : (_) {
+                    _attachment.asPhoto = photo;
+                    widget.onChanged();
+                  },
           ),
         if (_attachment.canHd)
           FilterChip(

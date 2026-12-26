@@ -476,6 +476,10 @@ impl Book {
             Errand::SendNow { chat, id } => {
                 self.about_later(chat, id, DutyWork::SendNow { chat, id })
             }
+            // Файл, якого сервер іще не має.
+            Errand::DropLater { chat, id } if id < 0 => {
+                self.delete(db, chat, id.into(), false, stamp.now)
+            }
             Errand::DropLater { chat, id } => {
                 self.about_later(chat, id, DutyWork::DropLater { chat, id })
             }
@@ -691,8 +695,22 @@ impl Book {
         &mut self,
         db: &Chats<'_>,
         touched: &Touched,
+        now: i32,
     ) -> Result<Vec<ToUi>, StoreError> {
         let mut tell = Vec::new();
+        for chat in &touched.later {
+            let mut any = !db.outbox_later(*chat)?.is_empty();
+            if let Some((shown, list)) = &self.duties.later
+                && shown == chat
+            {
+                any |= list.as_ref().is_some_and(|list| !list.is_empty());
+                tell.extend(self.later_list(db, now)?);
+                self.has_later(*chat, any);
+            } else if any {
+                self.has_later(*chat, true);
+            }
+            tell.extend(self.retell(db, *chat)?);
+        }
         let open = self.open.as_ref().map(|open| open.room.chat);
         for chat in [open, self.duties.asked.filter(|asked| Some(*asked) != open)] {
             if let Some(chat) = chat
@@ -849,14 +867,19 @@ impl Book {
             return Ok(None);
         };
         let (view, mut size) = (View::new(&header, now), 0);
-        let mut shown = Vec::new();
+        // Файли, яких сервер іще не має, — першими: з ними, може, треба щось робити.
+        let mut all = db.outbox_later(*chat)?;
         for m in messages.iter().flatten() {
+            all.push(later_shown(db, m)?);
+        }
+        let mut shown = Vec::new();
+        for m in &all {
             let message = kg_ipc::Message {
                 // Чого відкладене ще не вміє: воно живе у своєму списку, а не в історії.
                 can_edit: false,
                 can_forward: false,
                 can_pin: false,
-                ..view.message(&later_shown(db, m)?)
+                ..view.message(m)
             };
             if !fits(message.wire_len(), &mut size, super::FRAME) {
                 break;
@@ -1278,7 +1301,7 @@ impl Book {
                     && *shown == chat
                 {
                     list.retain(|m| !ids.contains(&m.id));
-                    let any = !list.is_empty();
+                    let any = !list.is_empty() || !db.outbox_later(chat)?.is_empty();
                     self.has_later(chat, any);
                     answer.tell.extend(self.later_list(db, now)?);
                 }

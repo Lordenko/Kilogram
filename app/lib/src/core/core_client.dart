@@ -11,6 +11,7 @@ import 'guard.dart';
 import 'media.dart';
 import 'panel.dart';
 import 'scene.dart';
+import 'studio.dart';
 import 'system.dart';
 import 'talk.dart';
 
@@ -23,6 +24,7 @@ export 'guard.dart';
 export 'media.dart';
 export 'panel.dart';
 export 'scene.dart';
+export 'studio.dart';
 export 'system.dart';
 export 'talk.dart';
 
@@ -114,6 +116,9 @@ abstract interface class CoreClient {
 
   /// Вигляд чатів, хто в мережі й що може рухатись.
   SceneClient get scene;
+
+  /// Автозавантаження за видом чату, обрізання відео, кружечок і музика. Відповідь — [StudioChanged].
+  StudioClient get studio;
 
   /// Які рядки списку чатів [place] видно, до [chatRowsMax]. Відповідь — [ChatsChanged], і далі
   /// щоразу, як вони зміняться.
@@ -231,6 +236,7 @@ abstract interface class CoreClient {
     List<Mark> marks = const <Mark>[],
     bool hd = false,
     bool quiet = false,
+    int later = 0,
   });
 
   /// Скільки місця можна забраним фото й файлам. Відповідь на це й на два наступні —
@@ -742,6 +748,13 @@ final class DutyChanged extends ChatEvent {
   final DutyNews news;
 }
 
+/// Новина про медіа: автозавантаження, обрізання, кружечок чи музику.
+final class StudioChanged extends CoreEvent {
+  const StudioChanged(this.news);
+
+  final StudioNews news;
+}
+
 /// Новина панелі: набори, стікери, GIF, власні емодзі, перетягнуте.
 final class PanelChanged extends ChatEvent {
   const PanelChanged(this.news);
@@ -1193,6 +1206,14 @@ final class PickedPicture extends PickEvent {
   final int place;
 
   /// `null` — це все ж не фото: надіслати можна лише файлом.
+  final Pixels? pixels;
+}
+
+/// Вибране фото без правок і великим — для редактора; `null` — показати нічого.
+final class OriginShown extends PickEvent {
+  const OriginShown(this.place, this.pixels);
+
+  final int place;
   final Pixels? pixels;
 }
 

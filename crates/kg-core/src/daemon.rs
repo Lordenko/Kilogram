@@ -23,8 +23,8 @@ use kg_ipc::{
     BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
     DESIGN_MAX, DutyNews, FileAsk, FileNews, FileTrouble, GuardAsk, LOCK_LOOK_LEN, LinkInfo,
     LinkStep, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Motion, PlayAsk, Posted,
-    Refusal, SceneAsk, SceneNews, Status, SystemAsk, SystemNews, TalkNews, ThemeChoice, ToCore,
-    ToUi, WarmAsk, WarmNews, lock_ground,
+    Refusal, SceneAsk, SceneNews, Status, StudioAsk, SystemAsk, SystemNews, TalkNews, ThemeChoice,
+    ToCore, ToUi, WarmAsk, WarmNews, lock_ground,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, Color, DataDir, Notice, Signals};
@@ -1409,7 +1409,7 @@ impl Daemon {
             // Шматок картинки — лише коли UI прочитав попередній: інакше черга росла б, скільки
             // важить картинка.
             let free = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
-            self.me.files.turn(free, self.system.autoload_wanted());
+            self.me.files.turn(free, self.system.loads_wanted());
             let mut idle = true;
             while let Some(what) = self.me.files.next() {
                 idle = false;
@@ -1621,6 +1621,7 @@ impl Daemon {
             },
             ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
             ToCore::Panel(ask) => return self.panel(ask),
+            ToCore::Studio(StudioAsk::Loads(rules)) => return self.set_loads(rules),
             ToCore::File(FileAsk::SetCache(limit)) => return self.cache(Some(limit), &[]),
             ToCore::File(FileAsk::ClearCache(kind)) => {
                 let kinds = match &kind {
@@ -2653,6 +2654,7 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
                     | SystemAsk::Notify(_)
                     | SystemAsk::FreeChip { .. }
             )
+            | ToCore::Studio(StudioAsk::Loads(_))
             | ToCore::Guard(
                 GuardAsk::ChangePassword { .. }
                     | GuardAsk::AddDuress { .. }

@@ -58,6 +58,14 @@ impl Server {
         done
     }
 
+    /// Відкладене, час якого настав.
+    pub fn tick(&mut self) {
+        for world in &mut self.worlds {
+            world.deliver_later(None);
+        }
+        self.deliver();
+    }
+
     pub fn link(&mut self, link: Sender<(usize, Push)>) {
         self.links.push(link);
     }

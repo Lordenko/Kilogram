@@ -1043,7 +1043,11 @@ class OpenChat extends ChangeNotifier {
 
   /// Поверх чату — шар на все вікно.
   bool get isCovered =>
-      viewed != null || once.isOpen || showsKey || duties.sheet != null;
+      viewed != null ||
+      once.isOpen ||
+      showsKey ||
+      duties.sheet != null ||
+      attachment.editing != null;
 
   void start() => _openCore(_at);
 
@@ -1804,14 +1808,21 @@ class OpenChat extends ChangeNotifier {
     List<Mark> marks = const <Mark>[],
     int reply = 0,
     bool quiet = false,
+    int later = 0,
   }) {
-    _beforeSend();
+    if (later == 0) {
+      _beforeSend();
+    } else {
+      // У розмові відкладене не стане: і гортати її до кінця нема чого.
+      forgetRefusal();
+    }
     return attachment.send(
       chat,
       text,
       reply: reply,
       marks: marks,
       quiet: quiet,
+      later: later,
     );
   }
 

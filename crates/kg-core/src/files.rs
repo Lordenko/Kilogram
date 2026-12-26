@@ -25,8 +25,8 @@ use std::time::{Duration, Instant};
 use kg_crypto::{Entropy, OsEntropy, wipe_call_stack};
 use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
-    COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, MediaKind, Need,
-    OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, SceneNews,
+    COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, LoadRules,
+    MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, SceneNews,
 };
 use kg_movie::Cut;
 use kg_secmem::Held;
@@ -172,8 +172,9 @@ pub(crate) struct Reel {
 #[derive(Clone)]
 pub(crate) enum Tape {
     Store(Stash),
-    /// Із сервера, і наскільки воно потрібне: ненатиснуте спиняє вимикач автозавантаження.
-    Net(Box<Spot>, Need),
+    /// Із сервера, наскільки воно потрібне й скільки важить: ненатиснуте спиняють автозавантаження й
+    /// його правила.
+    Net(Box<Spot>, Need, Option<Weight>),
     Memory(Arc<Held>),
     /// Файл людини: котрий із вибраних. Лише для обкладинки.
     Outside(u8),
@@ -328,6 +329,39 @@ pub(crate) struct Found {
     pub(crate) spot: Option<Spot>,
     /// Чим відкрити взяте там, якщо чат секретний.
     pub(crate) keys: Option<Box<Keys>>,
+    /// Звідки воно, коли чат є: стікери з панелі не належать жодному.
+    pub(crate) crowd: Option<Crowd>,
+}
+
+/// Чат якого виду: у кожного свої правила автозавантаження (F390).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Crowd {
+    People,
+    Groups,
+    Channels,
+}
+
+/// Файл очима правил автозавантаження: звідки він і скільки важить.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Weight {
+    crowd: Crowd,
+    size: u64,
+}
+
+/// Чи забирати із сервера: натиснуте — завжди, решту — лише коли це дозволив і вимикач (F450:
+/// `auto` порожнє — вимкнено), і правила. Чого не зважено, те тримає сам вимикач.
+fn takes(auto: Option<LoadRules>, weight: Option<Weight>, need: Need) -> bool {
+    need == Need::Tapped
+        || auto.is_some_and(|rules| {
+            weight.is_none_or(|Weight { crowd, size }| {
+                let limit = match crowd {
+                    Crowd::People => rules.people,
+                    Crowd::Groups => rules.groups,
+                    Crowd::Channels => rules.channels,
+                };
+                limit.takes(size)
+            })
+        })
 }
 
 /// Куди й із яким підписом надіслати вибране чи записане.
@@ -341,6 +375,8 @@ pub(crate) struct Envelope {
     pub(crate) once: Option<OnceFor>,
     /// Без звуку в тих, хто одержить.
     pub(crate) quiet: bool,
+    /// Коли надіслати, Unix; 0 — одразу.
+    pub(crate) later: i32,
     /// Оформлення тексту: [`kg_ipc::pack`].
     pub(crate) marks: Vec<u8>,
 }
@@ -532,6 +568,7 @@ struct Job {
     need: Need,
     /// Те саме, що й у [`Look`].
     file: Option<i64>,
+    weight: Option<Weight>,
     chat: i64,
     id: i64,
     source: Source,
@@ -589,6 +626,7 @@ impl Job {
             },
             need: Need::Tapped,
             file: None,
+            weight: None,
             chat,
             id,
             source: Source::Unknown,
@@ -713,6 +751,8 @@ struct Look {
     need: Need,
     /// Що саме забирати із сервера, якщо це вже відомо.
     file: Option<i64>,
+    /// Те саме.
+    weight: Option<Weight>,
 }
 
 impl Look {
@@ -848,8 +888,8 @@ pub(crate) struct Files {
     fetches: VecDeque<Look>,
     /// Відео, яких там немає.
     films: VecDeque<Look>,
-    /// Чи забирати із сервера те, на що людина не натискала (F450).
-    auto: bool,
+    /// Що забирати із сервера без натиску (F390); порожнє — нічого (F450).
+    auto: Option<LoadRules>,
     /// Сервер просив зачекати: доти жодної картинки, хоч би скільки їх було в дорозі.
     calm: Option<Instant>,
     /// Аватари.
@@ -979,12 +1019,12 @@ impl Files {
         self.todo.retain(|what| !late(what));
     }
 
-    /// Людина вимкнула чи ввімкнула автозавантаження.
-    fn autoload(&mut self, on: bool) {
-        if !std::mem::replace(&mut self.auto, on) || on {
+    /// Людина вимкнула чи ввімкнула автозавантаження або змінила його правила.
+    fn autoload(&mut self, auto: Option<LoadRules>) {
+        if std::mem::replace(&mut self.auto, auto) == auto {
             return;
         }
-        let gone = |look: &Look| look.need != Need::Tapped;
+        let gone = |look: &Look| !takes(auto, look.weight, look.need);
         let mut queued = drain(&mut self.fetches, gone);
         queued.extend(drain(&mut self.films, gone));
         for look in queued {
@@ -993,7 +1033,7 @@ impl Files {
         // Те, що вже на екрані й лише дописується, хай допишеться.
         let asks = |job: &Job| {
             matches!(job.lane, Lane::Fetch | Lane::Film)
-                && job.need != Need::Tapped
+                && !takes(auto, job.weight, job.need)
                 && matches!(job.step, Step::Finding | Step::Opening | Step::Pulling)
                 && job.spare.is_empty()
         };
@@ -1001,7 +1041,9 @@ impl Files {
         for number in jobs.map(|(number, _)| *number).collect::<Vec<_>>() {
             self.fail(number, FileTrouble::Off);
         }
-        self.drop_faces();
+        if auto.is_none() {
+            self.drop_faces();
+        }
     }
 
     /// Прохання UI. Зайве чи запізніле — не помилка.
@@ -1022,6 +1064,7 @@ impl Files {
                     id,
                     need,
                     file: None,
+                    weight: None,
                 });
             }
             FileAsk::Face { chat, need } => self.ask_face(chat, need),
@@ -1034,6 +1077,7 @@ impl Files {
                     id,
                     need: Need::Tapped,
                     file: None,
+                    weight: None,
                 });
             }
             FileAsk::CloseOnce => self.close_once(),
@@ -1091,6 +1135,7 @@ impl Files {
                 reply,
                 once,
                 quiet,
+                later,
                 marks,
                 text,
             } => {
@@ -1103,6 +1148,7 @@ impl Files {
                     marks,
                     once,
                     quiet,
+                    later,
                 };
                 if self.voice_goes() {
                     // Друге натискання нічого не міняє.
@@ -1389,6 +1435,7 @@ impl Files {
             id,
             need,
             file: None,
+            weight: None,
         });
     }
 
@@ -1423,6 +1470,7 @@ impl Files {
             id,
             need,
             file: None,
+            weight: None,
         });
     }
 
@@ -1463,13 +1511,13 @@ impl Files {
                 let stash = *stash;
                 Do::Shelf(number, Shelf::Read { stash, from, len })
             }
-            Tape::Net(_, need) if !self.auto && *need != Need::Tapped => Do::Part {
+            Tape::Net(_, need, weight) if !takes(self.auto, *weight, *need) => Do::Part {
                 film,
                 from,
                 part: Err(FileTrouble::Off),
                 fresh: None,
             },
-            Tape::Net(spot, _) => Do::Net(Piece::Get {
+            Tape::Net(spot, ..) => Do::Net(Piece::Get {
                 job: number,
                 spot: spot.clone(),
                 from,
@@ -1816,7 +1864,7 @@ impl Files {
 
     /// Дає роботу вільним і будить тих, хто чекав. `free` — UI прочитав усе, що йому сказали, `auto`
     /// — чи забирати те, на що людина не натискала.
-    pub(crate) fn turn(&mut self, free: bool, auto: bool) {
+    pub(crate) fn turn(&mut self, free: bool, auto: Option<LoadRules>) {
         let now = Instant::now();
         self.autoload(auto);
         self.calm.take_if(|at| *at <= now);
@@ -1891,9 +1939,11 @@ impl Files {
             id,
             need,
             file,
+            weight,
         } = look;
         let mut job = Job::new(lane, chat, id);
-        (job.goal, job.need, job.file) = (goal, need, file);
+        (job.goal, job.need) = (goal, need);
+        (job.file, job.weight) = (file, weight);
         let number = self.start(job);
         let find = find(chat, id, goal.show());
         self.todo.push_back(Do::Shelf(number, find));
@@ -2105,6 +2155,8 @@ impl Files {
         let fits = job.goal.suits(&found);
         (job.total, job.kind, job.sides) = (found.size, found.kind, found.sides);
         (job.length, job.seconds) = (found.length, found.seconds);
+        let size = found.size;
+        job.weight = found.crowd.map(|crowd| Weight { crowd, size });
         let lock = found.keys.as_ref().map(|keys| keys.lock);
         let secret = lock.is_some();
         if found.stored.is_none() {
@@ -2138,8 +2190,8 @@ impl Files {
             && let Source::Net(spot) = &source
         {
             let file = spot.remote.as_ref().map(|remote| remote.file);
-            let (goal, need) = (job.goal, job.need);
-            if !self.auto && need != Need::Tapped {
+            let (goal, need, weight) = (job.goal, job.need, job.weight);
+            if !takes(self.auto, job.weight, need) {
                 return self.fail(number, FileTrouble::Off);
             }
             let whole = found.kind == MediaKind::Gif || found.size <= FILM_WHOLE || secret;
@@ -2159,6 +2211,7 @@ impl Files {
                 id,
                 need,
                 file,
+                weight,
             };
             if let Some(old) = enqueue(queue, look) {
                 self.no_picture(old, FileTrouble::Busy);
@@ -2338,7 +2391,7 @@ impl Files {
         }
         // Вимкнули посеред дороги: решти без натиску вже не просимо (F450).
         let fetches = matches!(job.lane, Lane::Fetch | Lane::Film);
-        if fetches && !self.auto && job.need != Need::Tapped {
+        if fetches && !takes(self.auto, job.weight, job.need) {
             return self.fail(number, FileTrouble::Off);
         }
         job.step = Step::Pulling;
@@ -2698,7 +2751,7 @@ impl Files {
         let (chat, id) = (job.chat, job.id);
         let tape = match job.source {
             Source::Store(stash) => Tape::Store(stash),
-            Source::Net(spot) => Tape::Net(spot, job.need),
+            Source::Net(spot) => Tape::Net(spot, job.need, job.weight),
             _ => {
                 let why = FileTrouble::Gone;
                 return self.todo.push_back(Do::NotFilmed { chat, id, why });
@@ -2762,6 +2815,7 @@ impl Files {
                     id,
                     need,
                     file: None,
+                    weight: None,
                 };
                 self.no_picture(look, why);
             }

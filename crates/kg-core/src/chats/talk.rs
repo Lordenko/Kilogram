@@ -943,6 +943,7 @@ impl Book {
                     bare: bare.code(),
                 }),
                 quiet: false,
+                later: 0,
             });
         }
         let Some(queued) = db.enqueue(queue, now)? else {

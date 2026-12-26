@@ -166,7 +166,7 @@ impl Files {
                 let (chat, photo, data) = (look.chat, face.photo, face.data);
                 self.tell(FileNews::Face { chat, photo, data });
             }
-            Shelved::Face(Some(_)) if !self.auto && look.need != Need::Tapped => {
+            Shelved::Face(Some(_)) if self.auto.is_none() && look.need != Need::Tapped => {
                 self.no_face(look.chat, FileTrouble::Off);
             }
             Shelved::Face(Some(face)) => self.wait(Fetch {
@@ -206,7 +206,7 @@ impl Files {
                 if !pause.is_zero() {
                     self.calm = self.calm.max(fetch.again);
                 }
-                if self.auto || fetch.look.need == Need::Tapped {
+                if self.auto.is_some() || fetch.look.need == Need::Tapped {
                     self.wait(fetch);
                 } else {
                     self.no_face(chat, FileTrouble::Off);

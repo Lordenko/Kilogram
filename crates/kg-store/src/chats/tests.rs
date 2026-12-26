@@ -359,6 +359,7 @@ fn a_sent_message_replaces_the_queued_one() {
         load: None,
         album: None,
         quiet: false,
+        later: 0,
     };
     with("outbox", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
@@ -426,6 +427,65 @@ fn a_sent_message_replaces_the_queued_one() {
     });
 }
 
+/// Відкладене чекає окремо: у розмові й у списку чатів його немає, а номер, який дав сервер, —
+/// не номер у розмові.
+#[test]
+fn a_postponed_one_stays_out_of_the_chat() {
+    let out = |random, later| Outgoing {
+        num: 0,
+        random,
+        chat: PERSON,
+        text: "потім".into(),
+        topic: 0,
+        marks: Vec::new(),
+        forward: None,
+        reply: 0,
+        load: None,
+        album: None,
+        quiet: false,
+        later,
+    };
+    with("postponed", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        let row = |chats: &Chats<'_>| {
+            let row = &chats.list(Shelf::All, 0, 10, 0).unwrap().1[0];
+            row.last.as_ref().map(|last| (last.id, last.date))
+        };
+        let was = row(chats);
+        let touched = chats.enqueue(vec![out(1, 9000)], 5000).unwrap().unwrap();
+        let touched = touched.touched;
+        assert!(touched.messages.is_empty() && touched.later.contains(&PERSON));
+        assert!(chats.outbox(PERSON.into()).unwrap().is_empty());
+        assert!(row(chats) == was, "it moved the chat up");
+        let waiting = chats.outbox_later(PERSON).unwrap();
+        assert_eq!((waiting.len(), waiting[0].date), (1, 9000));
+        let id = waiting[0].id;
+        assert!(chats.message(PERSON, id).unwrap().is_some());
+        // Після блокування черга та сама, разом із часом.
+        assert_eq!(chats.snapshot().unwrap().outbox[0].later, 9000);
+
+        let touched = apply(chats, &[Change::SendFailed { random: 1 }]);
+        assert!(touched.messages.is_empty() && touched.later.contains(&PERSON));
+        assert!(chats.outbox_later(PERSON).unwrap()[0].failed);
+        let (touched, again) = chats.retry(PERSON, id).unwrap().unwrap();
+        assert!(again.later == 9000 && touched.later.contains(&PERSON));
+
+        // У розмові 77 — уже чиєсь: відкладене має власний лік.
+        apply(chats, &[page(PERSON, 70, 80, &[77])]);
+        let touched = apply(chats, &[Change::Sent { random: 1, id: 77 }]);
+        assert!(touched.messages.is_empty() && touched.later.contains(&PERSON));
+        assert!(chats.outbox_later(PERSON).unwrap().is_empty());
+        let there = chats.message(PERSON, 77).unwrap().unwrap();
+        assert_eq!(there.text, "text 77");
+
+        chats.enqueue(vec![out(2, 9000)], 5000).unwrap().unwrap();
+        let id = chats.outbox_later(PERSON).unwrap()[0].id;
+        let (touched, _) = chats.cancel(PERSON, id).unwrap().unwrap();
+        assert!(touched.later.contains(&PERSON));
+        assert!(chats.outbox_later(PERSON).unwrap().is_empty());
+    });
+}
+
 /// Частини альбому стають у чергу разом або ніяк, а повторена йде вже сама.
 #[test]
 fn an_album_is_queued_whole() {
@@ -441,6 +501,7 @@ fn an_album_is_queued_whole() {
         load: None,
         album: Some(-7),
         quiet: false,
+        later: 0,
     };
     with("album", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
@@ -516,6 +577,7 @@ fn the_list_is_ordered_like_everywhere_else() {
             load: None,
             album: None,
             quiet: false,
+            later: 0,
         };
         chats.enqueue(vec![waiting], 9999).unwrap().unwrap();
         assert_eq!(order(chats), [4, 3, 5, 2, 1]);
@@ -686,6 +748,7 @@ fn a_chat_that_is_gone_leaves_no_history() {
         load: None,
         album: None,
         quiet: false,
+        later: 0,
     };
     let empty = |chats: &Chats<'_>| {
         let left = chats.older(CHANNEL.into(), None, 50, true).unwrap();

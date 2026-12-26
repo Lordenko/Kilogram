@@ -13,8 +13,8 @@ use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
 use crate::{
-    calls, chats, designs, duty, films, guard, moving, panel, play, scene, screens, system, talk,
-    warm,
+    calls, chats, designs, duty, films, guard, moving, panel, play, scene, screens, studio, system,
+    talk, warm,
 };
 
 use crate::api::{
@@ -198,6 +198,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     design_not_picked: None,
     lock_look: None,
     panel: None,
+    studio: None,
     note: None,
 };
 
@@ -281,6 +282,7 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Scene(news) => event.scene = scene::info(news),
         ToUi::Duty(news) => event.duty = Some(duty::info(news)),
         ToUi::Panel(news) => event.panel = Some(panel::info(news)),
+        ToUi::Studio(news) => event.studio = Some(studio::info(news)),
         ToUi::Gone { chat, ids } => {
             moving::gone(chat, &ids);
             event.gone = Some(GoneInfo { chat, ids });

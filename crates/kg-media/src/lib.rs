@@ -20,6 +20,7 @@
 )]
 
 mod decode;
+mod edit;
 mod pack;
 mod resize;
 mod sticker;
@@ -30,6 +31,7 @@ use std::fmt;
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 
 pub use decode::{decode, kind};
+pub use edit::Frame;
 pub use pack::{pack, unpack};
 pub use sticker::{is_webp, sticker};
 pub use vector::{Vector, is_vector};

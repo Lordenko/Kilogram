@@ -8,6 +8,7 @@ import '../rust/api.dart' as rust;
 import '../rust/api/duty.dart' as rust show DutyInfo;
 import '../rust/api/panel.dart' as rust show PanelInfo;
 import '../rust/api/scene.dart' as rust show SceneInfo;
+import '../rust/api/studio.dart' as rust show StudioInfo;
 import '../rust/api/talk.dart' as rust show TalkInfo, showChats;
 import '../rust/api/warm.dart'
     as rust
@@ -16,6 +17,7 @@ import '../rust/frb_generated.dart';
 import 'bridge_duty.dart';
 import 'bridge_panel.dart';
 import 'bridge_scene.dart';
+import 'bridge_studio.dart';
 import 'bridge_talk.dart';
 import 'core_client.dart';
 
@@ -119,6 +121,9 @@ class BridgeCoreClient implements CoreClient {
 
   @override
   SceneClient get scene => const BridgeScene();
+
+  @override
+  StudioClient get studio => const BridgeStudio();
 
   @override
   void showChats({
@@ -248,6 +253,7 @@ class BridgeCoreClient implements CoreClient {
     List<Mark> marks = const <Mark>[],
     bool hd = false,
     bool quiet = false,
+    int later = 0,
   }) => rust.sendPicked(
     chat: chat,
     reply: reply,
@@ -273,6 +279,7 @@ class BridgeCoreClient implements CoreClient {
         OnceLimit.ten => rust.OnceLimit.ten,
         OnceLimit.thirty => rust.OnceLimit.thirty,
       },
+      later: later,
     ),
   );
 
@@ -729,6 +736,11 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       return PanelChanged(news);
     }
   }
+  if (message.studio case final rust.StudioInfo info) {
+    if (studioNews(info) case final StudioNews news) {
+      return StudioChanged(news);
+    }
+  }
   if (message.scene case final rust.SceneInfo info) {
     if (sceneEvent(info) case final CoreEvent event) {
       return event;
@@ -1114,6 +1126,7 @@ CoreEvent _picture(rust.PictureInfo info) {
   final Pixels? pixels = pixelsFrom(info.width, info.height, info.rgba);
   return switch (info.of) {
     rust.PictureKind.picked => PickedPicture(pixels, place: info.id),
+    rust.PictureKind.origin => OriginShown(info.id, pixels),
     rust.PictureKind.message when pixels != null => PictureArrived(
       info.chat,
       info.id,

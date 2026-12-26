@@ -10,8 +10,10 @@ import 'package:kilogram/src/content/photo.dart';
 import 'package:kilogram/src/content/sticker.dart';
 import 'package:kilogram/src/content/voice.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/parts/settings.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
+import 'package:kilogram/src/screens/chat_texts.dart';
 import 'package:kilogram/src/screens/message_bubble.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/quote_bar.dart';
@@ -37,6 +39,8 @@ class _Core extends FakeCoreClient {
   final HeardTalk talk = HeardTalk();
   @override
   final HeardDuty duty = HeardDuty();
+  @override
+  final HeardStudio studio = HeardStudio();
 
   /// Скільки стікерів рухаються разом, як у мості.
   int places = 8;
@@ -1249,6 +1253,53 @@ void main() {
       await _emit(tester, core, const AutoloadChanged(on: false));
       expect(row().value, isFalse);
       expect(row().onChanged, isNotNull);
+    });
+
+    testWidgets('come by the kind of the chat and by size', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[]);
+      await openPage(tester, _l10n, _l10n.storageTitle);
+      await _emit(tester, core, const AutoloadChanged(on: true));
+      core
+        ..emit(
+          const StudioChanged(
+            LoadsChanged(LoadRules(channels: LoadLimit.nothing)),
+          ),
+        )
+        ..take();
+      await tester.pump();
+      Finder choice(LoadLimit limit) => find.widgetWithText(
+        SettingsRow,
+        limit == LoadLimit.any
+            ? _l10n.storageLoadsAny
+            : _l10n.storageLoadsUpTo(sizeText(_l10n, limit.bytes)),
+      );
+      expect(find.text(_l10n.storageLoadsNothing), findsOneWidget);
+      expect(choice(LoadLimit.mib5), findsNothing);
+      await _tap(tester, find.text(_l10n.storageLoadsGroups));
+      await tester.ensureVisible(choice(LoadLimit.mib5));
+      await _tap(tester, choice(LoadLimit.mib5));
+      expect(core.studio.calls.single.memberName, #setLoads);
+      final LoadRules asked =
+          core.studio.calls.single.positionalArguments.single as LoadRules;
+      // Чужих правил вибір не чіпає.
+      expect(LoadPlace.values.map(asked.of), <LoadLimit>[
+        LoadLimit.any,
+        LoadLimit.mib5,
+        LoadLimit.nothing,
+      ]);
+      SettingsRow row(Finder of) => tester.widget(of.last);
+      expect(
+        row(choice(LoadLimit.mib1)).onTap,
+        isNull,
+        reason: 'it is being written',
+      );
+      await _emit(tester, core, StudioChanged(LoadsChanged(asked)));
+      expect(row(choice(LoadLimit.mib1)).onTap, isNotNull);
+      // Загальний вимикач сильніший: вибирати тоді нема чого.
+      await _emit(tester, core, const AutoloadChanged(on: false));
+      expect(find.text(_l10n.storageLoadsGroups), findsNothing);
     });
   });
 }

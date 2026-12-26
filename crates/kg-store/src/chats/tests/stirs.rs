@@ -273,6 +273,7 @@ fn a_scene_goes_with_its_chat() {
             load: None,
             album: None,
             quiet: false,
+            later: 0,
         };
         chats.enqueue(vec![queued], 5000).unwrap().unwrap();
         apply(chats, &[told(PERSON, 0, 0, 0)]);

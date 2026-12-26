@@ -640,6 +640,7 @@ impl Book {
             album: None,
             forward: None,
             quiet,
+            later: 0,
         };
         self.send(db, room, vec![out], stamp.now)
     }

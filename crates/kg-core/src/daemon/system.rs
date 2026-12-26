@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use grammers_mtproto::transport::ProxyLink;
-use kg_ipc::{Link, Notify, Privacy, PrivacyRefusal, ProxyRefusal, SystemAsk, SystemNews, ToUi};
+use kg_ipc::{
+    Link, LoadRules, Notify, Privacy, PrivacyRefusal, ProxyRefusal, StudioNews, SystemAsk,
+    SystemNews, ToUi,
+};
 
 use super::{Daemon, Screen, Stage};
 use crate::keeper::Task;
@@ -19,6 +22,7 @@ pub(super) struct System {
     proxy: Option<Setting>,
     notify: Option<Setting>,
     autoload: Option<Setting>,
+    loads: Option<Setting>,
     /// Що сховище пише зараз.
     saving: Option<Setting>,
 }
@@ -30,6 +34,7 @@ impl System {
             proxy: None,
             notify: None,
             autoload: None,
+            loads: None,
             saving: None,
         }
     }
@@ -38,6 +43,7 @@ impl System {
     pub(super) fn next(&mut self) -> Option<Task> {
         let next = self.proxy.take().or_else(|| self.notify.take());
         let next = next.or_else(|| self.autoload.take());
+        let next = next.or_else(|| self.loads.take());
         self.saving.clone_from(&next);
         next.map(Task::System)
     }
@@ -50,12 +56,18 @@ impl System {
         }
     }
 
-    /// Чи забирати файли без натиску, навіть якщо цього ще не записано.
-    pub(super) const fn autoload_wanted(&self) -> bool {
-        match (&self.autoload, &self.saving) {
+    /// Що забирати без натиску, навіть якщо цього ще не записано. `None` — нічого й ніде: правила
+    /// діють лише з увімкненим вимикачем (F450).
+    pub(super) const fn loads_wanted(&self) -> Option<LoadRules> {
+        let on = match (&self.autoload, &self.saving) {
             (Some(Setting::Autoload(on)), _) | (_, Some(Setting::Autoload(on))) => *on,
             _ => self.now.autoload,
-        }
+        };
+        let rules = match (&self.loads, &self.saving) {
+            (Some(Setting::Loads(rules)), _) | (_, Some(Setting::Loads(rules))) => *rules,
+            _ => self.now.loads,
+        };
+        if on { Some(rules) } else { None }
     }
 
     /// Дорога, яку людина вибрала, а сховище ще не записало. Заблоковане ядро лишається на зв'язку
@@ -126,6 +138,15 @@ impl Daemon {
         self.save_wanted()
     }
 
+    /// Що забирати без натиску: пишеться так само, як вимикач.
+    pub(super) fn set_loads(&mut self, rules: LoadRules) -> Result<(), Fatal> {
+        if self.screen != Screen::Session || self.in_force.is_none() {
+            return Ok(());
+        }
+        self.system.loads = Some(Setting::Loads(rules));
+        self.save_wanted()
+    }
+
     /// По одному проханню: зламаний UI засипав би сервер від імені людини. На те, що прийшло
     /// зарано, відповість попереднє.
     fn ask_privacy(&mut self, ask: PrivacyAsk) -> Result<(), Fatal> {
@@ -190,18 +211,30 @@ impl Daemon {
                 }
                 self.tell_autoload()
             }
+            Setting::Loads(rules) => {
+                if done {
+                    self.system.now.loads = rules;
+                }
+                self.tell_loads()
+            }
         }
     }
 
     pub(super) fn greet_system(&mut self) -> Result<(), Fatal> {
         self.tell_proxy(None)?;
         self.tell_autoload()?;
+        self.tell_loads()?;
         self.tell_notify()
     }
 
     fn tell_autoload(&mut self) -> Result<(), Fatal> {
         let on = self.system.now.autoload;
         self.tell(&ToUi::System(SystemNews::Autoload(on)))
+    }
+
+    fn tell_loads(&mut self) -> Result<(), Fatal> {
+        let rules = self.system.now.loads;
+        self.tell(&ToUi::Studio(StudioNews::Loads(rules)))
     }
 
     fn tell_proxy(&mut self, refused: Option<ProxyRefusal>) -> Result<(), Fatal> {

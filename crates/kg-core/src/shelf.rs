@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 
 use kg_crypto::{Entropy, OsEntropy, padme};
-use kg_ipc::{CacheKind, FileTrouble, LIBRARY, MediaKind};
+use kg_ipc::{CacheKind, ChatKind, FileTrouble, LIBRARY, MediaKind};
 use kg_secmem::Arena;
-use kg_store::chats::{Attached, Kept, Load, Stored, message_flags, peer_flags};
+use kg_store::chats::{Attached, Header, Kept, Load, Stored, message_flags, peer_flags};
 use kg_store::{ContainerError, FileDevice, Lock, MediaUpload, StoreError};
 use kg_vault::{Accounts, VaultError};
 
 use crate::chats::queued_kind;
-use crate::files::{Found, Shelf, Shelved, Show, Stash};
+use crate::files::{Crowd, Found, Shelf, Shelved, Show, Stash};
 use crate::net::{Remote, Spot, bare};
 use crate::seat::Seat;
 use crate::secret::is_secret;
@@ -330,6 +330,7 @@ fn find(
         bytes: Vec::new(),
         spot: None,
         keys: None,
+        crowd: Some(crowd(&header)),
     };
     let spot = |remote, channel| -> Option<Spot> {
         let id = i32::try_from(id).ok()?;
@@ -421,6 +422,14 @@ fn find(
     Ok(Shelved::Found(Box::new(found)))
 }
 
+fn crowd(header: &Header) -> Crowd {
+    match ChatKind::from_code(header.kind) {
+        Some(ChatKind::Group) => Crowd::Groups,
+        Some(ChatKind::Channel) => Crowd::Channels,
+        _ => Crowd::People,
+    }
+}
+
 /// Чим показати документ: ним самим чи його мініатюрою.
 fn faced(remote: Remote, show: Option<Show>, still: bool) -> Remote {
     if still && show == Some(Show::Small) || show.is_some() && remote.kind.is_film() {
@@ -473,6 +482,7 @@ fn find_doc(
             remote: Some(remote),
         }),
         keys: None,
+        crowd: None,
     })))
 }
 

@@ -172,6 +172,7 @@ fn letter(random: i64, chat: i64) -> Outgoing {
         album: None,
         forward: None,
         quiet: false,
+        later: 0,
     }
 }
 
@@ -1154,6 +1155,43 @@ fn an_album_goes_as_one_request() {
     assert_eq!(changes(&mut sync).len(), 3);
     assert_eq!(sync.told().len(), 1);
     assert!(sync.works.is_empty());
+}
+
+/// Файл відкладено — час каже запит, і в альбому він один. Поки файл ішов, час минув — надсилаємо
+/// одразу: минулого сервер не бере.
+#[test]
+fn a_postponed_file_names_its_time() {
+    let far = i32::MAX - 5;
+    for (later, said) in [
+        (far, Some(far)),
+        (kg_ipc::WHEN_ONLINE, Some(kg_ipc::WHEN_ONLINE)),
+        (1000, None),
+        (0, None),
+    ] {
+        let mut sync = settled(known());
+        let out = Outgoing {
+            later,
+            ..parcel(1, Content::File)
+        };
+        sync.add(Work::Send(out));
+        let (random, file) = (1, FILE);
+        sync.add(Work::Uploaded { random, file });
+        let (_, body) = is_work(sync.next());
+        let request = functions::messages::SendMedia::from_bytes(&body[4..]).unwrap();
+        assert_eq!(request.schedule_date, said);
+
+        let mut sync = settled(known());
+        for random in 1..=2 {
+            sync.add(Work::Send(Outgoing {
+                later,
+                ..album_part(random)
+            }));
+        }
+        take_parts(&mut sync, &[1, 2]);
+        let (_, body) = sync.next().unwrap();
+        let request = functions::messages::SendMultiMedia::from_bytes(&body[4..]).unwrap();
+        assert_eq!(request.schedule_date, said);
+    }
 }
 
 /// Оформлення підпису йде з ним, а чернетки альбом не чіпає: поки йшли файли, могли набрати нову.

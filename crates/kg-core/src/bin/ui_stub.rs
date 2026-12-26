@@ -27,7 +27,10 @@ use kg_ipc::{
     GuardNews, Heap, LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor,
     PlayAsk, PlayNews, Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
-use kg_ipc::{LastSeen, Need, Notify, Spot, SystemAsk, SystemNews, WarmAsk, WarmNews};
+use kg_ipc::{
+    LastSeen, LoadLimit, LoadRules, Need, Notify, Spot, StudioAsk, StudioNews, SystemAsk,
+    SystemNews, WarmAsk, WarmNews,
+};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
 /// Про інший акаунт на екрані каже `arrived`, а не заглушка сама: так перевіряють прохання, що
@@ -156,6 +159,20 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 _ => Notify::Plain,
             })),
             "autoload" => ToCore::System(SystemAsk::Autoload(rest == "on")),
+            // Люди, групи, канали: «nothing», «1», «any».
+            "loads" => {
+                let mut limits = rest.split(' ').map(|word| match word {
+                    "nothing" => LoadLimit::Nothing,
+                    "1" => LoadLimit::Mib1,
+                    _ => LoadLimit::Any,
+                });
+                let mut limit = || limits.next().unwrap_or_default();
+                ToCore::Studio(StudioAsk::Loads(LoadRules {
+                    people: limit(),
+                    groups: limit(),
+                    channels: limit(),
+                }))
+            }
             "privacy" => ToCore::System(match rest {
                 "everybody" => SystemAsk::LastSeen(LastSeen::Everybody),
                 "contacts" => SystemAsk::LastSeen(LastSeen::Contacts),
@@ -165,7 +182,9 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 _ => SystemAsk::Privacy,
             }),
             "show" | "face" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
-            | "send-picked" | "send-quietly" | "send-once" | "cache" => file_command(command, rest),
+            | "send-picked" | "send-quietly" | "send-once" | "postpone-picked" | "cache" => {
+                file_command(command, rest)
+            }
             "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" | "film"
             | "stop-film" => play_command(command, rest),
             // Фото замість вибраного файла — байтами: мосту, який стискає, тут немає.
@@ -268,6 +287,17 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
                 _ => OnceFor::View,
             }),
             quiet: false,
+            later: 0,
+            marks: &[],
+            text,
+        },
+        // Друге слово — не відповідь, а час.
+        "postpone-picked" => FileAsk::SendPicked {
+            chat,
+            reply: 0,
+            once: None,
+            quiet: false,
+            later: i32::try_from(id).unwrap_or(0),
             marks: &[],
             text,
         },
@@ -276,6 +306,7 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
             reply: id,
             once: None,
             quiet: command == "send-quietly",
+            later: 0,
             marks: &[],
             text,
         },
@@ -857,6 +888,10 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             }
             ToUi::System(SystemNews::Notify(mode)) => say!(told, "notify {mode:?}")?,
             ToUi::System(SystemNews::Autoload(on)) => say!(told, "autoload {on}")?,
+            ToUi::Studio(StudioNews::Loads(rules)) => {
+                let (people, groups, channels) = (rules.people, rules.groups, rules.channels);
+                say!(told, "loads {people:?} {groups:?} {channels:?}")?;
+            }
             ToUi::System(SystemNews::Open(chat)) => say!(told, "open-note {chat}")?,
             ToUi::System(SystemNews::Chip { min_chars, places }) => {
                 say!(told, "chip {min_chars} {places}")?;

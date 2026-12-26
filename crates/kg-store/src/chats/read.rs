@@ -394,7 +394,7 @@ impl Chats<'_> {
 
     /// Чати, де щось чекає на надсилання.
     fn queued_chats(&self) -> Result<BTreeSet<i64>, StoreError> {
-        let sql = "SELECT DISTINCT chat FROM tg_outbox WHERE space = ?1";
+        let sql = "SELECT DISTINCT chat FROM tg_outbox WHERE space = ?1 AND later = 0";
         let mut s = self.conn.prepare_cached(sql)?;
         let chats = s.query_map([self.space], |r| r.get(0))?;
         Ok(chats.collect::<Result<_, _>>()?)
@@ -410,7 +410,7 @@ impl Chats<'_> {
 
     /// Найновіше з ненадісланого — без того, на що воно відповідає.
     fn last_queued(&self, room: Room) -> Result<Option<Shown>, StoreError> {
-        Ok(self.queue(room, "DESC LIMIT 1")?.pop())
+        Ok(self.queue(room, "AND later = 0", "DESC LIMIT 1")?.pop())
     }
 
     /// Повідомлення з початком тексту й без того, на що воно відповідає.
@@ -602,7 +602,11 @@ impl Chats<'_> {
         };
         if id < 0 {
             let queued = self.outbox(chat.into())?;
-            return Ok(queued.into_iter().find(|m| m.id == id));
+            if let Some(found) = queued.into_iter().find(|m| m.id == id) {
+                return Ok(Some(found));
+            }
+            let later = self.outbox_later(chat)?;
+            return Ok(later.into_iter().find(|m| m.id == id));
         }
         let mut found: Vec<Shown> = self.row(chat, place, WHOLE)?.into_iter().collect();
         self.complete(chat, &mut found)?;
@@ -657,7 +661,7 @@ impl Chats<'_> {
             let rows = self.rows(chat, ids, 0)?.into_iter();
             ids = rows.filter(quotes).map(|m| m.id).collect();
         }
-        let queued = self.queue(chat.into(), "")?.into_iter();
+        let queued = self.queue(chat.into(), "AND later = 0", "")?.into_iter();
         ids.extend(queued.filter(quotes).map(|m| m.id));
         Ok(ids)
     }
@@ -688,22 +692,39 @@ impl Chats<'_> {
         Ok(row.optional()?.flatten().unwrap_or(0))
     }
 
-    /// Ненадіслані повідомлення розмови, від найстарішого.
+    /// Ненадіслані повідомлення розмови, від найстарішого. Відкладеного тут немає.
     ///
     /// # Errors
     /// Помилка SQLite.
     pub fn outbox(&self, room: Room) -> Result<Vec<Shown>, StoreError> {
-        let mut queued = self.queue(room, "")?;
+        let mut queued = self.queue(room, "AND later = 0", "")?;
         self.complete(room.chat, &mut queued)?;
         Ok(queued)
     }
 
-    fn queue(&self, room: Room, order: &str) -> Result<Vec<Shown>, StoreError> {
+    /// Відкладене, якого сервер іще не має: у `date` — коли його надіслати.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn outbox_later(&self, chat: i64) -> Result<Vec<Shown>, StoreError> {
+        let mut queued = self.queue(chat.into(), "AND later <> 0", "")?;
+        self.complete(chat, &mut queued)?;
+        Ok(queued)
+    }
+
+    /// `which` і `order` — сталий текст: значень у ньому немає.
+    fn queue(
+        &self,
+        room: Room,
+        which: &'static str,
+        order: &'static str,
+    ) -> Result<Vec<Shown>, StoreError> {
         let mut s = self.conn.prepare_cached(&format!(
-            "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
-                 seconds, album, length, wave, topic, marks, source, bare, cover, spoiler, doc,
+            "SELECT num, iif(later = 0, date, later), text, reply, failed, content, detail, media,
+                 size, width, height, seconds, album, length, wave, topic, marks, source, bare,
+                 cover, spoiler, doc,
                  (SELECT d.place FROM tg_doc d WHERE d.space = tg_outbox.space AND d.id = doc)
-             FROM tg_outbox WHERE space = ?1 AND chat = ?2{} ORDER BY num {order}",
+             FROM tg_outbox WHERE space = ?1 AND chat = ?2{} {which} ORDER BY num {order}",
             room.only(3)
         ))?;
         let rows = s.query_map(params![self.space, room.chat, room.topic], |r| {

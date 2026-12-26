@@ -380,7 +380,7 @@ impl Film {
             return Ok(());
         };
         reel.parts.put(from, part.map_err(PlayTrouble::File)?);
-        if let (Tape::Net(spot, _), Some(fresh)) = (&mut reel.print.tape, fresh) {
+        if let (Tape::Net(spot, ..), Some(fresh)) = (&mut reel.print.tape, fresh) {
             spot.remote = Some(*fresh);
         }
         Ok(())

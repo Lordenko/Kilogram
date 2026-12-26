@@ -17,6 +17,12 @@ String _kindText(AppLocalizations l10n, CacheKind kind) => switch (kind) {
   CacheKind.other => l10n.storageOther,
 };
 
+String _limitText(AppLocalizations l10n, LoadLimit limit) => switch (limit) {
+  LoadLimit.nothing => l10n.storageLoadsNothing,
+  LoadLimit.any => l10n.storageLoadsAny,
+  _ => l10n.storageLoadsUpTo(sizeText(l10n, limit.bytes)),
+};
+
 /// «Завантажені файли»: скільки місця займає кожен вид, скільки їм можна разом і як їх забути.
 class StorageView extends StatefulWidget {
   const StorageView({
@@ -35,10 +41,47 @@ class StorageView extends StatefulWidget {
 }
 
 class _StorageViewState extends State<StorageView> {
+  /// Чиє правило вибирають.
+  LoadPlace? _place;
+
   @override
   void initState() {
     super.initState();
     widget.cache.ask();
+  }
+
+  Widget _loads(AppLocalizations l10n) {
+    final SystemSettings settings = widget.settings;
+    final LoadRules rules = settings.shownLoads;
+    return SettingsSection(
+      about: l10n.storageLoadsAbout,
+      children: <Widget>[
+        for (final LoadPlace place in LoadPlace.values) ...<Widget>[
+          SettingsRow(
+            label: switch (place) {
+              LoadPlace.people => l10n.storageLoadsPeople,
+              LoadPlace.groups => l10n.storageLoadsGroups,
+              LoadPlace.channels => l10n.storageLoadsChannels,
+            },
+            value: _limitText(l10n, rules.of(place)),
+            onTap: () =>
+                setState(() => _place = _place == place ? null : place),
+          ),
+          if (_place == place)
+            for (final LoadLimit limit in LoadLimit.values)
+              Padding(
+                padding: const EdgeInsets.only(left: 16),
+                child: SettingsRow(
+                  label: _limitText(l10n, limit),
+                  selected: rules.of(place) == limit,
+                  onTap: settings.loads == null
+                      ? null
+                      : () => settings.setLoads(rules.having(place, limit)),
+                ),
+              ),
+        ],
+      ],
+    );
   }
 
   @override
@@ -106,6 +149,8 @@ class _StorageViewState extends State<StorageView> {
               ),
             ],
           ),
+          // Вимкнене автозавантаження сильніше: правила тоді нічого не міняють, і чіпати їх нема чого.
+          if (widget.settings.shownAutoload) _loads(l10n),
           OutlinedButton(
             onPressed: widget.onBack,
             child: Text(l10n.actionBack),

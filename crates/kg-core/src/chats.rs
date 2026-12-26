@@ -481,6 +481,7 @@ impl Book {
                         album: None,
                         forward: None,
                         quiet,
+                        later: 0,
                     };
                     self.send(db, room, vec![out], stamp.now)
                 }
@@ -645,11 +646,16 @@ impl Book {
             Ask::Loaded { chat, id, upload } => Wish::Loaded { chat, id, upload },
             Ask::Post { envelope, parcels } => {
                 let Envelope {
-                    chat, reply, quiet, ..
+                    chat,
+                    reply,
+                    quiet,
+                    later,
+                    ..
                 } = envelope;
                 let refuse = |why| Ok(Err(Asked::Refused(chat, why)));
                 let hidden = |parcel: &Parcel| parcel.letter.label.spoiler;
-                if quiet || parcels.iter().any(hidden) {
+                // Відкладених секретні чати не мають: тримав би їх сервер, а він їх не прочитає.
+                if quiet || later != 0 || parcels.iter().any(hidden) {
                     return refuse(ChatRefusal::Forbidden);
                 }
                 let (groups, captioned) = arrange(parcels);
@@ -1205,7 +1211,7 @@ impl Book {
         }
         let more = self.show_talk(db, &touched, now)?;
         join(&mut answer, more);
-        answer.tell.extend(self.show_duty(db, &touched)?);
+        answer.tell.extend(self.show_duty(db, &touched, now)?);
         let stock = self.show_stock(db, &touched)?;
         join(&mut answer, stock);
         let rung = touched.rings.keys().map(|room| &room.chat);
@@ -1360,12 +1366,19 @@ impl Book {
         for out in &mut all {
             out.topic = room.topic;
         }
+        // «Щойно буде в мережі» сервер знає лише про людину.
+        let online = all.iter().any(|out| out.later == kg_ipc::WHEN_ONLINE);
+        if online && kind(&header) != ChatKind::Person {
+            return Ok(Answer::refuse(chat, ChatRefusal::Failed));
+        }
         // Самознищення фото Telegram має лише в чатах удвох; «збережене» — не співрозмовник.
         let once = |out: &Outgoing| {
             let load = out.load.as_ref();
             load.is_some_and(|load| load.content == Content::OneTime.code())
         };
-        if all.iter().any(once) && kind(&header) != ChatKind::Person {
+        // Відкласти одноразове сервер не дасть, а в нас воно жило б лише до блокування.
+        let kept = |out: &Outgoing| once(out) && out.later != 0;
+        if all.iter().any(once) && kind(&header) != ChatKind::Person || all.iter().any(kept) {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
         // Підпис до одноразового і хвиля голосового — теж його вміст: у базі порожньо, а справжні їдуть
@@ -1413,10 +1426,13 @@ impl Book {
             topic,
             reply,
             quiet,
+            later,
             text,
             marks,
             ..
         } = envelope;
+        // Доки великий файл лягав у сховище, час міг і минути: тоді — просто зараз.
+        let later = if later > stamp.now { later } else { 0 };
         let (groups, captioned) = arrange(parcels);
         let mut captions = match captions(&groups, captioned, (&text, &marks)) {
             Ok(captions) => captions.into_iter(),
@@ -1464,6 +1480,7 @@ impl Book {
                     album,
                     forward: None,
                     quiet,
+                    later,
                 });
             }
             // Відповідь — одна, хай навіть груп дві.

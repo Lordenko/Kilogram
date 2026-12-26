@@ -431,6 +431,7 @@ impl Player {
                     text: String::new(),
                     once: once.then_some(OnceFor::View),
                     quiet: false,
+                    later: 0,
                     marks: Vec::new(),
                 };
                 // Немає — мікрофон зник раніше, ніж людина натиснула: про це вже сказано.
@@ -940,6 +941,7 @@ mod tests {
             text: String::new(),
             once: None,
             quiet: false,
+            later: 0,
             marks: Vec::new(),
         };
         let voice = Recorded {
