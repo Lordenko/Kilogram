@@ -132,6 +132,7 @@ class _ChatViewState extends State<ChatView> {
     _text.addListener(_rebuild);
     _flood.addListener(_rebuild);
     _hadFile = _attachment.file != null;
+    _records = _chat.recorder.isOpen;
     _veiled = _attachment.once != null;
     if (_chat.typedDraft case final Draft draft) {
       _onDraft(draft);
@@ -179,6 +180,9 @@ class _ChatViewState extends State<ChatView> {
     _hasStatus = _hasStatusNow;
   }
 
+  /// Панель запису на екрані.
+  bool _records = false;
+
   void _onChange() {
     final ChatRefused? refusal = _chat.refusal;
     if (!identical(refusal, _refusal)) {
@@ -188,6 +192,12 @@ class _ChatViewState extends State<ChatView> {
     }
     _settleDelayed();
     _onCover();
+    // Кнопка мікрофона щойно вимкнулась, а її фокус дістався б сусідній: Enter відкрив би емодзі,
+    // а не надіслав голосове.
+    if (_chat.recorder.isOpen && !_records) {
+      _focusField();
+    }
+    _records = _chat.recorder.isOpen;
     if (!_fits(_question)) {
       // Співрозмовник прийняв чи закрив чат, поки людина думала: питання вже не про те.
       _question = null;

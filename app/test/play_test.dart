@@ -771,6 +771,33 @@ void main() {
       expect(core.take(), <String>['voice 0']);
     });
 
+    // Перед мікрофоном стоїть кнопка емодзі: їй фокус вимкненої кнопки й дістався б.
+    testWidgets('started from the keyboard is sent from it too', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_voice(1)]);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(
+        tester
+            .widget<EditableText>(find.byType(EditableText).last)
+            .focusNode
+            .hasFocus,
+        isFalse,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _emit(
+        tester,
+        core,
+        const RecordChanged(on: true, listening: true, at: 900),
+      );
+      await tester.pump();
+      core.take();
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      expect(core.take(), <String>['voice 0']);
+    });
+
     testWidgets('is not sent by an Enter meant for something else', (
       WidgetTester tester,
     ) async {
