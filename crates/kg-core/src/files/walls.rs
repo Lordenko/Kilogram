@@ -79,7 +79,7 @@ impl Files {
 
     /// Дає роботу, якщо UI прочитав усе, що йому сказали: фото важить майже як цілий кадр.
     pub(super) fn turn_walls(&mut self, free: bool) {
-        if !self.auto {
+        if self.auto.is_none() {
             self.walls = Walls::default();
             return;
         }

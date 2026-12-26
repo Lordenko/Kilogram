@@ -21,6 +21,7 @@ import 'chats_view.dart';
 import 'design_trial.dart';
 import 'look_view.dart';
 import 'main_menu.dart';
+import 'music_bar.dart';
 import 'pages.dart';
 import 'record_panel.dart';
 import 'security_view.dart';
@@ -319,6 +320,7 @@ class _SessionViewState extends State<SessionView> {
           RecordBar(chats: chats, calls: widget.calls, covered: over != null),
         if (chats != null)
           VoiceBar(chats: chats, calls: widget.calls, covered: over != null),
+        if (chats != null) MusicBar(music: chats.music, onShow: _showSong),
         AccountNoticeBar(accounts: widget.accounts),
         Expanded(child: screens),
       ],
@@ -335,9 +337,14 @@ class _SessionViewState extends State<SessionView> {
     child: chats,
   );
 
+  void _showSong(int chat, int id) {
+    _open(null);
+    widget.chats?.goToChat(chat, at: id);
+  }
+
   void _open(AppPage? page) {
-    // Відео під іншим екраном не видно. Голосове й запис мають свої рядки над ним: `VoiceBar`,
-    // `RecordBar`.
+    // Відео під іншим екраном не видно. Те, що лише звучить, і запис мають свої рядки над ним:
+    // `VoiceBar`, `MusicBar`, `RecordBar`.
     if (page != null) {
       widget.chats?.films.leave();
     }

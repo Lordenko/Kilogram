@@ -3,8 +3,10 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
+import '../content/ink.dart';
 import '../core/core_client.dart';
 import 'marks.dart';
+import 'photo_edit.dart';
 import 'pictures.dart';
 
 /// Один із вибраних файлів.
@@ -25,6 +27,39 @@ class PickedFile {
   /// Свій підпис; порожній — спільний, із поля чату.
   Marked caption = Marked.empty;
 
+  /// Що з фото зробили в редакторі; `null` — нічого.
+  PhotoEdit? _edit;
+  PhotoEdit? get edit => _edit;
+
+  /// Правка, якої міст ще не зробив.
+  (PhotoEdit?,)? _making;
+
+  /// Що лишилось від відео; `null` — різати його й не брались.
+  FilmPart? _part;
+  FilmPart? get part => _part;
+
+  /// Відрізок, про який ядро ще не відповіло, і той, який просять за ним.
+  bool _trimming = false;
+  TrimBounds? _asked;
+  TrimBounds? _wanted;
+
+  /// Межі, які вибрала людина: ще не вирізані теж, інакше наступна правка їх загубила б.
+  TrimBounds get bounds =>
+      _wanted ??
+      _asked ??
+      (from: _part?.from ?? 0, to: _keepsEnd ? null : _part?.to);
+  bool _keepsEnd = true;
+
+  /// Скільки триває те, що піде, мілісекунд, і скільки важить.
+  int get length => switch (_part) {
+    final FilmPart part => part.to - part.from,
+    null => file.length * Duration.millisecondsPerSecond,
+  };
+  int get size => _part?.size ?? file.size;
+
+  /// Чи можна відкрити його в редакторі.
+  bool get canEdit => _preview != null;
+
   /// Фото й відео, у яких камера пише місце зйомки. Де ядро впізнало їх саме, воно каже про це, а
   /// тут — решта: назва — лише здогад, але вмісту інших видів ядро не розбирає.
   static final RegExp _shot = RegExp(
@@ -36,12 +71,17 @@ class PickedFile {
       file.picture || file.raw || _shot.hasMatch(file.name);
 }
 
+/// Що лишити від відео, мілісекунди; без `to` — до самого кінця. Точну довжину каже лише показ, а
+/// доти відома округлена: назвати її межею означало б відрізати останні частки секунди.
+typedef TrimBounds = ({int from, int? to});
+
 /// Файли, вибрані для надсилання в цей чат: від кнопки до миті, коли вони стали повідомленнями.
 class Attachment extends ChangeNotifier {
-  Attachment(this._core, {this._decode = imageOf});
+  Attachment(this._core, {this._decode = imageOf, this._draw = inkPixels});
 
   final CoreClient _core;
   final PictureDecoder _decode;
+  final Future<Uint8List?> Function(PhotoEdit edit) _draw;
 
   /// Діалог на екрані.
   bool _asking = false;
@@ -58,6 +98,24 @@ class Attachment extends ChangeNotifier {
   bool _sending = false;
   FileMoving? _moving;
   bool _disposed = false;
+
+  /// Фото, відкрите в редакторі, і воно саме, без правок і великим.
+  PickedFile? _editing;
+  ui.Image? _origin;
+
+  /// Кого змінити не вийшло: він лишився попереднім.
+  PickedFile? _failed;
+
+  PickedFile? get editing => _editing;
+  ui.Image? get origin => _origin;
+
+  /// Останню правку фото чи відео зробити не вийшло.
+  bool get editFailed => _failed != null && !_failed!.isVideo;
+  bool get trimFailed => _failed != null && _failed!.isVideo;
+
+  /// Щось із вибраного змінено: файлом воно б пішло таким, яким було, — з тим, що людина прибрала.
+  bool get hasEdits =>
+      _files.any((PickedFile file) => file._edit != null || file._part != null);
 
   List<PickedFile> get files => _files;
 
@@ -79,8 +137,7 @@ class Attachment extends ChangeNotifier {
   FileMoving? get moving => _moving;
 
   /// Разом, байтів.
-  int get size =>
-      _files.fold(0, (int sum, PickedFile file) => sum + file.file.size);
+  int get size => _files.fold(0, (int sum, PickedFile file) => sum + file.size);
 
   /// Поки не ясно, чи це фото, не надсилаємо: файлом пішли б і координати, яких людина не бачить.
   bool get isReady => _complete && !isChecking && !_sending;
@@ -98,7 +155,7 @@ class Attachment extends ChangeNotifier {
   Iterable<PickedFile> get _shown =>
       _files.where((PickedFile file) => file._preview != null);
 
-  bool get asPhoto => _asPhoto && hasPhotos;
+  bool get asPhoto => (_asPhoto || hasEdits) && hasPhotos;
 
   /// Скільки фото й відео підуть байт у байт, разом із тим, що записала камера. Решту фото міст
   /// перекодував, відео ядро склало заново, і зайвого в них немає.
@@ -107,7 +164,7 @@ class Attachment extends ChangeNotifier {
         (PickedFile file) =>
             !file._checking &&
             file._mayTellPlace &&
-            (file._preview == null || !_asPhoto),
+            (file._preview == null || !asPhoto),
       )
       .length;
 
@@ -163,6 +220,136 @@ class Attachment extends ChangeNotifier {
 
   set once(OnceLimit? value) {
     _once = value;
+    notifyListeners();
+  }
+
+  /// Відкрити фото чи відео в редакторі.
+  void openEditor(PickedFile file) {
+    if (file.canEdit && isReady) {
+      _closeEditor();
+      _editing = file;
+      _failed = null;
+      if (!file.isVideo) {
+        _core.studio.showOrigin(file.file.place);
+      }
+      notifyListeners();
+    }
+  }
+
+  /// Лишити від відео [file] мілісекунди від [from] до [to], а без нього — до самого кінця. Ядро ріже по одному разу: доки воно
+  /// робить попереднє, чекає лише останнє бажане.
+  void trim(PickedFile file, {required int from, int? to}) {
+    if (!_files.contains(file) || !file.isVideo || _sending) {
+      return;
+    }
+    if (file._checking) {
+      file._wanted = (from: from, to: to);
+      return;
+    }
+    file
+      .._checking = true
+      .._trimming = true
+      .._asked = (from: from, to: to);
+    _failed = null;
+    _core.studio.trimPicked(file.file.place, from: from, to: to);
+    notifyListeners();
+  }
+
+  /// Відповідь на [trim]. Далі ще прийде нова обкладинка, а не вийшло — лишається стара.
+  void trimmed(PickedTrimmed news) {
+    final PickedFile? file = _files.elementAtOrNull(news.place);
+    if (file == null || !file._trimming) {
+      return;
+    }
+    if (news.part case final FilmPart part) {
+      file
+        .._part = part.whole ? null : part
+        .._keepsEnd = file._asked?.to == null
+        .._asked = null;
+      _asPhoto = _asPhoto || hasEdits;
+    } else {
+      _failed = file;
+      _settle(file);
+    }
+    notifyListeners();
+  }
+
+  /// Ядро з відео [file] впоралось: час для того, що просили тим часом.
+  void _settle(PickedFile file) {
+    file
+      .._checking = false
+      .._trimming = false
+      .._asked = null;
+    if (file._wanted case (:final int from, :final int? to)) {
+      file._wanted = null;
+      trim(file, from: from, to: to);
+    }
+  }
+
+  void closeEditor() {
+    _closeEditor();
+    notifyListeners();
+  }
+
+  void _closeEditor() {
+    _editing = null;
+    _origin?.dispose();
+    _origin = null;
+  }
+
+  /// Правки готові; [edit] без жодної — фото знов таке, яким його взяли. Доки міст їх не зробив,
+  /// надіслати не можна: пішло б фото без них.
+  Future<void> saveEdit(PhotoEdit edit) async {
+    final PickedFile? file = _editing;
+    if (file == null) {
+      return;
+    }
+    final PhotoEdit? now = edit.isNone ? null : edit;
+    if (now == null && file._edit == null && !file._checking) {
+      return closeEditor();
+    }
+    file
+      .._making = (now,)
+      .._checking = true;
+    closeEditor();
+    PhotoChange? change;
+    try {
+      change = now == null
+          ? null
+          : PhotoChange(
+              flip: now.flip,
+              quarters: now.quarters,
+              frame: now.cut,
+              ink: await _draw(now),
+            );
+    } on Object {
+      _edited(file, null);
+      return;
+    }
+    if (!_disposed && _files.contains(file)) {
+      _core.studio.editPicked(file.file.place, change);
+    }
+  }
+
+  /// Правку зроблено; [image] — нова мініатюра, `null` — не вийшло.
+  void _edited(PickedFile file, ui.Image? image) {
+    final (PhotoEdit?,)? making = file._making;
+    if (_disposed || making == null || !_files.contains(file)) {
+      image?.dispose();
+      return;
+    }
+    file
+      .._making = null
+      .._checking = false;
+    _failed = image == null ? file : null;
+    if (image != null) {
+      file._preview?.dispose();
+      file
+        .._preview = image
+        .._edit = making.$1;
+      // Правлене файлом не йде, навіть коли вибрано «Файл».
+      _asPhoto = _asPhoto || hasEdits;
+    }
     notifyListeners();
   }
 
@@ -236,6 +423,11 @@ class Attachment extends ChangeNotifier {
           unawaited(_check(file, pixels));
           return;
         }
+      case OriginShown(:final int place, :final Pixels? pixels):
+        if (_editing case final PickedFile file when file.file.place == place) {
+          unawaited(_show(file, pixels));
+        }
+        return;
       case FileNotPicked():
         _asking = false;
         // Відмова могла прийти й після вибору: файл змінився, поки його читали.
@@ -251,13 +443,39 @@ class Attachment extends ChangeNotifier {
     } on Object {
       // Нижче: показати нема чого, тож і піде воно файлом.
     }
+    if (file._making != null) {
+      _edited(file, image);
+      return;
+    }
     if (_disposed || !_files.contains(file)) {
       image?.dispose();
       return;
     }
-    file
-      .._preview = image
-      .._checking = false;
+    // Відео без нової обкладинки надіслати однаково не вийде, тож і стара тут ні до чого.
+    file._preview?.dispose();
+    file._preview = image;
+    _settle(file);
+    notifyListeners();
+  }
+
+  Future<void> _show(PickedFile file, Pixels? pixels) async {
+    ui.Image? image;
+    try {
+      image = pixels == null ? null : await _decode(pixels);
+    } on Object {
+      // Нижче: редагувати нема чого.
+    }
+    if (_disposed || !identical(file, _editing)) {
+      image?.dispose();
+      return;
+    }
+    if (image == null) {
+      _closeEditor();
+      _failed = file;
+    } else {
+      _origin?.dispose();
+      _origin = image;
+    }
     notifyListeners();
   }
 
@@ -281,6 +499,7 @@ class Attachment extends ChangeNotifier {
     required ReplySpot reply,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
+    int later = 0,
   }) {
     final bool taken = _core.sendPicked(
       chat,
@@ -291,6 +510,7 @@ class Attachment extends ChangeNotifier {
       once: once,
       marks: marks,
       quiet: quiet,
+      later: later,
     );
     _sending = taken;
     notifyListeners();
@@ -338,6 +558,8 @@ class Attachment extends ChangeNotifier {
 
   void _reset() {
     _asking = false;
+    _closeEditor();
+    _failed = null;
     for (final PickedFile file in _files) {
       file._preview?.dispose();
     }

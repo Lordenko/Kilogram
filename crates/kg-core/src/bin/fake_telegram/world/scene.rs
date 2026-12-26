@@ -132,6 +132,7 @@ impl World {
             "online" => {
                 let expires = now().saturating_add(rest.parse().unwrap_or(300));
                 self.now_is(chat, types::UserStatusOnline { expires }.into())?;
+                self.deliver_later(Some(chat));
             }
             // Пішла стільки секунд тому; «recently» — приховала, коли саме.
             "away" => {

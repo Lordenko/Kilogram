@@ -259,6 +259,21 @@ class _KilogramAppState extends State<KilogramApp> {
     _forgetAccount();
   }
 
+  void _onStudio(StudioNews news) {
+    switch (news) {
+      case LoadsChanged():
+        _system?.loadsChanged(news);
+        // Того, що тепер можна, більше ніхто не попросить.
+        _chats?.loadAgain();
+      case PickedTrimmed():
+        _chats?.open?.attachment.trimmed(news);
+      case LensReady():
+        _chats?.open?.recorder.sees(news);
+      case MusicChanged() || SongsChanged():
+        _chats?.music.apply(news);
+    }
+  }
+
   /// Ядро показує інший акаунт. Каже про це йому лише тоді, коли старі чати вже закрито: вони
   /// шлють «прочитано» і наостанок, а дістатись новому воно не мусить (AUDIT.md S163).
   void _arrive() {
@@ -395,6 +410,8 @@ class _KilogramAppState extends State<KilogramApp> {
         if (event case AutoloadChanged(on: true)) {
           _chats?.loadAgain();
         }
+      case StudioChanged(:final StudioNews news):
+        _onStudio(news);
       case AccountsEvent():
         _accounts?.apply(event);
         if (event is AccountSwitched && _accounts != null) {

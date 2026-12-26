@@ -7,6 +7,7 @@ import 'fake_calls.dart';
 import 'fake_chats.dart';
 import 'fake_guard.dart';
 import 'fake_play.dart';
+import 'fake_studio.dart';
 
 /// Ядро для розробки екранів і тестів: сховище — у пам'яті цього процесу, криптографії немає.
 /// У release не потрапляє (`core/connect.dart`).
@@ -100,6 +101,7 @@ class FakeCoreClient implements CoreClient {
     emit(const ProxyChanged(null));
     emit(const NotifyChanged(NotifyMode.plain));
     emit(AutoloadChanged(on: _autoload));
+    emit(StudioChanged(LoadsChanged(_studio.loads)));
     _greet();
     _guard.greet(account: _account);
   }
@@ -267,6 +269,11 @@ class FakeCoreClient implements CoreClient {
   @override
   SceneClient get scene => const _SilentScene();
 
+  late final FakeStudio _studio = FakeStudio(_tell, _play.record);
+
+  @override
+  StudioClient get studio => _studio;
+
   @override
   void showChats({
     required int first,
@@ -389,6 +396,7 @@ class FakeCoreClient implements CoreClient {
     List<Mark> marks = const <Mark>[],
     bool hd = false,
     bool quiet = false,
+    int later = 0,
   }) => _chats.sendPicked(
     chat,
     text,
@@ -398,6 +406,7 @@ class FakeCoreClient implements CoreClient {
         if (look.photo) look.place,
     ],
     once: once != null,
+    postponed: later != 0,
   );
 
   late final FakePlay _play = FakePlay(_tell, stepDelay);

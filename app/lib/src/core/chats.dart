@@ -358,6 +358,7 @@ final class Media {
     this.kind = MediaKind.file,
     this.voice,
     this.film,
+    this.song,
     this.spoiler = false,
   });
 
@@ -383,6 +384,9 @@ final class Media {
 
   /// Лише у відео, кружечка й анімації.
   final FilmPreview? film;
+
+  /// Лише в музики: скільки триває, секунд; 0 — невідомо.
+  final int? song;
 
   /// Відправник сховав: показати — лише з натиску.
   final bool spoiler;

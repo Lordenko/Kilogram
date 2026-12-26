@@ -8,6 +8,7 @@ import 'api/act.dart';
 import 'api/duty.dart';
 import 'api/panel.dart';
 import 'api/scene.dart';
+import 'api/studio.dart';
 import 'api/talk.dart';
 import 'api/warm.dart';
 
@@ -247,10 +248,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LaterListInfo dco_decode_box_autoadd_later_list_info(dynamic raw);
 
   @protected
+  LensInfo dco_decode_box_autoadd_lens_info(dynamic raw);
+
+  @protected
   LinkInfo dco_decode_box_autoadd_link_info(dynamic raw);
 
   @protected
   LinkState dco_decode_box_autoadd_link_state(dynamic raw);
+
+  @protected
+  LoadsInfo dco_decode_box_autoadd_loads_info(dynamic raw);
 
   @protected
   LockInfo dco_decode_box_autoadd_lock_info(dynamic raw);
@@ -289,6 +296,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MovingInfo dco_decode_box_autoadd_moving_info(dynamic raw);
 
   @protected
+  MusicInfo dco_decode_box_autoadd_music_info(dynamic raw);
+
+  @protected
   NewPollInfo dco_decode_box_autoadd_new_poll_info(dynamic raw);
 
   @protected
@@ -314,6 +324,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PanelInfo dco_decode_box_autoadd_panel_info(dynamic raw);
+
+  @protected
+  PartInfo dco_decode_box_autoadd_part_info(dynamic raw);
+
+  @protected
+  PhotoEdit dco_decode_box_autoadd_photo_edit(dynamic raw);
 
   @protected
   PickedHow dco_decode_box_autoadd_picked_how(dynamic raw);
@@ -412,10 +428,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo dco_decode_box_autoadd_setup_info(dynamic raw);
 
   @protected
+  SongNow dco_decode_box_autoadd_song_now(dynamic raw);
+
+  @protected
+  SongsInfo dco_decode_box_autoadd_songs_info(dynamic raw);
+
+  @protected
   SpotInfo dco_decode_box_autoadd_spot_info(dynamic raw);
 
   @protected
   StickerInfo dco_decode_box_autoadd_sticker_info(dynamic raw);
+
+  @protected
+  StudioInfo dco_decode_box_autoadd_studio_info(dynamic raw);
 
   @protected
   TagListInfo dco_decode_box_autoadd_tag_list_info(dynamic raw);
@@ -431,6 +456,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TopicListInfo dco_decode_box_autoadd_topic_list_info(dynamic raw);
+
+  @protected
+  TrimmedInfo dco_decode_box_autoadd_trimmed_info(dynamic raw);
 
   @protected
   TwoFactorInfo dco_decode_box_autoadd_two_factor_info(dynamic raw);
@@ -658,6 +686,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FoundMessageInfo dco_decode_found_message_info(dynamic raw);
 
   @protected
+  FrameInfo dco_decode_frame_info(dynamic raw);
+
+  @protected
   FromCore dco_decode_from_core(dynamic raw);
 
   @protected
@@ -716,6 +747,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LaterListInfo dco_decode_later_list_info(dynamic raw);
+
+  @protected
+  LensInfo dco_decode_lens_info(dynamic raw);
 
   @protected
   LinkInfo dco_decode_link_info(dynamic raw);
@@ -838,6 +872,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SomeoneInfo> dco_decode_list_someone_info(dynamic raw);
 
   @protected
+  List<SongInfo> dco_decode_list_song_info(dynamic raw);
+
+  @protected
   List<TagInfo> dco_decode_list_tag_info(dynamic raw);
 
   @protected
@@ -845,6 +882,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<WallInfo> dco_decode_list_wall_info(dynamic raw);
+
+  @protected
+  LoadsInfo dco_decode_loads_info(dynamic raw);
+
+  @protected
+  LoadsUpTo dco_decode_loads_up_to(dynamic raw);
 
   @protected
   LockInfo dco_decode_lock_info(dynamic raw);
@@ -902,6 +945,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MovingInfo dco_decode_moving_info(dynamic raw);
+
+  @protected
+  MusicInfo dco_decode_music_info(dynamic raw);
 
   @protected
   NamedChatInfo dco_decode_named_chat_info(dynamic raw);
@@ -1082,10 +1128,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LaterListInfo? dco_decode_opt_box_autoadd_later_list_info(dynamic raw);
 
   @protected
+  LensInfo? dco_decode_opt_box_autoadd_lens_info(dynamic raw);
+
+  @protected
   LinkInfo? dco_decode_opt_box_autoadd_link_info(dynamic raw);
 
   @protected
   LinkState? dco_decode_opt_box_autoadd_link_state(dynamic raw);
+
+  @protected
+  LoadsInfo? dco_decode_opt_box_autoadd_loads_info(dynamic raw);
 
   @protected
   LockInfo? dco_decode_opt_box_autoadd_lock_info(dynamic raw);
@@ -1124,6 +1176,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MovingInfo? dco_decode_opt_box_autoadd_moving_info(dynamic raw);
 
   @protected
+  MusicInfo? dco_decode_opt_box_autoadd_music_info(dynamic raw);
+
+  @protected
   NoticeInfo? dco_decode_opt_box_autoadd_notice_info(dynamic raw);
 
   @protected
@@ -1146,6 +1201,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PanelInfo? dco_decode_opt_box_autoadd_panel_info(dynamic raw);
+
+  @protected
+  PartInfo? dco_decode_opt_box_autoadd_part_info(dynamic raw);
+
+  @protected
+  PhotoEdit? dco_decode_opt_box_autoadd_photo_edit(dynamic raw);
 
   @protected
   PickedInfo? dco_decode_opt_box_autoadd_picked_info(dynamic raw);
@@ -1239,10 +1300,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo? dco_decode_opt_box_autoadd_setup_info(dynamic raw);
 
   @protected
+  SongNow? dco_decode_opt_box_autoadd_song_now(dynamic raw);
+
+  @protected
+  SongsInfo? dco_decode_opt_box_autoadd_songs_info(dynamic raw);
+
+  @protected
   SpotInfo? dco_decode_opt_box_autoadd_spot_info(dynamic raw);
 
   @protected
   StickerInfo? dco_decode_opt_box_autoadd_sticker_info(dynamic raw);
+
+  @protected
+  StudioInfo? dco_decode_opt_box_autoadd_studio_info(dynamic raw);
 
   @protected
   TagListInfo? dco_decode_opt_box_autoadd_tag_list_info(dynamic raw);
@@ -1258,6 +1328,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TopicListInfo? dco_decode_opt_box_autoadd_topic_list_info(dynamic raw);
+
+  @protected
+  TrimmedInfo? dco_decode_opt_box_autoadd_trimmed_info(dynamic raw);
 
   @protected
   TwoFactorInfo? dco_decode_opt_box_autoadd_two_factor_info(dynamic raw);
@@ -1305,6 +1378,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PresenceInfo>? dco_decode_opt_list_presence_info(dynamic raw);
 
   @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
   OriginInfo dco_decode_origin_info(dynamic raw);
 
   @protected
@@ -1327,6 +1403,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PanelTab dco_decode_panel_tab(dynamic raw);
+
+  @protected
+  PartInfo dco_decode_part_info(dynamic raw);
+
+  @protected
+  PhotoEdit dco_decode_photo_edit(dynamic raw);
 
   @protected
   PickedHow dco_decode_picked_how(dynamic raw);
@@ -1461,10 +1543,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SomeoneInfo dco_decode_someone_info(dynamic raw);
 
   @protected
+  SongInfo dco_decode_song_info(dynamic raw);
+
+  @protected
+  SongNow dco_decode_song_now(dynamic raw);
+
+  @protected
+  SongStage dco_decode_song_stage(dynamic raw);
+
+  @protected
+  SongsInfo dco_decode_songs_info(dynamic raw);
+
+  @protected
   SpotInfo dco_decode_spot_info(dynamic raw);
 
   @protected
   StickerInfo dco_decode_sticker_info(dynamic raw);
+
+  @protected
+  StudioInfo dco_decode_studio_info(dynamic raw);
 
   @protected
   TagInfo dco_decode_tag_info(dynamic raw);
@@ -1486,6 +1583,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TopicRowInfo dco_decode_topic_row_info(dynamic raw);
+
+  @protected
+  TrimmedInfo dco_decode_trimmed_info(dynamic raw);
 
   @protected
   TrustKind dco_decode_trust_kind(dynamic raw);
@@ -1806,10 +1906,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LensInfo sse_decode_box_autoadd_lens_info(SseDeserializer deserializer);
+
+  @protected
   LinkInfo sse_decode_box_autoadd_link_info(SseDeserializer deserializer);
 
   @protected
   LinkState sse_decode_box_autoadd_link_state(SseDeserializer deserializer);
+
+  @protected
+  LoadsInfo sse_decode_box_autoadd_loads_info(SseDeserializer deserializer);
 
   @protected
   LockInfo sse_decode_box_autoadd_lock_info(SseDeserializer deserializer);
@@ -1858,6 +1964,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MovingInfo sse_decode_box_autoadd_moving_info(SseDeserializer deserializer);
 
   @protected
+  MusicInfo sse_decode_box_autoadd_music_info(SseDeserializer deserializer);
+
+  @protected
   NewPollInfo sse_decode_box_autoadd_new_poll_info(
     SseDeserializer deserializer,
   );
@@ -1887,6 +1996,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PanelInfo sse_decode_box_autoadd_panel_info(SseDeserializer deserializer);
+
+  @protected
+  PartInfo sse_decode_box_autoadd_part_info(SseDeserializer deserializer);
+
+  @protected
+  PhotoEdit sse_decode_box_autoadd_photo_edit(SseDeserializer deserializer);
 
   @protected
   PickedHow sse_decode_box_autoadd_picked_how(SseDeserializer deserializer);
@@ -2003,10 +2118,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo sse_decode_box_autoadd_setup_info(SseDeserializer deserializer);
 
   @protected
+  SongNow sse_decode_box_autoadd_song_now(SseDeserializer deserializer);
+
+  @protected
+  SongsInfo sse_decode_box_autoadd_songs_info(SseDeserializer deserializer);
+
+  @protected
   SpotInfo sse_decode_box_autoadd_spot_info(SseDeserializer deserializer);
 
   @protected
   StickerInfo sse_decode_box_autoadd_sticker_info(SseDeserializer deserializer);
+
+  @protected
+  StudioInfo sse_decode_box_autoadd_studio_info(SseDeserializer deserializer);
 
   @protected
   TagListInfo sse_decode_box_autoadd_tag_list_info(
@@ -2026,6 +2150,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TopicListInfo sse_decode_box_autoadd_topic_list_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  TrimmedInfo sse_decode_box_autoadd_trimmed_info(SseDeserializer deserializer);
 
   @protected
   TwoFactorInfo sse_decode_box_autoadd_two_factor_info(
@@ -2263,6 +2390,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FoundMessageInfo sse_decode_found_message_info(SseDeserializer deserializer);
 
   @protected
+  FrameInfo sse_decode_frame_info(SseDeserializer deserializer);
+
+  @protected
   FromCore sse_decode_from_core(SseDeserializer deserializer);
 
   @protected
@@ -2321,6 +2451,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LaterListInfo sse_decode_later_list_info(SseDeserializer deserializer);
+
+  @protected
+  LensInfo sse_decode_lens_info(SseDeserializer deserializer);
 
   @protected
   LinkInfo sse_decode_link_info(SseDeserializer deserializer);
@@ -2467,6 +2600,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SomeoneInfo> sse_decode_list_someone_info(SseDeserializer deserializer);
 
   @protected
+  List<SongInfo> sse_decode_list_song_info(SseDeserializer deserializer);
+
+  @protected
   List<TagInfo> sse_decode_list_tag_info(SseDeserializer deserializer);
 
   @protected
@@ -2476,6 +2612,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<WallInfo> sse_decode_list_wall_info(SseDeserializer deserializer);
+
+  @protected
+  LoadsInfo sse_decode_loads_info(SseDeserializer deserializer);
+
+  @protected
+  LoadsUpTo sse_decode_loads_up_to(SseDeserializer deserializer);
 
   @protected
   LockInfo sse_decode_lock_info(SseDeserializer deserializer);
@@ -2533,6 +2675,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MovingInfo sse_decode_moving_info(SseDeserializer deserializer);
+
+  @protected
+  MusicInfo sse_decode_music_info(SseDeserializer deserializer);
 
   @protected
   NamedChatInfo sse_decode_named_chat_info(SseDeserializer deserializer);
@@ -2783,10 +2928,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LensInfo? sse_decode_opt_box_autoadd_lens_info(SseDeserializer deserializer);
+
+  @protected
   LinkInfo? sse_decode_opt_box_autoadd_link_info(SseDeserializer deserializer);
 
   @protected
   LinkState? sse_decode_opt_box_autoadd_link_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LoadsInfo? sse_decode_opt_box_autoadd_loads_info(
     SseDeserializer deserializer,
   );
 
@@ -2845,6 +2998,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MusicInfo? sse_decode_opt_box_autoadd_music_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   NoticeInfo? sse_decode_opt_box_autoadd_notice_info(
     SseDeserializer deserializer,
   );
@@ -2879,6 +3037,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PanelInfo? sse_decode_opt_box_autoadd_panel_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PartInfo? sse_decode_opt_box_autoadd_part_info(SseDeserializer deserializer);
+
+  @protected
+  PhotoEdit? sse_decode_opt_box_autoadd_photo_edit(
     SseDeserializer deserializer,
   );
 
@@ -3022,10 +3188,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SongNow? sse_decode_opt_box_autoadd_song_now(SseDeserializer deserializer);
+
+  @protected
+  SongsInfo? sse_decode_opt_box_autoadd_songs_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SpotInfo? sse_decode_opt_box_autoadd_spot_info(SseDeserializer deserializer);
 
   @protected
   StickerInfo? sse_decode_opt_box_autoadd_sticker_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StudioInfo? sse_decode_opt_box_autoadd_studio_info(
     SseDeserializer deserializer,
   );
 
@@ -3049,6 +3228,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TopicListInfo? sse_decode_opt_box_autoadd_topic_list_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  TrimmedInfo? sse_decode_opt_box_autoadd_trimmed_info(
     SseDeserializer deserializer,
   );
 
@@ -3118,6 +3302,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
   OriginInfo sse_decode_origin_info(SseDeserializer deserializer);
 
   @protected
@@ -3140,6 +3327,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PanelTab sse_decode_panel_tab(SseDeserializer deserializer);
+
+  @protected
+  PartInfo sse_decode_part_info(SseDeserializer deserializer);
+
+  @protected
+  PhotoEdit sse_decode_photo_edit(SseDeserializer deserializer);
 
   @protected
   PickedHow sse_decode_picked_how(SseDeserializer deserializer);
@@ -3278,10 +3471,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SomeoneInfo sse_decode_someone_info(SseDeserializer deserializer);
 
   @protected
+  SongInfo sse_decode_song_info(SseDeserializer deserializer);
+
+  @protected
+  SongNow sse_decode_song_now(SseDeserializer deserializer);
+
+  @protected
+  SongStage sse_decode_song_stage(SseDeserializer deserializer);
+
+  @protected
+  SongsInfo sse_decode_songs_info(SseDeserializer deserializer);
+
+  @protected
   SpotInfo sse_decode_spot_info(SseDeserializer deserializer);
 
   @protected
   StickerInfo sse_decode_sticker_info(SseDeserializer deserializer);
+
+  @protected
+  StudioInfo sse_decode_studio_info(SseDeserializer deserializer);
 
   @protected
   TagInfo sse_decode_tag_info(SseDeserializer deserializer);
@@ -3303,6 +3511,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TopicRowInfo sse_decode_topic_row_info(SseDeserializer deserializer);
+
+  @protected
+  TrimmedInfo sse_decode_trimmed_info(SseDeserializer deserializer);
 
   @protected
   TrustKind sse_decode_trust_kind(SseDeserializer deserializer);
@@ -3737,6 +3948,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_lens_info(
+    LensInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_link_info(
     LinkInfo self,
     SseSerializer serializer,
@@ -3745,6 +3962,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_link_state(
     LinkState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_loads_info(
+    LoadsInfo self,
     SseSerializer serializer,
   );
 
@@ -3818,6 +4041,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_music_info(
+    MusicInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_new_poll_info(
     NewPollInfo self,
     SseSerializer serializer,
@@ -3868,6 +4097,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_panel_info(
     PanelInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_part_info(
+    PartInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_photo_edit(
+    PhotoEdit self,
     SseSerializer serializer,
   );
 
@@ -4061,6 +4302,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_song_now(SongNow self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_songs_info(
+    SongsInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_spot_info(
     SpotInfo self,
     SseSerializer serializer,
@@ -4069,6 +4319,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_sticker_info(
     StickerInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_studio_info(
+    StudioInfo self,
     SseSerializer serializer,
   );
 
@@ -4099,6 +4355,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_topic_list_info(
     TopicListInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_trimmed_info(
+    TrimmedInfo self,
     SseSerializer serializer,
   );
 
@@ -4388,6 +4650,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_frame_info(FrameInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_from_core(FromCore self, SseSerializer serializer);
 
   @protected
@@ -4458,6 +4723,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_later_list_info(LaterListInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_lens_info(LensInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_link_info(LinkInfo self, SseSerializer serializer);
@@ -4670,6 +4938,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_song_info(List<SongInfo> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_tag_info(List<TagInfo> self, SseSerializer serializer);
 
   @protected
@@ -4680,6 +4951,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_wall_info(List<WallInfo> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_loads_info(LoadsInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_loads_up_to(LoadsUpTo self, SseSerializer serializer);
 
   @protected
   void sse_encode_lock_info(LockInfo self, SseSerializer serializer);
@@ -4752,6 +5029,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_moving_info(MovingInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_music_info(MusicInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_named_chat_info(NamedChatInfo self, SseSerializer serializer);
@@ -5075,6 +5355,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_lens_info(
+    LensInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_link_info(
     LinkInfo? self,
     SseSerializer serializer,
@@ -5083,6 +5369,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_link_state(
     LinkState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_loads_info(
+    LoadsInfo? self,
     SseSerializer serializer,
   );
 
@@ -5159,6 +5451,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_music_info(
+    MusicInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_notice_info(
     NoticeInfo? self,
     SseSerializer serializer,
@@ -5203,6 +5501,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_panel_info(
     PanelInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_part_info(
+    PartInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_photo_edit(
+    PhotoEdit? self,
     SseSerializer serializer,
   );
 
@@ -5381,6 +5691,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_song_now(
+    SongNow? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_songs_info(
+    SongsInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_spot_info(
     SpotInfo? self,
     SseSerializer serializer,
@@ -5389,6 +5711,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_sticker_info(
     StickerInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_studio_info(
+    StudioInfo? self,
     SseSerializer serializer,
   );
 
@@ -5419,6 +5747,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_topic_list_info(
     TopicListInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_trimmed_info(
+    TrimmedInfo? self,
     SseSerializer serializer,
   );
 
@@ -5507,6 +5841,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_origin_info(OriginInfo self, SseSerializer serializer);
 
   @protected
@@ -5535,6 +5875,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_panel_tab(PanelTab self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_part_info(PartInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_photo_edit(PhotoEdit self, SseSerializer serializer);
 
   @protected
   void sse_encode_picked_how(PickedHow self, SseSerializer serializer);
@@ -5687,10 +6033,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_someone_info(SomeoneInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_song_info(SongInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_song_now(SongNow self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_song_stage(SongStage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_songs_info(SongsInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_spot_info(SpotInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_sticker_info(StickerInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_studio_info(StudioInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_tag_info(TagInfo self, SseSerializer serializer);
@@ -5712,6 +6073,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_topic_row_info(TopicRowInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_trimmed_info(TrimmedInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_trust_kind(TrustKind self, SseSerializer serializer);

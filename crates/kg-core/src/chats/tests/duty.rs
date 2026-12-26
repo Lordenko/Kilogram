@@ -507,6 +507,77 @@ fn postponed_messages_live_only_while_they_are_shown() {
     assert_eq!(shown(&told(&mut base, new)), None);
 }
 
+/// Файл, який пошлють згодом, у розмові не з'являється: він у своєму переліку, ще до того, як
+/// сервер його взяв, і звідти ж його скасовують.
+#[test]
+fn a_file_for_later_is_listed_and_not_in_the_chat() {
+    let mut base = base();
+    base.filled(PERSON, 1..4, 3);
+    base.filled(GROUP, 1..4, 3);
+    base.ask(open(PERSON, 0));
+    know(&mut base, PERSON, full());
+    let send = |base: &mut Base, chat, content, later| {
+        let Ask::Post {
+            mut envelope,
+            parcels,
+        } = super::post(chat, content, "підпис")
+        else {
+            panic!("not a post");
+        };
+        envelope.later = later;
+        base.ask(Ask::Post { envelope, parcels })
+    };
+    let shown = |answer: &Answer| {
+        news(answer).into_iter().find_map(|news| match news {
+            DutyNews::Later(list) => {
+                let messages = list.messages.iter();
+                Some(messages.map(|m| (m.id, m.date)).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+    };
+    let answer = send(&mut base, PERSON, Content::Photo, NOW + 60);
+    assert!(messages(&answer).is_empty(), "it is in the chat");
+    assert!(card(&answer).later, "nothing leads to the list");
+    let [Work::Send(out)] = answer.works.as_slice() else {
+        panic!("not sent");
+    };
+    assert_eq!(out.later, NOW + 60);
+    let random = out.random;
+    // Сервер про нього ще не чув і каже, що відкладеного немає: дорога до переліку лишається.
+    let answer = know(&mut base, PERSON, full());
+    assert!(!answer.tell.iter().any(|told| matches!(told,
+        ToUi::Duty(DutyNews::Card(card)) if !card.later)));
+    let answer = duty(&mut base, DutyAsk::Later(LaterAsk::Watch(PERSON)));
+    let waiting = shown(&answer).unwrap();
+    assert!(waiting.len() == 1 && waiting[0].0 < 0 && waiting[0].1 == NOW + 60);
+    // Сервер узяв: далі воно — його, під його номером.
+    let answer = base.apply(vec![Change::Sent { random, id: 2 }]);
+    assert!(messages(&answer).is_empty());
+    assert_eq!(shown(&answer), Some(vec![]));
+
+    // Скасувати ще не взяте — справа ядра: сервер про нього не знає.
+    let answer = send(&mut base, PERSON, Content::File, kg_ipc::WHEN_ONLINE);
+    let id = shown(&answer).unwrap()[0].0;
+    let (chat, id) = (PERSON, i32::try_from(id).unwrap());
+    let answer = duty(&mut base, DutyAsk::Later(LaterAsk::Delete { chat, id }));
+    assert!(matches!(answer.works.as_slice(), [Work::Cancel(_)]));
+    assert_eq!(shown(&answer), Some(vec![]));
+
+    // Минуле — це «зараз»: великий файл міг лягати в сховище довше, ніж лишалось чекати.
+    let answer = send(&mut base, PERSON, Content::File, NOW);
+    assert!(matches!(answer.works.as_slice(), [Work::Send(out)] if out.later == 0));
+    assert_eq!(messages(&answer).len(), 1);
+    // Одноразового сервер не відкладає, а «в мережі» буває лише людина.
+    for (chat, content, later) in [
+        (PERSON, Content::OneTime, NOW + 60),
+        (GROUP, Content::File, kg_ipc::WHEN_ONLINE),
+    ] {
+        let answer = send(&mut base, chat, content, later);
+        assert!(answer.works.is_empty() && refusal(&answer).is_some());
+    }
+}
+
 #[test]
 fn a_message_for_later_needs_a_time_and_a_place() {
     let mut base = base();

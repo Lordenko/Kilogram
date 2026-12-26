@@ -222,6 +222,9 @@ class _DemoCore implements CoreClient {
   SceneClient get scene => const _DemoScene();
 
   @override
+  StudioClient get studio => const _DemoStudio();
+
+  @override
   Object? noSuchMethod(Invocation invocation) => false;
 }
 
@@ -250,6 +253,13 @@ class _DemoPanel implements PanelClient {
 }
 
 @immutable
+class _DemoStudio implements StudioClient {
+  const _DemoStudio();
+
+  @override
+  void noSuchMethod(Invocation invocation) {}
+}
+
 class _DemoScene implements SceneClient {
   const _DemoScene();
 

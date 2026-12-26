@@ -26,6 +26,7 @@ use self::duty::Duties;
 use self::held::{Held, forget, forgot, origins};
 use self::scene::Scenes;
 use self::search::Seeking;
+pub(crate) use self::songs::Songs;
 use self::stock::Stall;
 use self::talk::{Watching, place, room_of};
 use crate::files::{Envelope, Letter, Stash, Unloaded};
@@ -41,6 +42,7 @@ mod held;
 mod links;
 mod scene;
 mod search;
+mod songs;
 mod stock;
 mod talk;
 
@@ -127,6 +129,11 @@ pub(crate) enum Ask {
         chat: i64,
         id: i64,
     },
+    /// Музика чату довкола повідомлення. Відповідь — [`Answer::songs`].
+    Songs {
+        chat: i64,
+        id: i64,
+    },
     /// Файл секретного повідомлення вже на сервері; `None` — і не буде.
     Loaded {
         chat: i64,
@@ -179,7 +186,7 @@ impl Ask {
     /// Про який чат, якщо UI чекає на відповідь саме про нього.
     pub(crate) fn chat(&self) -> Option<i64> {
         match self {
-            Self::List { .. } | Self::Close | Self::Heard { .. } => None,
+            Self::List { .. } | Self::Close | Self::Heard { .. } | Self::Songs { .. } => None,
             Self::Post { envelope, .. } => Some(envelope.chat),
             Self::Open { room, .. } | Self::Send { room, .. } => Some(room.chat),
             Self::Talk(talking) => Some(talking.chat()),
@@ -239,6 +246,8 @@ pub(crate) struct Answer {
     pub(crate) rings: Vec<Ring>,
     /// Чати, у яких непрочитаного вже немає: і сповіщати ні про що.
     pub(crate) calm: Vec<i64>,
+    /// Черга для програвача.
+    pub(crate) songs: Option<Songs>,
 }
 
 /// Нове в чаті, про яке варто сказати.
@@ -509,6 +518,7 @@ impl Book {
                         album: None,
                         forward: None,
                         quiet,
+                        later: 0,
                     };
                     self.send(db, room, vec![out], stamp.now)
                 }
@@ -541,6 +551,7 @@ impl Book {
                     .extend(fresh.then_some(Work::Heard { chat, id }));
                 Ok(answer)
             }
+            Ask::Songs { chat, id } => songs::songs(db, chat, id),
             Ask::Edit {
                 chat,
                 id,
@@ -689,13 +700,15 @@ impl Book {
                     chat,
                     reply,
                     quiet,
+                    later,
                     edit,
                     ..
                 } = envelope;
                 let refuse = |why| Ok(Err(Asked::Refused(chat, why)));
                 let hidden = |parcel: &Parcel| parcel.letter.label.spoiler;
-                // Надісланого тут не міняють: замість заміни пішов би ще один файл.
-                if edit != 0 || quiet || parcels.iter().any(hidden) {
+                // Надісланого тут не міняють: замість заміни пішов би ще один файл. Відкладених секретні
+                // чати не мають: тримав би їх сервер, а він їх не прочитає.
+                if edit != 0 || quiet || later != 0 || parcels.iter().any(hidden) {
                     return refuse(ChatRefusal::Forbidden);
                 }
                 let (groups, captioned) = arrange(parcels);
@@ -1275,7 +1288,7 @@ impl Book {
         }
         let more = self.show_talk(db, &touched, now)?;
         join(&mut answer, more);
-        answer.tell.extend(self.show_duty(db, &touched)?);
+        answer.tell.extend(self.show_duty(db, &touched, now)?);
         let stock = self.show_stock(db, &touched)?;
         join(&mut answer, stock);
         let rung = touched.rings.keys().map(|room| &room.chat);
@@ -1430,24 +1443,34 @@ impl Book {
         for out in &mut all {
             out.topic = room.topic;
         }
+        // «Щойно буде в мережі» сервер знає лише про людину.
+        let online = all.iter().any(|out| out.later == kg_ipc::WHEN_ONLINE);
+        if online && kind(&header) != ChatKind::Person {
+            return Ok(Answer::refuse(chat, ChatRefusal::Failed));
+        }
         // Самознищення фото Telegram має лише в чатах удвох; «збережене» — не співрозмовник.
         let once = |out: &Outgoing| {
             let load = out.load.as_ref();
             load.is_some_and(|load| load.content == Content::OneTime.code())
         };
-        if all.iter().any(once) && kind(&header) != ChatKind::Person {
+        // Відкласти одноразове сервер не дасть, а в нас воно жило б лише до блокування.
+        let kept = |out: &Outgoing| once(out) && out.later != 0;
+        if all.iter().any(once) && kind(&header) != ChatKind::Person || all.iter().any(kept) {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
-        // Підпис до одноразового і хвиля голосового — теж його вміст: у базі порожньо, а справжні їдуть
-        // далі пам'яттю (інваріант 15, `AUDIT.md` S73, S149).
+        // Підпис до одноразового, хвиля голосового й кадр кружечка — теж його вміст: у базі порожньо,
+        // а справжні їдуть далі пам'яттю (інваріант 15, `AUDIT.md` S73, S149, S242).
         let hidden: Vec<_> = all
             .iter_mut()
             .map(|out| {
-                let wave = |load: &mut Load| std::mem::take(&mut load.wave);
+                let seen = |load: &mut Load| {
+                    let wave = std::mem::take(&mut load.wave);
+                    (wave, std::mem::take(&mut load.cover))
+                };
                 once(out).then(|| {
-                    let wave = out.load.as_mut().map(wave).unwrap_or_default();
+                    let seen = out.load.as_mut().map(seen).unwrap_or_default();
                     let text = std::mem::take(&mut out.text);
-                    (text, std::mem::take(&mut out.marks), wave)
+                    (text, std::mem::take(&mut out.marks), seen)
                 })
             })
             .collect();
@@ -1457,10 +1480,10 @@ impl Book {
         self.spoke(chat);
         let mut answer = self.show(db, queued.touched, now)?;
         for (mut out, hidden) in queued.all.into_iter().zip(hidden) {
-            if let Some((text, marks, wave)) = hidden {
+            if let Some((text, marks, seen)) = hidden {
                 (out.text, out.marks) = (text, marks);
                 if let Some(load) = &mut out.load {
-                    load.wave = wave;
+                    (load.wave, load.cover) = seen;
                 }
             }
             answer.works.push(Work::Send(out));
@@ -1484,10 +1507,13 @@ impl Book {
             topic,
             reply,
             quiet,
+            later,
             text,
             marks,
             ..
         } = envelope;
+        // Доки великий файл лягав у сховище, час міг і минути: тоді — просто зараз.
+        let later = if later > stamp.now { later } else { 0 };
         let (groups, captioned) = arrange(parcels);
         let mut captions = match captions(&groups, captioned, (&text, &marks)) {
             Ok(captions) => captions.into_iter(),
@@ -1528,6 +1554,7 @@ impl Book {
                     album,
                     forward: None,
                     quiet,
+                    later,
                 });
             }
             // Відповідь — одна, хай навіть груп дві.
@@ -2146,6 +2173,7 @@ pub(crate) fn queued_kind(content: u8) -> MediaKind {
         Some(Content::Photo) => MediaKind::Picture,
         Some(Content::Voice) => MediaKind::Voice,
         Some(Content::Video) => MediaKind::Video,
+        Some(Content::VideoNote) => MediaKind::Round,
         _ => MediaKind::File,
     }
 }

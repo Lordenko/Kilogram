@@ -189,7 +189,7 @@ fn orientation(tiff: &[u8]) -> u16 {
 }
 
 /// Повертає й віддзеркалює.
-fn turned(picture: Picture, turn: u16) -> Result<Picture, MediaError> {
+pub(crate) fn turned(picture: Picture, turn: u16) -> Result<Picture, MediaError> {
     if turn <= 1 {
         return Ok(picture);
     }

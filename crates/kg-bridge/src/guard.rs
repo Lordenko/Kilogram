@@ -30,6 +30,8 @@ pub(crate) fn show(news: GuardNews, event: &mut FromCore) {
             // Номери чатів і повідомлень у різних акаунтів збігаються.
             crate::pictures::forget();
             crate::moving::forget();
+            // Недописане ядро кинуло мовчки.
+            crate::screens::lens_off();
             event.switched = Some(true);
         }
         GuardNews::Notice { what, name } => {

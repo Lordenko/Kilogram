@@ -151,6 +151,19 @@ class _AttachPanelState extends State<AttachPanel> {
                 ],
               ),
             ),
+            if (_edited case final PickedFile file when idle)
+              IconAction(
+                icon: AppIcon.edit,
+                tip: switch ((file.isVideo, _many)) {
+                  (false, false) => l10n.attachEdit,
+                  (false, true) => l10n.attachEditOf(file.file.place + 1),
+                  (true, false) => l10n.attachTrim,
+                  (true, true) => l10n.attachTrimOf(file.file.place + 1),
+                },
+                onPressed: _attachment.isReady
+                    ? () => _attachment.openEditor(file)
+                    : null,
+              ),
             IconAction(
               icon: AppIcon.close,
               tip: _many ? l10n.attachRemoveAll : l10n.attachRemove,
@@ -186,6 +199,8 @@ class _AttachPanelState extends State<AttachPanel> {
             _many ? l10n.attachAsIsNote(count) : l10n.attachPhotoAsFileNote,
             style: small,
           ),
+        if (_attachment.editFailed) ErrorNote(l10n.attachEditFailed),
+        if (_attachment.trimFailed) ErrorNote(l10n.attachTrimFailed),
         if (widget.tooLong)
           ErrorNote(l10n.attachCaptionTooLong(captionMax))
         else if (widget.noPlace)
@@ -194,11 +209,17 @@ class _AttachPanelState extends State<AttachPanel> {
     );
   }
 
+  /// Котре фото чи відео відкриє редактор; `null` — жодне.
+  PickedFile? get _edited {
+    final PickedFile? file = _many ? _chosen : _attachment.files.firstOrNull;
+    return file != null && file.canEdit ? file : null;
+  }
+
   /// Скільки важить, а відео — ще й скільки триває.
   String _what(AppLocalizations l10n) {
     final String size = sizeText(l10n, _attachment.size);
     return !_many && _attachment.files.first.isVideo
-        ? '${durationText(widget.file.length)} · $size'
+        ? '${durationText((_attachment.files.first.length / 1000).round())} · $size'
         : size;
   }
 
@@ -318,11 +339,16 @@ class _AttachPanelState extends State<AttachPanel> {
         ])
           ChoiceChip(
             label: Text(label),
+            tooltip: !photo && _attachment.hasEdits
+                ? l10n.attachEditedNote
+                : null,
             selected: _attachment.asPhoto == photo,
-            onSelected: (_) {
-              _attachment.asPhoto = photo;
-              widget.onChanged();
-            },
+            onSelected: !photo && _attachment.hasEdits
+                ? null
+                : (_) {
+                    _attachment.asPhoto = photo;
+                    widget.onChanged();
+                  },
           ),
         if (_attachment.canHd)
           FilterChip(

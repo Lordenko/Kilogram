@@ -412,3 +412,73 @@ fn a_frame_is_multiplied_and_packed() {
     back.push(0);
     assert!(!unpack(&packed, &mut back) && !unpack(&[], &mut back));
 }
+
+#[test]
+fn an_edited_photo_turns_the_way_it_looked() {
+    let turned = |flip, quarters| {
+        let picture = quarters_of(flip, quarters);
+        corners(&picture).iter().collect::<String>()
+    };
+    assert_eq!(turned(false, 0), "rgbw");
+    assert_eq!(turned(false, 1), "brwg");
+    assert_eq!(turned(false, 2), "wbgr");
+    assert_eq!(turned(false, 3), "gwrb");
+    // Дзеркало — раніше за поворот.
+    assert_eq!(turned(true, 0), "grwb");
+    assert_eq!(turned(true, 1), "wgbr");
+    assert_eq!(turned(true, 2), "bwrg");
+    assert_eq!(turned(true, 3), "rbgw");
+    assert_eq!(turned(false, 5), turned(false, 1));
+}
+
+fn quarters_of(flip: bool, turns: u8) -> Picture {
+    let picture = quarters(120, 80).turned(flip, turns).unwrap();
+    let sides = if turns % 2 == 1 { (80, 120) } else { (120, 80) };
+    assert_eq!((picture.width(), picture.height()), sides);
+    picture
+}
+
+#[test]
+fn what_is_cropped_away_is_gone() {
+    let frame = |left, top, width, height| Frame {
+        left,
+        top,
+        width,
+        height,
+    };
+    let kept = quarters(120, 80).cropped(frame(60, 0, 60, 40)).unwrap();
+    assert_eq!((kept.width(), kept.height()), (60, 40));
+    assert_eq!(corners(&kept), ['g'; 4]);
+    assert_eq!(kept.rgba().len(), 60 * 40 * 4);
+    let whole = quarters(120, 80).cropped(frame(0, 0, 120, 80)).unwrap();
+    assert!(whole == quarters(120, 80));
+    for wrong in [
+        frame(0, 0, 0, 80),
+        frame(1, 0, 120, 80),
+        frame(0, 80, 1, 1),
+        frame(u32::MAX, 0, 2, 2),
+    ] {
+        let cropped = quarters(120, 80).cropped(wrong);
+        assert_eq!(cropped, Err(MediaError::Damaged), "{wrong:?}");
+    }
+}
+
+#[test]
+fn ink_lies_over_the_photo() {
+    let mut photo = picture(4, 1, |_, _| [200, 100, 0]);
+    // Нічого, суцільне, напівпрозоре біле й зайва яскравість, якої множення не дало б.
+    let ink = [
+        [0, 0, 0, 0],
+        [1, 2, 3, 255],
+        [128, 128, 128, 128],
+        [255, 255, 255, 128],
+    ];
+    assert!(photo.inked(ink.as_flattened()));
+    assert_eq!(at(&photo, 0, 0), [200, 100, 0]);
+    assert_eq!(at(&photo, 1, 0), [1, 2, 3]);
+    assert_eq!(at(&photo, 2, 0), [228, 178, 128]);
+    assert_eq!(at(&photo, 3, 0), [255, 255, 255]);
+    let before = photo.clone();
+    assert!(!photo.inked(&[255; 12]));
+    assert!(photo == before);
+}

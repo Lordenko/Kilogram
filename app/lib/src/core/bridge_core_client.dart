@@ -9,6 +9,7 @@ import '../rust/api/act.dart' as rust show ActInfo;
 import '../rust/api/duty.dart' as rust show DutyInfo;
 import '../rust/api/panel.dart' as rust show PanelInfo;
 import '../rust/api/scene.dart' as rust show SceneInfo;
+import '../rust/api/studio.dart' as rust show StudioInfo;
 import '../rust/api/talk.dart' as rust show TalkInfo, showChats;
 import '../rust/api/warm.dart'
     as rust
@@ -18,6 +19,7 @@ import 'bridge_act.dart';
 import 'bridge_duty.dart';
 import 'bridge_panel.dart';
 import 'bridge_scene.dart';
+import 'bridge_studio.dart';
 import 'bridge_talk.dart';
 import 'core_client.dart';
 
@@ -124,6 +126,9 @@ class BridgeCoreClient implements CoreClient {
 
   @override
   SceneClient get scene => const BridgeScene();
+
+  @override
+  StudioClient get studio => const BridgeStudio();
 
   @override
   void showChats({
@@ -253,6 +258,7 @@ class BridgeCoreClient implements CoreClient {
     List<Mark> marks = const <Mark>[],
     bool hd = false,
     bool quiet = false,
+    int later = 0,
   }) => rust.sendPicked(
     chat: chat,
     reply: replyTo(reply),
@@ -271,6 +277,7 @@ class BridgeCoreClient implements CoreClient {
         OnceLimit.ten => rust.OnceLimit.ten,
         OnceLimit.thirty => rust.OnceLimit.thirty,
       },
+      later: later,
     ),
   );
 
@@ -735,6 +742,11 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       return PanelChanged(news);
     }
   }
+  if (message.studio case final rust.StudioInfo info) {
+    if (studioNews(info) case final StudioNews news) {
+      return StudioChanged(news);
+    }
+  }
   if (message.scene case final rust.SceneInfo info) {
     if (sceneEvent(info) case final CoreEvent event) {
       return event;
@@ -834,7 +846,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   }
   if (message.sticker case final rust.StickerInfo info) {
     return info.width == 0
-        ? StickerStill(info.chat, info.id, _playTrouble(info.trouble))
+        ? StickerStill(info.chat, info.id, playTroubleFrom(info.trouble))
         : StickerMoving(
             info.chat,
             info.id,
@@ -856,7 +868,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       rust.FilmStage.stopped => FilmStopped(info.take),
       rust.FilmStage.over => FilmOver(
         info.take,
-        info.trouble == null ? null : _playTrouble(info.trouble),
+        info.trouble == null ? null : playTroubleFrom(info.trouble),
       ),
     };
   }
@@ -876,7 +888,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
         info.chat,
         info.id,
         info.at,
-        info.trouble == null ? null : _playTrouble(info.trouble),
+        info.trouble == null ? null : playTroubleFrom(info.trouble),
       ),
     };
   }
@@ -886,7 +898,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       listening: info.listening,
       at: info.at,
       level: info.level,
-      trouble: info.trouble == null ? null : _playTrouble(info.trouble),
+      trouble: info.trouble == null ? null : playTroubleFrom(info.trouble),
     );
   }
   if (message.cache case final rust.CacheInfo info) {
@@ -1044,6 +1056,7 @@ Media _media(rust.MediaInfo info) => Media(
   width: info.width,
   height: info.height,
   size: info.size,
+  song: info.song,
   picture: info.picture,
   save: info.save,
   spoiler: info.spoiler,
@@ -1076,6 +1089,7 @@ MediaKind mediaKindFrom(rust.MediaKind kind) => switch (kind) {
   rust.MediaKind.video => MediaKind.video,
   rust.MediaKind.round => MediaKind.round,
   rust.MediaKind.gif => MediaKind.gif,
+  rust.MediaKind.music => MediaKind.music,
 };
 
 rust.VoiceSpeed _speedTo(VoiceSpeed speed) => switch (speed) {
@@ -1085,9 +1099,10 @@ rust.VoiceSpeed _speedTo(VoiceSpeed speed) => switch (speed) {
 };
 
 /// Без причини ядро теж не каже «не вийшло», але назвати її людині треба.
-PlayTrouble _playTrouble(rust.PlayTroubleWhy? why) => switch (why) {
+PlayTrouble playTroubleFrom(rust.PlayTroubleWhy? why) => switch (why) {
   rust.PlayTroubleWhy.noDecoder => PlayTrouble.noDecoder,
   rust.PlayTroubleWhy.noDevice => PlayTrouble.noDevice,
+  rust.PlayTroubleWhy.noCamera => PlayTrouble.noCamera,
   rust.PlayTroubleWhy.tooShort => PlayTrouble.tooShort,
   rust.PlayTroubleWhy.gone => PlayTrouble.gone,
   rust.PlayTroubleWhy.unreadable => PlayTrouble.unreadable,
@@ -1120,6 +1135,7 @@ CoreEvent _picture(rust.PictureInfo info) {
   final Pixels? pixels = pixelsFrom(info.width, info.height, info.rgba);
   return switch (info.of) {
     rust.PictureKind.picked => PickedPicture(pixels, place: info.id),
+    rust.PictureKind.origin => OriginShown(info.id, pixels),
     rust.PictureKind.message when pixels != null => PictureArrived(
       info.chat,
       info.id,

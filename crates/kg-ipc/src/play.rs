@@ -66,9 +66,11 @@ pub enum MediaKind {
     Round,
     /// Анімація: відео без звуку, що повторюється.
     Gif,
+    /// Музика: грає чергою ([`StudioAsk::Music`](crate::StudioAsk::Music)).
+    Music,
 }
 
-const KINDS: [MediaKind; 9] = [
+const KINDS: [MediaKind; 10] = [
     MediaKind::File,
     MediaKind::Picture,
     MediaKind::Sticker,
@@ -78,6 +80,7 @@ const KINDS: [MediaKind; 9] = [
     MediaKind::Video,
     MediaKind::Round,
     MediaKind::Gif,
+    MediaKind::Music,
 ];
 
 impl MediaKind {
@@ -94,6 +97,7 @@ impl MediaKind {
             Self::Video => 6,
             Self::Round => 7,
             Self::Gif => 8,
+            Self::Music => 9,
         }
     }
 
@@ -213,14 +217,17 @@ pub enum PlayTrouble {
     NoDevice,
     /// Записано замало, щоб надсилати.
     TooShort,
+    /// Немає камери, або вона не дає кадрів.
+    NoCamera,
 }
 
 /// Коди причин, що не про файл, ідуть після них.
 const OWN_TROUBLES: u8 = 0x80;
-const OWN: [PlayTrouble; 3] = [
+const OWN: [PlayTrouble; 4] = [
     PlayTrouble::NoDecoder,
     PlayTrouble::NoDevice,
     PlayTrouble::TooShort,
+    PlayTrouble::NoCamera,
 ];
 
 impl PlayTrouble {
@@ -648,11 +655,11 @@ impl PlayNews {
     }
 }
 
-fn maybe(r: &mut Reader<'_>) -> Result<Option<PlayTrouble>, WireError> {
+pub(crate) fn maybe(r: &mut Reader<'_>) -> Result<Option<PlayTrouble>, WireError> {
     r.bool()?.then(|| PlayTrouble::read(r.u8()?)).transpose()
 }
 
-fn put_maybe(body: &mut Vec<u8>, trouble: Option<PlayTrouble>) -> Result<(), WireError> {
+pub(crate) fn put_maybe(body: &mut Vec<u8>, trouble: Option<PlayTrouble>) -> Result<(), WireError> {
     body.push(trouble.is_some().into());
     if let Some(why) = trouble {
         body.push(why.write()?);
@@ -793,7 +800,7 @@ mod tests {
             assert_eq!(usize::from(kind.code()), at);
             assert_eq!(MediaKind::from_code(kind.code()), Some(*kind));
         }
-        assert_eq!(MediaKind::from_code(9), None);
+        assert_eq!(MediaKind::from_code(10), None);
     }
 
     #[test]

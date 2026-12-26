@@ -10,7 +10,7 @@
 //! кидає `Sync` цілком.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use grammers_mtsender::RpcError;
 use grammers_session::types::{ChannelState as Channel, PeerId, PeerKind, UpdatesState};
@@ -1023,7 +1023,7 @@ impl Sync {
 
     /// Увесь альбом одним запитом: сервер бере всі його частини або жодної.
     fn multi(&self, album: &[&Queued]) -> Option<Vec<u8>> {
-        let (mut peer, mut reply, mut silent) = (None, None, false);
+        let (mut peer, mut reply, mut silent, mut date) = (None, None, false, None);
         let mut multi_media = Vec::with_capacity(album.len());
         for queued in album {
             let Work::Send(out) = &queued.work else {
@@ -1031,7 +1031,7 @@ impl Sync {
             };
             if peer.is_none() {
                 (peer, reply) = (self.input(out.chat), answering(out));
-                silent = out.quiet;
+                (silent, date) = (out.quiet, postponed(out));
             }
             let single = types::InputSingleMedia {
                 media: media(out.load.as_ref()?, queued.file.clone()?),
@@ -1053,7 +1053,7 @@ impl Sync {
             peer: peer?,
             reply_to: reply,
             multi_media,
-            schedule_date: None,
+            schedule_date: date,
             send_as: None,
             quick_reply_shortcut: None,
             effect: None,
@@ -1113,7 +1113,7 @@ impl Sync {
                 random_id: *random,
                 reply_markup: None,
                 entities: marks::said(text, marks, |user| self.user(user)),
-                schedule_date: None,
+                schedule_date: postponed(out),
                 schedule_repeat_period: None,
                 send_as: None,
                 quick_reply_shortcut: None,
@@ -2176,18 +2176,21 @@ enum Going {
     Photo,
     Voice,
     Video,
+    Round,
 }
 
 impl Going {
     /// Одноразове називає себе лише одноразовим, а що воно таке, видно з решти: у голосового немає
-    /// сторін, а у фото — тривалості.
+    /// сторін, у фото — тривалості, а хвилю поруч зі сторонами має лише записаний тут кружечок.
     fn of(load: &Load) -> Self {
         match Content::from_code(load.content) {
             Some(Content::Photo) => Self::Photo,
             Some(Content::Voice) => Self::Voice,
             Some(Content::Video) => Self::Video,
+            Some(Content::VideoNote) => Self::Round,
             Some(Content::OneTime) if load.length == 0 => Self::Photo,
             Some(Content::OneTime) if load.sides == (0, 0) => Self::Voice,
+            Some(Content::OneTime) if !load.wave.is_empty() => Self::Round,
             Some(Content::OneTime) => Self::Video,
             _ => Self::File,
         }
@@ -2204,6 +2207,15 @@ fn small(id: i64, parts: i32, name: &str) -> enums::InputFile {
     .into()
 }
 
+/// На коли відкласти. Поки файл ішов на сервер, час міг і минути: тоді — просто зараз, бо минулого
+/// сервер не бере.
+fn postponed(out: &Outgoing) -> Option<i32> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |now| now.as_secs());
+    let now = i32::try_from(now).unwrap_or(i32::MAX);
+    (out.later > now).then_some(out.later)
+}
+
 /// Файл на сервері як вміст повідомлення.
 fn media(load: &Load, file: Held) -> enums::InputMedia {
     let uploaded = match file {
@@ -2215,7 +2227,7 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
     let name = match going {
         Going::Photo => "photo.jpg",
         Going::Voice => "voice.ogg",
-        Going::Video => "video.mp4",
+        Going::Video | Going::Round => "video.mp4",
         Going::File => &load.name,
     };
     let Uploaded {
@@ -2252,8 +2264,8 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
             waveform: Some(load.wave.clone()),
         }
         .into(),
-        Going::Video => types::DocumentAttributeVideo {
-            round_message: false,
+        Going::Video | Going::Round => types::DocumentAttributeVideo {
+            round_message: going == Going::Round,
             // Індекс стоїть першим: дивитись можна, не чекаючи на весь файл.
             supports_streaming: true,
             nosound: false,

@@ -193,7 +193,12 @@ class _LaterListState extends State<LaterList> {
 
   Widget _row(AppLocalizations l10n, Message message) {
     final Look look = Look.of(context);
-    final String when = laterText(l10n, message.date);
+    // Сервер його ще не має: переносити нема чого, а час відомий лише нам.
+    final bool own = message.id < 0;
+    final String when = own
+        ? '${laterText(l10n, message.date)} · '
+              '${deliveryText(l10n, message.delivery, read: false)}'
+        : laterText(l10n, message.date);
     return Column(
       key: ValueKey<int>(message.id),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -217,18 +222,25 @@ class _LaterListState extends State<LaterList> {
                 ],
               ),
             ),
-            IconAction(
-              icon: AppIcon.send,
-              tip: l10n.dutyLaterNow,
-              onPressed: () => widget.chat.duties.sendNow(message.id),
-            ),
-            IconAction(
-              icon: AppIcon.calendar,
-              tip: l10n.dutyLaterMove,
-              onPressed: () => setState(
-                () => _moving = _moving == message.id ? null : message.id,
+            if (!own) ...<Widget>[
+              IconAction(
+                icon: AppIcon.send,
+                tip: l10n.dutyLaterNow,
+                onPressed: () => widget.chat.duties.sendNow(message.id),
               ),
-            ),
+              IconAction(
+                icon: AppIcon.calendar,
+                tip: l10n.dutyLaterMove,
+                onPressed: () => setState(
+                  () => _moving = _moving == message.id ? null : message.id,
+                ),
+              ),
+            ] else if (message.delivery == Delivery.failed)
+              IconAction(
+                icon: AppIcon.restart,
+                tip: l10n.messageRetry,
+                onPressed: () => widget.chat.retry(message.id),
+              ),
             IconAction(
               icon: AppIcon.delete,
               tip: l10n.messageDelete,

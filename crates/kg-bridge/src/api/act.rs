@@ -462,6 +462,7 @@ pub fn replace_file(
             hd,
             quiet: false,
             once: None,
+            later: 0,
         };
         crate::pictures::send_picked(sending)
     }

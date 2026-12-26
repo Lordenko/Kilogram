@@ -389,6 +389,15 @@ impl Message {
         Self::new(Kind::MethodReturn, fields, body)
     }
 
+    /// Відмова на `call`: лише назва помилки, без пояснень.
+    pub fn error(call: &Message, name: &str) -> Self {
+        let mut refusal = Self::method_return(call, Vec::new());
+        refusal.kind = Kind::Error;
+        let name = Value::Str(name.into());
+        refusal.fields.push((field::ERROR_NAME, name));
+        refusal
+    }
+
     fn field(&self, code: u8) -> Option<&Value> {
         self.fields.iter().find(|(c, _)| *c == code).map(|(_, v)| v)
     }

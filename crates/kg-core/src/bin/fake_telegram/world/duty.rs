@@ -43,6 +43,8 @@ struct Later {
     id: i32,
     date: i32,
     text: String,
+    media: Option<Media>,
+    album: Option<i64>,
 }
 
 struct Ad {
@@ -344,7 +346,63 @@ impl World {
         raw.out = true;
         raw.from_id = Some(peer(self.me));
         raw.from_scheduled = true;
+        raw.media = later.media.and_then(|media| self.files.show(media));
+        raw.grouped_id = later.album;
         Some(raw.into())
+    }
+
+    /// Файл, який просили надіслати згодом: що сказати про нього самому й іншим пристроям.
+    pub(super) fn postpone(
+        &mut self,
+        request: &Sent<'_>,
+        media: Option<Media>,
+        album: Option<i64>,
+        date: i32,
+    ) -> Option<Vec<enums::Update>> {
+        let chat = number(request.peer)?;
+        self.duty.last_later = self.duty.last_later.saturating_add(1);
+        let later = Later {
+            chat,
+            id: self.duty.last_later,
+            date,
+            text: request.text.to_owned(),
+            media,
+            album,
+        };
+        say(&format!("postponed {chat} {} {}", later.id, later.text));
+        let (id, random_id) = (later.id, request.random_id);
+        let message = self.postponed(&later)?;
+        self.duty.later.push(later);
+        Some(vec![
+            types::UpdateMessageId { id, random_id }.into(),
+            types::UpdateNewScheduledMessage { message }.into(),
+        ])
+    }
+
+    /// Час настав: відкладене стає повідомленням. `online` — людина з'явилась у мережі.
+    pub fn deliver_later(&mut self, online: Option<i64>) {
+        let now = now();
+        let due = |later: &Later| later.date <= now || online == Some(later.chat);
+        let ids: Vec<_> = self.duty.later.iter().filter(|later| due(later)).collect();
+        let ids: Vec<_> = ids.iter().map(|later| (later.chat, later.id)).collect();
+        for (chat, id) in ids {
+            if let Some((updates, sent)) = self.send_postponed(chat, id) {
+                say(&format!("in-time {chat} {sent}"));
+                self.push_updates(updates);
+            }
+        }
+    }
+
+    fn send_postponed(&mut self, chat: i64, id: i32) -> Option<(Vec<enums::Update>, i32)> {
+        let mut all = self.duty.later.iter();
+        let later = all.find(|later| later.chat == chat && later.id == id)?;
+        let (text, media, album) = (later.text.clone(), later.media, later.album);
+        let gone = self.later_gone(chat, &[id]);
+        let sent = self.add(chat, text, true, None, now());
+        let letter = self.letter(chat, sent)?;
+        (letter.media, letter.album) = (media, album);
+        let new = self.last_update(chat)?;
+        Some((vec![gone, new], sent))
     }
 
     fn chat_settings(&self, chat: i64) -> Option<enums::PeerSettings> {
@@ -398,6 +456,8 @@ impl World {
                             id: world.duty.last_later,
                             date: r.schedule_date?,
                             text: r.message,
+                            media: None,
+                            album: None,
                         };
                         say(&format!("postponed {chat} {} {}", later.id, later.text));
                         let message = world.postponed(&later)?;
@@ -632,11 +692,9 @@ impl World {
                     let id = *r.id.first()?;
                     let mut all = world.duty.later.iter();
                     let text = all.find(|l| l.chat == chat && l.id == id)?.text.clone();
-                    let gone = world.later_gone(chat, &[id]);
-                    let sent = world.add(chat, text.clone(), true, None, now());
+                    let (updates, sent) = world.send_postponed(chat, id)?;
                     say(&format!("sent {chat} {sent} {text}"));
-                    let new = world.last_update(chat)?;
-                    Some(world.updates(vec![gone, new]).to_bytes())
+                    Some(world.updates(updates).to_bytes())
                 },
             )
         })

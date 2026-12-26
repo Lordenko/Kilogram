@@ -48,6 +48,8 @@ const CPU: u64 = 60;
 /// Кодувальнику — більше: година запису коштує 16 с і на швидкому процесорі, а вбитий посеред неї
 /// забрав би її всю. Чужих байтів він не розбирає, а живе не довше за мікрофон.
 const CPU_RECORD: u64 = 60 * 60;
+/// Хвилина кружечка на найслабшому процесорі, із запасом.
+const CPU_ROUND: u64 = 10 * 60;
 /// Скільки секунд процесора коштує секунда відео на найслабшому залізі: 4K у чотири потоки. Довше
 /// декодер живе лише тоді, коли робить щось інше.
 const CPU_FILM: u64 = 8;
@@ -64,8 +66,23 @@ pub enum Decode {
         /// Як швидко, у відсотках: 50–200.
         tempo: u16,
     },
+    /// Музика → звук, такий самий, як у [`Voice`](Self::Voice), але стерео.
+    Song {
+        /// Що це за файл.
+        sort: SongSort,
+        /// Від якого місця.
+        from: Duration,
+        /// Те саме, що й у [`Film`](Self::Film::jump); буває лише в [`SongSort::Mp4`].
+        jump: bool,
+    },
     /// Звук, такий самий, → голосове.
     Record,
+    /// Камера й мікрофон → кружечок. На вході — AVI, який складає ядро: кадри I420 і звук, як у
+    /// [`Record`](Self::Record). На виході — FLV: його FFmpeg пише в канал, не вертаючись назад, а
+    /// файлом MP4 його робить `kg-movie`.
+    Round,
+    /// Перший кадр того самого AVI → JPEG: обкладинка кружечка.
+    Still,
     /// Відеостікер (WebM, VP9) → кадри RGBA, [`rate`](Self::Clip::rate) за секунду. Кадр завжди саме
     /// такого розміру, хоч би що казав файл.
     Clip {
@@ -124,6 +141,53 @@ pub enum Decode {
     },
 }
 
+/// Контейнер музики: його й лише його декодер і розбирає.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SongSort {
+    /// MP3.
+    Mp3,
+    /// AAC (ADTS).
+    Aac,
+    /// MP4, що починається з індексу: AAC чи ALAC.
+    Mp4,
+    /// FLAC.
+    Flac,
+    /// Ogg: Vorbis, Opus чи FLAC.
+    Ogg,
+    /// WAV: звичайний PCM.
+    Wav,
+}
+
+impl SongSort {
+    /// Контейнер і кодеки в ньому.
+    const fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Mp3 => ("mp3", "mp3float,mp3"),
+            Self::Aac => ("aac", "aac"),
+            Self::Mp4 => ("mov", "aac,alac,mp3float,mp3"),
+            Self::Flac => ("flac", "flac"),
+            Self::Ogg => ("ogg", "vorbis,opus,flac"),
+            Self::Wav => ("wav", "pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le"),
+        }
+    }
+}
+
+/// Сторона кружечка: квадрат, як в офіційних застосунків.
+pub const ROUND_SIDE: u16 = 384;
+/// Сторона його обкладинки: більшої сервер не бере.
+const STILL_SIDE: u16 = 320;
+/// Вхід кружечка. Чужих байтів тут немає, але вхід декодера всюди однаково вузький.
+const TAPE: &str = "-filter_threads 1 -protocol_whitelist pipe -format_whitelist avi \
+                    -codec_whitelist rawvideo,pcm_s16le -max_streams 2 -probesize 5000000 \
+                    -analyzeduration 0 -threads 1 -f avi -i pipe:0 -map_metadata -1 \
+                    -fflags +bitexact";
+
+/// Середина кадру квадратом зі стороною `side`.
+fn square(side: u16) -> String {
+    let short = "min(iw\\,ih)";
+    format!("crop={short}:{short},scale={side}:{side}")
+}
+
 /// Формати відео з Telegram. Кодеки — ті, якими знімають і стискають телефони: решта сотень
 /// декодерів чужим байтам недосяжна.
 const FILM: &str = "-filter_threads 1 -protocol_whitelist pipe -format_whitelist mov \
@@ -153,6 +217,27 @@ impl Decode {
                 let last = all.len().saturating_sub(5);
                 all.splice(last..last, ["-ar".to_owned(), RATE.to_owned()]);
             }
+            Self::Song { sort, from, jump } => {
+                let (container, codecs) = sort.names();
+                all.extend(words("-filter_threads 1 -protocol_whitelist pipe"));
+                all.extend(
+                    ["-format_whitelist", container, "-codec_whitelist", codecs].map(str::to_owned),
+                );
+                // Обкладинка всередині — теж потік: її минаємо, не розбираючи.
+                all.extend(words(
+                    "-max_streams 8 -probesize 262144 -analyzeduration 0 -threads 1 -f",
+                ));
+                all.push(container.to_owned());
+                all.extend(seek(from, jump));
+                all.extend(words("-i pipe:0 -map 0:a:0 -vn -sn -dn"));
+                if !jump {
+                    let from = seconds(from);
+                    let filter = format!("atrim=start={from},asetpts=PTS-STARTPTS");
+                    all.extend(["-af".to_owned(), filter]);
+                }
+                all.extend(["-ac", "2", "-ar", RATE].map(str::to_owned));
+                all.extend(words("-c:a pcm_s16le -f s16le pipe:1"));
+            }
             Self::Record => {
                 all.extend(words(
                     "-filter_threads 1 -protocol_whitelist pipe -f s16le -ch_layout mono",
@@ -161,6 +246,29 @@ impl Decode {
                 all.extend(words(
                     "-i pipe:0 -map 0:a:0 -c:a libopus -b:a 32k -application voip \
                      -map_metadata -1 -flags:a +bitexact -fflags +bitexact -f ogg pipe:1",
+                ));
+            }
+            Self::Round => {
+                all.extend(words(TAPE));
+                all.extend(words("-map 0:v:0 -map 0:a:0 -sn -dn"));
+                let shape = format!("{},format=yuv420p", square(ROUND_SIDE));
+                all.extend(["-vf".to_owned(), shape]);
+                // Хвилина з такою межею — до 10 МБ: більшого сервер кружечком не вважає. Без
+                // B-кадрів порядок показу — це й порядок у файлі.
+                all.extend(words(
+                    "-c:v libx264 -preset veryfast -profile:v main -bf 0 -g 50 -b:v 1000k \
+                     -maxrate 1200k -bufsize 2400k -threads 2 -flags:v +bitexact \
+                     -c:a aac -b:a 64k -flags:a +bitexact \
+                     -flvflags no_duration_filesize -f flv pipe:1",
+                ));
+            }
+            Self::Still => {
+                all.extend(words(TAPE));
+                all.extend(words("-map 0:v:0 -an -sn -dn -frames:v 1"));
+                all.extend(["-vf".to_owned(), square(STILL_SIDE)]);
+                all.extend(words(
+                    "-c:v mjpeg -pix_fmt yuvj420p -q:v 5 -threads 1 -flags:v +bitexact \
+                     -f image2pipe pipe:1",
                 ));
             }
             Self::Clip {
@@ -268,7 +376,10 @@ impl Decode {
 impl Decode {
     fn limits(self) -> Limits {
         let (memory, cpu) = match self {
-            Self::Voice { .. } | Self::Clip { .. } => (MEMORY, CPU),
+            Self::Voice { .. } | Self::Clip { .. } | Self::Song { .. } | Self::Still => {
+                (MEMORY, CPU)
+            }
+            Self::Round => (MEMORY, CPU_ROUND),
             Self::Record => (MEMORY, CPU_RECORD),
             Self::Film { .. } | Self::Track { .. } | Self::Cover { .. } => {
                 (MEMORY_FILM, self.film_time())
@@ -368,7 +479,7 @@ pub fn has_bytes(channel: &OwnedFd) -> Option<bool> {
     }
 }
 
-/// Запускає декодер: читає `input` ([`feed`], а для [`Decode::Record`] — [`channel`]), пише в
+/// Запускає декодер: читає `input` ([`feed`], а для того, що записують, — [`channel`]), пише в
 /// `output`. Лише з головного потоку.
 ///
 /// # Errors
@@ -391,7 +502,15 @@ pub fn decode(what: Decode, input: OwnedFd, output: OwnedFd) -> Result<Child, Sp
 /// # Errors
 /// [`SpawnError`].
 pub fn speaker(input: OwnedFd) -> Result<Child, SpawnError> {
-    sound("--playback", "Music", input, null(true)?)
+    sound("--playback", "Music", "1", input, null(true)?)
+}
+
+/// Те саме, але стерео: музика.
+///
+/// # Errors
+/// [`SpawnError`].
+pub fn stereo(input: OwnedFd) -> Result<Child, SpawnError> {
+    sound("--playback", "Music", "2", input, null(true)?)
 }
 
 /// Пише звук мікрофона в `output`, доки процес живий. Лише з головного потоку.
@@ -399,7 +518,7 @@ pub fn speaker(input: OwnedFd) -> Result<Child, SpawnError> {
 /// # Errors
 /// [`SpawnError`].
 pub fn microphone(output: OwnedFd) -> Result<Child, SpawnError> {
-    sound("--record", "Communication", null(false)?, output)
+    sound("--record", "Communication", "1", null(false)?, output)
 }
 
 fn null(write: bool) -> Result<OwnedFd, SpawnError> {
@@ -410,7 +529,13 @@ fn null(write: bool) -> Result<OwnedFd, SpawnError> {
     Ok(file.into())
 }
 
-fn sound(mode: &str, role: &str, input: OwnedFd, output: OwnedFd) -> Result<Child, SpawnError> {
+fn sound(
+    mode: &str,
+    role: &str,
+    channels: &str,
+    input: OwnedFd,
+    output: OwnedFd,
+) -> Result<Child, SpawnError> {
     let server = pipewire_socket().unwrap_or_else(|| "/nonexistent".into());
     let player = Path::new(PLAYER);
     let command = ChildCommand::new(player)
@@ -426,7 +551,7 @@ fn sound(mode: &str, role: &str, input: OwnedFd, output: OwnedFd) -> Result<Chil
         "--format",
         "s16",
         "--channels",
-        "1",
+        channels,
         "--rate",
         RATE,
         "--media-role",
@@ -455,7 +580,19 @@ mod tests {
                 from: Duration::from_millis(1500),
                 tempo: 150,
             },
+            Decode::Song {
+                sort: SongSort::Mp4,
+                from: Duration::from_millis(1500),
+                jump: true,
+            },
+            Decode::Song {
+                sort: SongSort::Flac,
+                from: Duration::ZERO,
+                jump: false,
+            },
             Decode::Record,
+            Decode::Round,
+            Decode::Still,
             Decode::Clip {
                 width: 512,
                 height: 300,

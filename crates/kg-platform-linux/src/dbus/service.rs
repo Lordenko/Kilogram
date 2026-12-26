@@ -95,7 +95,11 @@ pub(crate) fn add_match(conn: &mut Connection, rule: &str) -> Result<(), BusErro
 }
 
 /// Виклик самої шини.
-fn call_bus(conn: &mut Connection, member: &str, body: Vec<Value>) -> Result<Received, BusError> {
+pub(crate) fn call_bus(
+    conn: &mut Connection,
+    member: &str,
+    body: Vec<Value>,
+) -> Result<Received, BusError> {
     conn.call(
         Message::method_call(BUS_NAME, BUS_PATH, BUS_NAME, member, body),
         BUS_NAME,

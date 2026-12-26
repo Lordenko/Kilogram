@@ -84,6 +84,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_17,
     },
+    // 18 — файли на потім у черзі надсилання й музика чату (фаза 5, «Медіа»).
+    Migration {
+        sql: crate::chats::MIGRATION_18,
+    },
 ];
 
 /// Схема останньої версії: те саме, що дають усі кроки [`MIGRATIONS`] порожній базі. Згенеровано, руками
@@ -170,6 +174,8 @@ mod tests {
         "1581da896d3bbcfeca1a3f34398fdb7fedddfe663d23b4d26244393233563fb0",
         // 17 — дії над чатами, «Дії» фази 5.
         "7da66f2471660cce66ca28d1a32e8674ac2da2413f4522765715edde1f44b777",
+        // 18 — файли на потім у черзі й музика чату, «Медіа» фази 5.
+        "ecb570d1a9a3b55c4f2072f271230adcbaf8c22659fcd7237df787d955f6bd3d",
     ];
 
     #[test]

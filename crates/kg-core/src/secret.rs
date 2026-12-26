@@ -1759,10 +1759,13 @@ fn described(content: Content, timer: i32, name: String, key: FileKey) -> FileNo
             (Kind::File, "photo.jpg".to_owned(), "image/jpeg")
         }
         Content::Photo => (Kind::Photo, String::new(), "image/jpeg"),
-        Content::Video if Kind::Video.is_once(timer) => {
+        // Кружечок і під довгим таймером лишається собою, а відео й кружечок під коротким —
+        // одноразові.
+        Content::Video | Content::VideoNote if Kind::Video.is_once(timer) => {
             (Kind::File, "video.mp4".to_owned(), "video/mp4")
         }
         Content::Video => (Kind::Video, String::new(), "video/mp4"),
+        Content::VideoNote => (Kind::Round, String::new(), "video/mp4"),
         Content::Voice => (Kind::Voice, String::new(), "audio/ogg"),
         _ => {
             let mime = mime(&name);

@@ -1068,6 +1068,11 @@ impl World {
                     Err(refusal) => return Some(refusal),
                 },
             };
+            if let Some(date) = request.schedule_date {
+                let made = self.postpone(&sent, media, None, date);
+                let made = made.map(|made| self.updates(made).to_bytes());
+                return Some(made.map_or_else(|| refuse(400, "PEER_ID_INVALID"), Ok));
+            }
             let sent = self.send(&sent, media);
             return Some(sent.map_or_else(|| refuse(400, "PEER_ID_INVALID"), Ok));
         }
@@ -1843,6 +1848,13 @@ impl World {
                 entities: part.entities.as_ref(),
                 silent: request.silent,
             };
+            if let Some(date) = request.schedule_date {
+                let Some(made) = self.postpone(&sent, Some(media), album, date) else {
+                    return refuse(400, "PEER_ID_INVALID");
+                };
+                updates.extend(made);
+                continue;
+            }
             let Some((chat, id)) = self.place(&sent, Some(media), album) else {
                 return refuse(400, "PEER_ID_INVALID");
             };

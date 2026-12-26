@@ -15,6 +15,8 @@ class SystemSettings extends ChangeNotifier {
   bool _savingNotify = false;
   bool? _autoload;
   bool _savingAutoload = false;
+  LoadRules? _loads;
+  bool _savingLoads = false;
   AccountPrivacy? _privacy;
   PrivacyFailure? _privacyFailure;
   bool _askingPrivacy = false;
@@ -39,6 +41,12 @@ class SystemSettings extends ChangeNotifier {
 
   /// Те, що показувати, поки зміна записується.
   bool get shownAutoload => _autoload ?? true;
+
+  /// Що саме забирається без натиску; `null` — ядро ще не сказало або зміна ще записується.
+  LoadRules? get loads => _savingLoads ? null : _loads;
+
+  /// Те, що показувати, поки зміна записується.
+  LoadRules get shownLoads => _loads ?? const LoadRules();
 
   /// `null` — сервер ще не сказав.
   AccountPrivacy? get privacy => _privacy;
@@ -111,6 +119,19 @@ class SystemSettings extends ChangeNotifier {
     _savingAutoload = true;
     notifyListeners();
     _core.setAutoload(on: on);
+  }
+
+  void loadsChanged(LoadsChanged event) {
+    _loads = event.rules;
+    _savingLoads = false;
+    notifyListeners();
+  }
+
+  void setLoads(LoadRules rules) {
+    _loads = rules;
+    _savingLoads = true;
+    notifyListeners();
+    _core.studio.setLoads(rules);
   }
 
   void setNotify(NotifyMode mode) {

@@ -46,6 +46,7 @@ import 'message_list.dart';
 import 'pick_bar.dart';
 import 'pinned_strip.dart' show excerptOf;
 import 'quote_bar.dart';
+import 'round_lens.dart' show roundHint;
 import 'secret_panels.dart';
 import 'send_menu.dart';
 import 'unseen_buttons.dart';
@@ -120,6 +121,9 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
   /// Підпис і відповідь, з якими пішов вибраний файл.
   String _sentText = '';
   ReplySpot _sentReply = ReplySpot.none;
+
+  /// Файли відкладено: у розмові їх не буде, і показувати там нема чого.
+  bool _sentLater = false;
 
   /// Поверх чату розгорнуто фото.
   bool _covered = false;
@@ -448,6 +452,7 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
     if (_sendsFile) {
       _sentText = _text.text;
       _sentReply = _chat.replySpot;
+      _sentLater = false;
       final Marked text = _text.value;
       if (!_chat.sendAttachment(
         text.text,
@@ -515,6 +520,9 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
       }
     });
     _keepDraft();
+    if (_sentLater) {
+      return;
+    }
     // Лише тепер: переслане не мусить випередити файл, із яким його надсилають.
     _forward();
     if (_chat.window.end) {
@@ -593,14 +601,15 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
         _ => false,
       };
 
-  /// Відкладається лише набраний текст (AUDIT.md D127).
+  /// Пересланого й одноразового відкласти не можна: першого ядро не вміє, другого не бере сервер.
   bool get _canDelay =>
       _hasCard &&
       _chat.canWrite &&
       _editing == null &&
-      _attachment.file == null &&
       _forwarding == null &&
-      _text.text.trim().isNotEmpty;
+      (_attachment.file == null
+          ? _text.text.trim().isNotEmpty
+          : _canSend && _attachment.once == null);
 
   /// Секретний чат такого прапорця не має, а пересланого він не стосується.
   bool get _canQuiet =>
@@ -618,6 +627,10 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
   final List<(Marked, ReplySpot)> _returned = <(Marked, ReplySpot)>[];
 
   void _delay(int? date) {
+    if (_sendsFile) {
+      _delayFiles(date ?? whenOnline);
+      return;
+    }
     final (Marked, ReplySpot) what = (_text.value, _chat.replySpot);
     final int? number = _chat.duties.sendLater(
       Draft(
@@ -639,6 +652,24 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
     _setReply(null);
     // Там видно, що воно справді чекає, — або чому ні.
     _chat.openSheet(const LaterSheet());
+  }
+
+  void _delayFiles(int date) {
+    _sentText = _text.text;
+    _sentReply = _chat.replySpot;
+    _sentLater = true;
+    final Marked text = _text.value;
+    if (_chat.sendAttachment(
+      text.text,
+      marks: text.marks,
+      reply: _chat.replySpot,
+      later: date,
+    )) {
+      _chat.openSheet(const LaterSheet());
+    } else {
+      _chat.duties.close();
+      _tooLong();
+    }
   }
 
   /// Відкладене, якого сервер не взяв, вертається в поле. Чия відмова, каже номер: інша відмова в
@@ -934,6 +965,7 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
                 ),
               ),
             ),
+            ?roundHint(context, _chat),
             ?dropHint(context, _chat),
             UnseenButtons(chat: _chat),
           ],

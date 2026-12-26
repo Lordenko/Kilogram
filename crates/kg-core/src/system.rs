@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use grammers_mtproto::transport::ProxyLink;
 use kg_crypto::{KeyKind, Namespace, OsEntropy};
-use kg_ipc::{Notify, ProxyInfo};
+use kg_ipc::{LoadRules, Notify, ProxyInfo};
 use kg_store::{FileDevice, NsStore};
 use kg_vault::Unlocked;
 
@@ -14,6 +14,7 @@ use crate::net::Route;
 const PROXY: &[u8] = b"net/proxy";
 const NOTIFY: &[u8] = b"system/notify";
 const AUTOLOAD: &[u8] = b"files/auto";
+const LOADS: &[u8] = b"files/loads";
 
 const NOTIFIES: [Notify; 3] = [Notify::Off, Notify::Plain, Notify::Names];
 
@@ -49,6 +50,7 @@ pub(crate) enum Setting {
     Proxy(Option<Saved>),
     Notify(Notify),
     Autoload(bool),
+    Loads(LoadRules),
 }
 
 impl Setting {
@@ -66,6 +68,7 @@ impl Setting {
                     (NOTIFY, vec![u8::try_from(place).ok()?])
                 }
                 Self::Autoload(on) => (AUTOLOAD, vec![u8::from(*on)]),
+                Self::Loads(rules) => (LOADS, rules.encode().to_vec()),
             };
             store.put(name, &value, &mut OsEntropy).ok()
         })
@@ -80,6 +83,8 @@ pub(crate) struct Settings {
     pub(crate) notify: Notify,
     /// Чи забирати із сервера файли, на які людина не натискала.
     pub(crate) autoload: bool,
+    /// Які з них і в яких чатах, коли забирати взагалі можна.
+    pub(crate) loads: LoadRules,
 }
 
 impl Settings {
@@ -89,6 +94,7 @@ impl Settings {
         unsure: true,
         notify: Notify::Plain,
         autoload: false,
+        loads: LoadRules::NOTHING,
     };
 
     pub(crate) fn load(profile: &mut Unlocked<FileDevice>) -> Self {
@@ -105,12 +111,17 @@ impl Settings {
             let saved = store.get(AUTOLOAD).ok()?;
             Some(saved.is_none_or(|s| s.value() == [1]))
         });
+        let loads = with(profile, |store| {
+            let saved = store.get(LOADS).ok()?;
+            saved.map_or(Some(LoadRules::default()), |s| LoadRules::decode(s.value()))
+        });
         Self {
             unsure: proxy.is_none(),
             proxy: proxy.flatten(),
             // Не прочиталось — менше, а не більше.
             notify: notify.unwrap_or(Notify::Off),
             autoload: autoload.unwrap_or(false),
+            loads: loads.unwrap_or(LoadRules::NOTHING),
         }
     }
 

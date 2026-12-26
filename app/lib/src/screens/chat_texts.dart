@@ -106,6 +106,10 @@ List<String> mediaTexts(AppLocalizations l10n, Media media) =>
         durationText(media.film!.seconds),
         if (media.film!.unseen) l10n.filmUnseen,
       ],
+      _ when media.song != null => <String>[
+        // Тривалість відправник міг і не назвати.
+        if (media.song! > 0) durationText(media.song!),
+      ],
       final Voice voice => <String>[
         durationText(voice.seconds),
         if (voice.unheard) l10n.voiceUnheard,
@@ -118,6 +122,7 @@ String playTroubleText(AppLocalizations l10n, PlayTrouble trouble) =>
     switch (trouble) {
       PlayTrouble.noDecoder => l10n.playFailedNoDecoder,
       PlayTrouble.noDevice => l10n.playFailedNoDevice,
+      PlayTrouble.noCamera => l10n.playFailedNoCamera,
       PlayTrouble.tooShort => l10n.playFailedTooShort,
       PlayTrouble.gone => l10n.fileFailedGone,
       PlayTrouble.unreadable => l10n.fileFailedUnreadable,

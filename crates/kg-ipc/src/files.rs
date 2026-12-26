@@ -134,6 +134,8 @@ pub enum FileAsk<'a> {
         once: Option<OnceFor>,
         /// Без звуку в тих, хто одержить.
         quiet: bool,
+        /// Коли надіслати, Unix; 0 — одразу, [`crate::WHEN_ONLINE`] — щойно людина буде в мережі.
+        later: i32,
         /// Оформлення підпису: [`crate::pack`].
         marks: &'a [u8],
         /// Підпис.
@@ -538,7 +540,7 @@ impl<'a> FileAsk<'a> {
             FACE => Some(9),
             PHOTO_PART => Some(PART_MAX),
             PHOTO => Some(9),
-            SEND_PICKED => Some(8 + ReplyTo::LEN + 2 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
+            SEND_PICKED => Some(8 + ReplyTo::LEN + 2 + 4 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             _ => None,
         }
     }
@@ -572,12 +574,14 @@ impl<'a> FileAsk<'a> {
                 let (chat, reply) = (r.i64()?, ReplyTo::read(r)?);
                 let once = by_code(&ONCES_FOR, r.u8()?)?;
                 let quiet = r.bool()?;
+                let later = r.i32()?;
                 let (marks, text) = marked(r)?;
                 Self::SendPicked {
                     chat,
                     reply,
                     once,
                     quiet,
+                    later,
                     marks,
                     text,
                 }
@@ -649,6 +653,7 @@ impl<'a> FileAsk<'a> {
                 reply,
                 once,
                 quiet,
+                later,
                 marks,
                 text,
             } => {
@@ -657,6 +662,7 @@ impl<'a> FileAsk<'a> {
                 reply.write(&mut head)?;
                 head.push(once_code(once));
                 head.push(quiet.into());
+                head.extend(later.to_le_bytes());
                 put_bytes(&mut head, marks, MARKS_BYTES_MAX)?;
                 text.as_bytes()
             }
@@ -924,6 +930,7 @@ pub(crate) mod samples {
             },
             once,
             quiet: once.is_none(),
+            later: if once.is_none() { 1_800_000_000 } else { 0 },
             marks: &[],
             text: "підпис",
         }));

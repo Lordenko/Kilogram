@@ -18,6 +18,7 @@ mod faces;
 mod walls;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,10 +26,12 @@ use std::time::{Duration, Instant};
 use kg_crypto::{Entropy, OsEntropy, wipe_call_stack};
 use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
-    COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, MediaKind, Need,
-    OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, ReplyTo, SceneNews,
+    COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, LoadRules,
+    MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX, PICKED, PICTURE_MAX, PictureOf, ReplyTo,
+    SceneNews, Trimmed,
 };
 use kg_movie::Cut;
+use kg_platform_linux::ROUND_SIDE;
 use kg_secmem::Held;
 use kg_store::chats::{Face, Load, Outgoing, SMALL_MAX};
 use kg_store::{Lock, MediaId};
@@ -116,9 +119,16 @@ pub(crate) enum Do {
         job: u32,
         place: u8,
         size: u64,
+        /// Мілісекунди, які від нього лишити; `None` — усе.
+        part: Option<Range<u32>>,
     },
     /// Обкладинка вже ні до чого.
     NoCover,
+    /// Що лишилось від вибраного відео `place`; `None` — воно таке, як було.
+    Trimmed {
+        place: u8,
+        part: Option<Trimmed>,
+    },
 }
 
 /// Вибране відео, яке вміємо надіслати як відео.
@@ -127,6 +137,8 @@ pub(crate) struct Shot {
     pub(crate) cover: Vec<u8>,
     /// Те саме відео, але без усього, що не потрібне для показу.
     pub(crate) film: kg_movie::Outgoing,
+    /// Котрі його мілісекунди тут; `None` — усі.
+    pub(crate) part: Option<Range<u32>>,
 }
 
 /// Файл у сховищі. Без `lock` файла секретного чату не прочитати (`AUDIT.md` S145).
@@ -155,7 +167,7 @@ pub(crate) struct Unloaded {
     pub(crate) key: Box<FileKey>,
 }
 
-/// Файл повідомлення, який декодує окремий процес: голосове чи відеостікер.
+/// Файл повідомлення, який декодує окремий процес: голосове, музика чи відеостікер.
 pub(crate) struct Reel {
     pub(crate) chat: i64,
     pub(crate) id: i64,
@@ -172,10 +184,11 @@ pub(crate) struct Reel {
 #[derive(Clone)]
 pub(crate) enum Tape {
     Store(Stash),
-    /// Із сервера, і наскільки воно потрібне: ненатиснуте спиняє вимикач автозавантаження.
-    Net(Box<Spot>, Need),
+    /// Із сервера, наскільки воно потрібне й скільки важить: ненатиснуте спиняють автозавантаження й
+    /// його правила.
+    Net(Box<Spot>, Need, Option<Weight>),
     Memory(Arc<Held>),
-    /// Файл людини: котрий із вибраних. Лише для обкладинки.
+    /// Файл людини: котрий із вибраних.
     Outside(u8),
 }
 
@@ -328,6 +341,39 @@ pub(crate) struct Found {
     pub(crate) spot: Option<Spot>,
     /// Чим відкрити взяте там, якщо чат секретний.
     pub(crate) keys: Option<Box<Keys>>,
+    /// Звідки воно, коли чат є: стікери з панелі не належать жодному.
+    pub(crate) crowd: Option<Crowd>,
+}
+
+/// Чат якого виду: у кожного свої правила автозавантаження (F390).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Crowd {
+    People,
+    Groups,
+    Channels,
+}
+
+/// Файл очима правил автозавантаження: звідки він і скільки важить.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Weight {
+    crowd: Crowd,
+    size: u64,
+}
+
+/// Чи забирати із сервера: натиснуте — завжди, решту — лише коли це дозволив і вимикач (F450:
+/// `auto` порожнє — вимкнено), і правила. Чого не зважено, те тримає сам вимикач.
+fn takes(auto: Option<LoadRules>, weight: Option<Weight>, need: Need) -> bool {
+    need == Need::Tapped
+        || auto.is_some_and(|rules| {
+            weight.is_none_or(|Weight { crowd, size }| {
+                let limit = match crowd {
+                    Crowd::People => rules.people,
+                    Crowd::Groups => rules.groups,
+                    Crowd::Channels => rules.channels,
+                };
+                limit.takes(size)
+            })
+        })
 }
 
 /// Куди й із яким підписом надіслати вибране чи записане.
@@ -343,6 +389,8 @@ pub(crate) struct Envelope {
     pub(crate) once: Option<OnceFor>,
     /// Без звуку в тих, хто одержить.
     pub(crate) quiet: bool,
+    /// Коли надіслати, Unix; 0 — одразу.
+    pub(crate) later: i32,
     /// Оформлення тексту: [`kg_ipc::pack`].
     pub(crate) marks: Vec<u8>,
 }
@@ -413,7 +461,7 @@ enum Goal {
     Once,
     /// Екрану — вибране людиною.
     Pick,
-    /// Декодеру — голосове чи відеостікер.
+    /// Декодеру — голосове, музика чи відеостікер.
     Play,
     /// Декодеру ж, але шматками: відео.
     Film,
@@ -442,7 +490,11 @@ impl Goal {
         match self {
             Self::Show | Self::Full => found.kind.is_picture() && !found.openable,
             Self::Play => {
-                matches!(found.kind, MediaKind::Voice | MediaKind::Clip) && !found.openable
+                let plays = matches!(
+                    found.kind,
+                    MediaKind::Voice | MediaKind::Music | MediaKind::Clip
+                );
+                plays && !found.openable
             }
             Self::Film => found.kind.is_film() && !found.openable,
             Self::Once => found.openable,
@@ -534,6 +586,7 @@ struct Job {
     need: Need,
     /// Те саме, що й у [`Look`].
     file: Option<i64>,
+    weight: Option<Weight>,
     chat: i64,
     id: i64,
     source: Source,
@@ -567,6 +620,8 @@ struct Job {
     letter: Option<Letter>,
     /// Куди зберегти.
     path: Option<PathBuf>,
+    /// Вибране відео вже показано, а це лише інший його відрізок.
+    trims: bool,
 }
 
 impl Job {
@@ -577,7 +632,7 @@ impl Job {
             MediaKind::Picture => &[CacheKind::Photos, CacheKind::Other],
             MediaKind::Video | MediaKind::Round | MediaKind::Gif => &[CacheKind::Films],
             MediaKind::Sticker | MediaKind::Vector | MediaKind::Clip => &[CacheKind::Stickers],
-            MediaKind::File | MediaKind::Voice => &[CacheKind::Other],
+            MediaKind::File | MediaKind::Voice | MediaKind::Music => &[CacheKind::Other],
         };
         own.iter().any(|kind| kinds.contains(kind))
     }
@@ -591,6 +646,7 @@ impl Job {
             },
             need: Need::Tapped,
             file: None,
+            weight: None,
             chat,
             id,
             source: Source::Unknown,
@@ -613,6 +669,7 @@ impl Job {
             sides: (0, 0),
             letter: None,
             path: None,
+            trims: false,
         }
     }
 
@@ -715,6 +772,8 @@ struct Look {
     need: Need,
     /// Що саме забирати із сервера, якщо це вже відомо.
     file: Option<i64>,
+    /// Те саме.
+    weight: Option<Weight>,
 }
 
 impl Look {
@@ -764,6 +823,8 @@ struct Picked {
     photo: Option<Photo>,
     /// Відео, яке можна надіслати як відео.
     film: Option<kg_movie::Outgoing>,
+    /// У `film` — не все відео: файлом пішло б і те, що людина відрізала.
+    cut: bool,
     label: Label,
 }
 
@@ -850,8 +911,8 @@ pub(crate) struct Files {
     fetches: VecDeque<Look>,
     /// Відео, яких там немає.
     films: VecDeque<Look>,
-    /// Чи забирати із сервера те, на що людина не натискала (F450).
-    auto: bool,
+    /// Що забирати із сервера без натиску (F390); порожнє — нічого (F450).
+    auto: Option<LoadRules>,
     /// Сервер просив зачекати: доти жодної картинки, хоч би скільки їх було в дорозі.
     calm: Option<Instant>,
     /// Аватари.
@@ -981,12 +1042,12 @@ impl Files {
         self.todo.retain(|what| !late(what));
     }
 
-    /// Людина вимкнула чи ввімкнула автозавантаження.
-    fn autoload(&mut self, on: bool) {
-        if !std::mem::replace(&mut self.auto, on) || on {
+    /// Людина вимкнула чи ввімкнула автозавантаження або змінила його правила.
+    fn autoload(&mut self, auto: Option<LoadRules>) {
+        if std::mem::replace(&mut self.auto, auto) == auto {
             return;
         }
-        let gone = |look: &Look| look.need != Need::Tapped;
+        let gone = |look: &Look| !takes(auto, look.weight, look.need);
         let mut queued = drain(&mut self.fetches, gone);
         queued.extend(drain(&mut self.films, gone));
         for look in queued {
@@ -995,7 +1056,7 @@ impl Files {
         // Те, що вже на екрані й лише дописується, хай допишеться.
         let asks = |job: &Job| {
             matches!(job.lane, Lane::Fetch | Lane::Film)
-                && job.need != Need::Tapped
+                && !takes(auto, job.weight, job.need)
                 && matches!(job.step, Step::Finding | Step::Opening | Step::Pulling)
                 && job.spare.is_empty()
         };
@@ -1003,7 +1064,9 @@ impl Files {
         for number in jobs.map(|(number, _)| *number).collect::<Vec<_>>() {
             self.fail(number, FileTrouble::Off);
         }
-        self.drop_faces();
+        if auto.is_none() {
+            self.drop_faces();
+        }
     }
 
     /// Прохання UI. Зайве чи запізніле — не помилка.
@@ -1024,6 +1087,7 @@ impl Files {
                     id,
                     need,
                     file: None,
+                    weight: None,
                 });
             }
             FileAsk::Face { chat, need } => self.ask_face(chat, need),
@@ -1036,6 +1100,7 @@ impl Files {
                     id,
                     need: Need::Tapped,
                     file: None,
+                    weight: None,
                 });
             }
             FileAsk::CloseOnce => self.close_once(),
@@ -1093,6 +1158,7 @@ impl Files {
                 reply,
                 once,
                 quiet,
+                later,
                 marks,
                 text,
             } => {
@@ -1106,6 +1172,7 @@ impl Files {
                     marks,
                     once,
                     quiet,
+                    later,
                 };
                 self.seal(envelope);
             }
@@ -1125,6 +1192,7 @@ impl Files {
             marks: marks.to_vec(),
             once: None,
             quiet: false,
+            later: 0,
         });
     }
 
@@ -1244,6 +1312,14 @@ impl Files {
         if self.spoiled {
             return Err(FileTrouble::Unreadable);
         }
+        // Без обкладинки воно пішло б файлом, тобто цілим.
+        if picks
+            .files
+            .iter()
+            .any(|file| file.cut && file.photo.is_none())
+        {
+            return Err(FileTrouble::Forbidden);
+        }
         // Замінити можна лише одним.
         if envelope.edit != 0 && picks.files.len() != 1 {
             return Err(FileTrouble::Forbidden);
@@ -1343,7 +1419,7 @@ impl Files {
         Ok(())
     }
 
-    /// Надсилає записане голосове. `Err` повертає його: людина спробує ще раз.
+    /// Надсилає записане голосове чи кружечок. `Err` повертає його: людина спробує ще раз.
     pub(crate) fn send_voice(
         &mut self,
         envelope: Envelope,
@@ -1354,11 +1430,23 @@ impl Files {
             return Err(voice);
         }
         self.voice = true;
-        let Recorded { bytes, ms, wave } = voice;
+        let Recorded {
+            bytes,
+            ms,
+            wave,
+            round,
+        } = voice;
+        let (content, side) = match round {
+            Some(_) => (Content::VideoNote, u32::from(ROUND_SIDE)),
+            None => (Content::Voice, 0),
+        };
         let letter = Letter {
             length: whole_seconds(ms),
+            // За хвилею впізнають і одноразовий кружечок: у решти відео її немає.
             wave,
-            ..Letter::new(Content::Voice, bytes.len() as u64)
+            sides: (side, side),
+            cover: round.unwrap_or_default(),
+            ..Letter::new(content, bytes.len() as u64)
         };
         if let Some(once) = envelope.once {
             let letter = Letter {
@@ -1414,6 +1502,7 @@ impl Files {
             id,
             need,
             file: None,
+            weight: None,
         });
     }
 
@@ -1442,13 +1531,40 @@ impl Files {
             };
             return self.todo.push_back(what);
         }
+        if chat == PICKED {
+            return self.show_picked(id);
+        }
         self.look(Look {
             goal: Goal::Film,
             chat,
             id,
             need,
             file: None,
+            weight: None,
         });
+    }
+
+    /// Вибране відео `id` — просто з файла людини й ціле: обираючи відрізок, вона мусить бачити й те,
+    /// що відріже.
+    fn show_picked(&mut self, id: i64) {
+        let files = self.picked.as_ref().map(|picks| &picks.files);
+        let place = u8::try_from(id).ok();
+        let file = files
+            .zip(place)
+            .and_then(|(files, place)| files.get(usize::from(place)));
+        let film = file.and_then(|file| Some((file.size, file.film.as_ref()?.sides)));
+        let Some(((size, sides), place)) = film.zip(place) else {
+            let (chat, why) = (PICKED, FileTrouble::Gone);
+            return self.todo.push_back(Do::NotFilmed { chat, id, why });
+        };
+        self.todo.push_back(Do::Film(Box::new(Print {
+            chat: PICKED,
+            id,
+            kind: MediaKind::Video,
+            sides: (sides.0.into(), sides.1.into()),
+            size,
+            tape: Tape::Outside(place),
+        })));
     }
 
     /// Відео вже не треба.
@@ -1488,13 +1604,13 @@ impl Files {
                 let stash = *stash;
                 Do::Shelf(number, Shelf::Read { stash, from, len })
             }
-            Tape::Net(_, need) if !self.auto && *need != Need::Tapped => Do::Part {
+            Tape::Net(_, need, weight) if !takes(self.auto, *weight, *need) => Do::Part {
                 film,
                 from,
                 part: Err(FileTrouble::Off),
                 fresh: None,
             },
-            Tape::Net(spot, _) => Do::Net(Piece::Get {
+            Tape::Net(spot, ..) => Do::Net(Piece::Get {
                 job: number,
                 spot: spot.clone(),
                 from,
@@ -1683,8 +1799,16 @@ impl Files {
         if self.is_covering() {
             self.todo.push_back(Do::NoCover);
         }
-        self.reads
-            .retain(|_, read| !matches!(read.tape, Tape::Outside(_)));
+        // Його могли саме показувати: мовчання тримало б декодер без кінця.
+        let outside = |_: &u32, read: &mut Reading| matches!(read.tape, Tape::Outside(_));
+        for (_, read) in self.reads.extract_if(.., outside) {
+            self.todo.push_back(Do::Part {
+                film: read.film,
+                from: read.from,
+                part: Err(FileTrouble::Cancelled),
+                fresh: None,
+            });
+        }
         self.drop_lane(Lane::Pick);
         if self.picked.take().is_some() {
             self.todo.push_back(Do::Outside(0, Errand::Close));
@@ -1841,7 +1965,7 @@ impl Files {
 
     /// Дає роботу вільним і будить тих, хто чекав. `free` — UI прочитав усе, що йому сказали, `auto`
     /// — чи забирати те, на що людина не натискала.
-    pub(crate) fn turn(&mut self, free: bool, auto: bool) {
+    pub(crate) fn turn(&mut self, free: bool, auto: Option<LoadRules>) {
         let now = Instant::now();
         self.autoload(auto);
         self.calm.take_if(|at| *at <= now);
@@ -1916,9 +2040,11 @@ impl Files {
             id,
             need,
             file,
+            weight,
         } = look;
         let mut job = Job::new(lane, chat, id);
-        (job.goal, job.need, job.file) = (goal, need, file);
+        (job.goal, job.need) = (goal, need);
+        (job.file, job.weight) = (file, weight);
         let number = self.start(job);
         let find = find(chat, id, goal.show());
         self.todo.push_back(Do::Shelf(number, find));
@@ -2130,6 +2256,8 @@ impl Files {
         let fits = job.goal.suits(&found);
         (job.total, job.kind, job.sides) = (found.size, found.kind, found.sides);
         (job.length, job.seconds) = (found.length, found.seconds);
+        let size = found.size;
+        job.weight = found.crowd.map(|crowd| Weight { crowd, size });
         let lock = found.keys.as_ref().map(|keys| keys.lock);
         let secret = lock.is_some();
         if found.stored.is_none() {
@@ -2163,8 +2291,8 @@ impl Files {
             && let Source::Net(spot) = &source
         {
             let file = spot.remote.as_ref().map(|remote| remote.file);
-            let (goal, need) = (job.goal, job.need);
-            if !self.auto && need != Need::Tapped {
+            let (goal, need, weight) = (job.goal, job.need, job.weight);
+            if !takes(self.auto, job.weight, need) {
                 return self.fail(number, FileTrouble::Off);
             }
             let whole = found.kind == MediaKind::Gif || found.size <= FILM_WHOLE || secret;
@@ -2184,6 +2312,7 @@ impl Files {
                 id,
                 need,
                 file,
+                weight,
             };
             if let Some(old) = enqueue(queue, look) {
                 self.no_picture(old, FileTrouble::Busy);
@@ -2310,8 +2439,9 @@ impl Files {
                 self.read_part(number, Ok(bytes), None);
                 return;
             }
-            // Після невдачі файла вже не відкрито: просто файлом його теж не надіслати.
-            Outcome::Failed(why) if self.reads.remove(&number).is_some() => {
+            Outcome::Failed(why) if self.reads.contains_key(&number) => {
+                self.read_part(number, Err(trouble(why)), None);
+                // Після невдачі файла вже не відкрито: просто файлом його теж не надіслати.
                 if let Some(job) = self.find(Lane::Pick) {
                     self.fail(job, trouble(why));
                 }
@@ -2335,6 +2465,7 @@ impl Files {
                     size,
                     photo: None,
                     film: None,
+                    cut: false,
                     label: Label::default(),
                 });
                 self.pull(number);
@@ -2363,7 +2494,7 @@ impl Files {
         }
         // Вимкнули посеред дороги: решти без натиску вже не просимо (F450).
         let fetches = matches!(job.lane, Lane::Fetch | Lane::Film);
-        if fetches && !self.auto && job.need != Need::Tapped {
+        if fetches && !takes(self.auto, job.weight, job.need) {
             return self.fail(number, FileTrouble::Off);
         }
         job.step = Step::Pulling;
@@ -2433,7 +2564,12 @@ impl Files {
                 job.step = Step::Covering;
                 let (job, size) = (number, job.total);
                 self.name_picked(number, true, 0, false);
-                return self.todo.push_back(Do::Cover { job, place, size });
+                return self.todo.push_back(Do::Cover {
+                    job,
+                    place,
+                    size,
+                    part: None,
+                });
             }
             let picture = (bytes.starts_with(&JPEG) || bytes.starts_with(&PNG))
                 && job.total <= u64::from(PICTURE_MAX);
@@ -2576,12 +2712,15 @@ impl Files {
         let Some(job) = job.filter(|job| job.step == Step::Covering) else {
             return;
         };
+        if job.trims {
+            return self.trimmed(number, shot);
+        }
         let last = self
             .picked
             .as_mut()
             .and_then(|picks| picks.files.last_mut());
         let mut length = 0;
-        if let (Some(Shot { cover, film }), Some(file)) = (shot, last) {
+        if let (Some(Shot { cover, film, .. }), Some(file)) = (shot, last) {
             length = whole_seconds(film.length);
             job.total = cover.len() as u64;
             job.source = Source::Memory(Held::new(cover));
@@ -2590,6 +2729,58 @@ impl Files {
         if self.name_picked(number, length > 0, length, length == 0) {
             self.pull(number);
         }
+    }
+
+    /// Лишити від вибраного відео `place` самі мілісекунди від `from` до `to`. Файла людини це не
+    /// міняє: відрізане лише не піде далі (`ARCHITECTURE.md` §1.19).
+    pub(crate) fn trim(&mut self, place: u8, from: u32, to: u32) {
+        let picks = self.picked.as_ref();
+        let picks = picks.filter(|picks| picks.files.len() == usize::from(picks.count));
+        let file = picks.and_then(|picks| picks.files.get(usize::from(place)));
+        let film = file.and_then(|file| Some((file.size, file.film.as_ref()?)));
+        let Some((size, _)) = film.filter(|_| from < to && self.find(Lane::Pick).is_none()) else {
+            return self.todo.push_back(Do::Trimmed { place, part: None });
+        };
+        let mut job = Job::new(Lane::Pick, 0, place.into());
+        (job.step, job.sink, job.trims) = (Step::Covering, Sink::Ui, true);
+        let job = self.start(job);
+        self.todo.push_back(Do::Cover {
+            job,
+            place,
+            size,
+            part: Some(from..to),
+        });
+    }
+
+    /// Відповідь програвача на [`Files::trim`].
+    fn trimmed(&mut self, number: u32, shot: Option<Shot>) {
+        let place = self.jobs.get(&number).map(|job| job.id);
+        let place = place.and_then(|place| u8::try_from(place).ok());
+        let Some(place) = place else {
+            return;
+        };
+        let files = self.picked.as_mut().map(|picks| &mut picks.files);
+        let file = files.and_then(|files| files.get_mut(usize::from(place)));
+        let Some((Shot { cover, film, part }, file)) = shot.zip(file) else {
+            self.jobs.remove(&number);
+            return self.todo.push_back(Do::Trimmed { place, part: None });
+        };
+        let kept = part.clone().unwrap_or(0..film.length);
+        let news = Trimmed {
+            from: kept.start,
+            to: kept.end,
+            size: film.size().unwrap_or(u64::MAX),
+            whole: part.is_none(),
+        };
+        // На старій обкладинці — кадр, якого людина, можливо, саме й позбулась.
+        (file.photo, file.film, file.cut) = (None, Some(film), part.is_some());
+        if let Some(job) = self.jobs.get_mut(&number) {
+            job.total = cover.len() as u64;
+            job.source = Source::Memory(Held::new(cover));
+        }
+        let part = Some(news);
+        self.todo.push_back(Do::Trimmed { place, part });
+        self.pull(number);
     }
 
     /// Приймач узяв шматок.
@@ -2723,7 +2914,7 @@ impl Files {
         let (chat, id) = (job.chat, job.id);
         let tape = match job.source {
             Source::Store(stash) => Tape::Store(stash),
-            Source::Net(spot) => Tape::Net(spot, job.need),
+            Source::Net(spot) => Tape::Net(spot, job.need, job.weight),
             _ => {
                 let why = FileTrouble::Gone;
                 return self.todo.push_back(Do::NotFilmed { chat, id, why });
@@ -2787,6 +2978,7 @@ impl Files {
                     id,
                     need,
                     file: None,
+                    weight: None,
                 };
                 self.no_picture(look, why);
             }

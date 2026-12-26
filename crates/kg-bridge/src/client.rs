@@ -7,14 +7,14 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use kg_ipc::{
     BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, LookNews, Part,
-    PlayNews, Receiver, Refusal, Status, Step, ToCore, ToUi,
+    PlayNews, Receiver, Refusal, Status, Step, StudioNews, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
 use crate::{
-    acts, calls, chats, designs, duty, films, guard, moving, panel, play, scene, screens, system,
-    talk, warm,
+    acts, calls, chats, designs, duty, films, guard, moving, panel, play, scene, screens, studio,
+    system, talk, warm,
 };
 
 use crate::api::{
@@ -92,6 +92,17 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
                 continue;
             }
             ToUi::Call(CallNews::Shown(info)) => screens::heed(info),
+            ToUi::Studio(StudioNews::Lens) => {
+                let Some([ring]) = core.given() else {
+                    return;
+                };
+                screens::lens(ring, sink);
+                continue;
+            }
+            // Останнього кадру ніхто вже не побачить.
+            ToUi::Play(PlayNews::NotRecording(_) | PlayNews::Recorded { .. }) => {
+                screens::lens_off();
+            }
             ToUi::Play(PlayNews::Clip {
                 chat,
                 id,
@@ -199,6 +210,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     design_not_picked: None,
     lock_look: None,
     panel: None,
+    studio: None,
     note: None,
 };
 
@@ -283,6 +295,17 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Duty(news) => event.duty = Some(duty::info(news)),
         ToUi::Act(news) => event.act = Some(acts::info(news)),
         ToUi::Panel(news) => event.panel = Some(panel::info(news)),
+        ToUi::Studio(news) => {
+            #[cfg(target_os = "linux")]
+            if let StudioNews::Trimmed {
+                place,
+                part: Some(_),
+            } = &news
+            {
+                crate::pictures::uncover(*place);
+            }
+            event.studio = Some(studio::info(news));
+        }
         ToUi::Gone { chat, ids } => {
             moving::gone(chat, &ids);
             event.gone = Some(GoneInfo { chat, ids });

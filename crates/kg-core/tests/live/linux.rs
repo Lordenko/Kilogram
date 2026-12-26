@@ -310,9 +310,10 @@ fn count(mut from: impl Read, needle: &[u8], buffer: &mut [u8]) -> usize {
 }
 
 /// Рядки, які приходять, коли схочуть: `expect` їх минає.
-const FREE: [&str; 20] = [
+const FREE: [&str; 21] = [
     "progress",
     "autoload",
+    "loads",
     "status",
     "link",
     "login",

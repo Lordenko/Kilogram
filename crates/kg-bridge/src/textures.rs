@@ -12,17 +12,19 @@ use crate::{films, moving, once};
 const ONCE: u32 = 0;
 const THEIRS: u32 = 1;
 const OURS: u32 = 2;
+const ROUND: u32 = 3;
 /// Перший із [`moving::PLACES`] рухомих стікерів.
-const STICKERS: u32 = 3;
+const STICKERS: u32 = 4;
 /// Перше з [`kg_ipc::FILMS`] відео.
-const FILMS: u32 = 11;
+const FILMS: u32 = 12;
 const _: () = assert!(moving::PLACES == 8 && kg_ipc::FILMS == 3);
 
-/// Екран дзвінка за номером кадру.
+/// Екран дзвінка чи кружечка за номером кадру.
 const fn whose(which: u32) -> Option<Whose> {
     match which {
         THEIRS => Some(Whose::Theirs),
         OURS => Some(Whose::Ours),
+        ROUND => Some(Whose::Round),
         _ => None,
     }
 }
