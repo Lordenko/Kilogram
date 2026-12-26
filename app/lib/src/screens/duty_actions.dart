@@ -3,7 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../chats/albums.dart';
 import '../chats/chats.dart';
 import '../chats/duties.dart';
-import '../content/marked.dart' show leads;
+import '../content/marked.dart' show leads, markWords;
+import '../content/things.dart' show commentsText;
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../l10n/generated/app_localizations.dart';
@@ -47,20 +48,18 @@ Iterable<MessageAction> dutyActions(
   );
   for (final (int at, Mark mark) in message.more.marks.indexed) {
     // Сховане під спойлером меню назвало б раніше, ніж людина його відкрила.
-    if (leads(mark) && !_isHidden(message, mark)) {
-      final String text = message.text.substring(
-        mark.start.clamp(0, message.text.length),
-        mark.end.clamp(0, message.text.length),
-      );
+    if (leads(mark) && chat.follows(mark.kind) && !_isHidden(message, mark)) {
+      final String text = markWords(message.text, mark);
       yield (
         icon: AppIcon.link,
-        label: l10n.dutyLinkTo(
-          text.length > _linkMax ? '${text.substring(0, _linkMax)}…' : text,
-        ),
-        run: () => chat.following.openMark(chat.chat, message.id, at),
+        label: l10n.dutyLinkTo(_cut(text)),
+        run: () => chat.tapMark(message.id, at, mark.kind, text),
         danger: false,
       );
     }
+  }
+  if (message.more.reach case final MessageReach reach) {
+    yield* _reachActions(l10n, chat, message, reach);
   }
   if (message.more.poll case final Poll poll) {
     if (poll.canRetract) {
@@ -87,6 +86,66 @@ Iterable<MessageAction> dutyActions(
     danger: false,
   );
 }
+
+/// Кнопки бота, картка, місце, контакт і коментарі.
+Iterable<MessageAction> _reachActions(
+  AppLocalizations l10n,
+  OpenChat chat,
+  Message message,
+  MessageReach reach,
+) sync* {
+  MessageAction opens(AppIcon icon, String label, ThingKind what) => (
+    icon: icon,
+    label: label,
+    run: () => chat.reach.open(message.id, what),
+    danger: false,
+  );
+  if (reach.keys.isNotEmpty) {
+    yield (
+      icon: AppIcon.bot,
+      label: l10n.reachKeysTitle,
+      run: () => chat.openSheet(KeysSheet(message.id)),
+      danger: false,
+    );
+  }
+  if (reach.card case WebCard(:final String url) when url.isNotEmpty) {
+    yield opens(AppIcon.link, l10n.dutyLinkTo(_cut(url)), ThingKind.card);
+  }
+  if (reach.spot != null) {
+    yield opens(AppIcon.folderTravel, l10n.reachSpotOpen, ThingKind.place);
+  }
+  if (reach.contact case final ContactCard contact) {
+    if (contact.user != 0) {
+      yield (
+        icon: AppIcon.contacts,
+        label: l10n.reachContactOpen,
+        run: () => chat.onChat?.call(contact.user, contact.name),
+        danger: false,
+      );
+      if (!contact.known) {
+        yield opens(AppIcon.add, l10n.reachContactAdd, ThingKind.contact);
+      }
+    }
+    if (contact.phone.isNotEmpty) {
+      yield (
+        icon: AppIcon.copy,
+        label: l10n.reachPhoneCopy,
+        run: () => chat.onCopy?.call(contact.phone),
+        danger: false,
+      );
+    }
+  }
+  if (reach.comments case final Comments comments) {
+    yield opens(
+      AppIcon.discussion,
+      commentsText(l10n, comments),
+      ThingKind.comments,
+    );
+  }
+}
+
+String _cut(String text) =>
+    text.length > _linkMax ? '${text.substring(0, _linkMax)}…' : text;
 
 /// На що ставити реакцію: на альбом вона одна, і стоїть на першому з його повідомлень, як в
 /// офіційних клієнтів.

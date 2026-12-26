@@ -1,3 +1,5 @@
+use kg_ipc::LINE_MAX;
+
 use super::*;
 
 const ME: i64 = 7;
@@ -556,25 +558,28 @@ fn a_message_knows_its_topic() {
         let mut raw = blank_message(9, &channel_peer(3));
         raw.reply_to = Some(header.into());
         let got = parsed(raw);
-        (got.topic, got.reply)
+        (got.topic, got.extra.reach.thread, got.reply)
     };
     let said = topic(|h| {
         h.forum_topic = true;
         h.reply_to_msg_id = Some(4);
     });
-    assert_eq!(said, (4, None));
+    assert_eq!(said, (4, 0, None));
     let answered = topic(|h| {
         h.forum_topic = true;
         h.reply_to_msg_id = Some(6);
         h.reply_to_top_id = Some(4);
     });
-    assert_eq!(answered, (4, Some(6)));
-    // Коментар до допису каналу — гілка, а не тема.
+    assert_eq!(answered, (4, 0, Some(6)));
+    // Коментар до допису каналу — гілка, а не тема; чи вона в нас відкрита, знає сховище. Так само
+    // виглядає й відповідь у «General», і темою її початок не буває.
     let comment = topic(|h| {
         h.reply_to_msg_id = Some(6);
         h.reply_to_top_id = Some(4);
     });
-    assert_eq!(comment, (0, Some(6)));
+    assert_eq!(comment, (0, 4, Some(6)));
+    let first = topic(|h| h.reply_to_msg_id = Some(6));
+    assert_eq!(first, (0, 6, Some(6)));
 }
 
 fn service(id: i32, action: enums::MessageAction) -> enums::Message {

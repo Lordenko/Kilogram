@@ -38,6 +38,17 @@ const FILTERS: [SearchFilter; 6] = [
     SearchFilter::Music,
 ];
 
+impl SearchFilter {
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        by_code(&FILTERS, r.u8()?)
+    }
+
+    pub(crate) fn write(self, body: &mut Vec<u8>) -> Result<(), WireError> {
+        body.push(code(&FILTERS, &self)?);
+        Ok(())
+    }
+}
+
 /// Прохання пошуку.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SearchAsk<'a> {
@@ -169,7 +180,7 @@ impl<'a> SearchAsk<'a> {
                 search: r.u32()?,
                 chat: r.i64()?,
                 topic: r.i32()?,
-                filter: by_code(&FILTERS, r.u8()?)?,
+                filter: SearchFilter::read(r)?,
                 query: r.text()?,
             },
             1 => Self::More(r.u32()?),
@@ -194,7 +205,7 @@ impl<'a> SearchAsk<'a> {
                 body.extend(search.to_le_bytes());
                 body.extend(chat.to_le_bytes());
                 body.extend(topic.to_le_bytes());
-                body.push(code(&FILTERS, &filter)?);
+                filter.write(body)?;
                 body.extend(query.as_bytes());
             }
             Self::More(search) => {

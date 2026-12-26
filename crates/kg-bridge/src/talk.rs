@@ -112,6 +112,7 @@ fn topics(list: kg_ipc::TopicList) -> to::TopicListInfo {
         mentions: row.mentions,
         reactions: row.reactions,
         draft: row.draft,
+        deed: row.deed.map(crate::reach::deed),
     });
     to::TopicListInfo {
         chat: list.chat,

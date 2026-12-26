@@ -776,10 +776,10 @@ fn a_chat_that_was_only_looked_at_is_not_in_the_list() {
         // Права звертатись немає: такого чату не відкрити.
         let mut unknown = stranger(5);
         unknown.hash = None;
-        assert!(chats.meet(1, 5, None).unwrap().is_none());
-        assert!(chats.meet(1, 5, Some(&unknown)).unwrap().is_none());
+        assert!(chats.meet(1, 5, None, 0).unwrap().is_none());
+        assert!(chats.meet(1, 5, Some(&unknown), 0).unwrap().is_none());
 
-        let touched = chats.meet(1, 5, Some(&stranger(5))).unwrap().unwrap();
+        let touched = chats.meet(1, 5, Some(&stranger(5)), 0).unwrap().unwrap();
         assert!(touched.unsure.contains(&5) && listed(chats).is_empty());
         // Порожнє тут — «ще не питали», а не «ні слова».
         let hole = |chats: &Chats<'_>| chats.older(5.into(), None, 9, false).unwrap().hole;
@@ -798,10 +798,15 @@ fn a_chat_that_was_only_looked_at_is_not_in_the_list() {
         chats.apply(1, &[Change::Dialog(marked)]).unwrap();
         assert_eq!(chats.count_unread().unwrap(), 0);
 
-        chats.meet(1, 6, Some(&stranger(6))).unwrap();
+        chats.meet(1, 6, Some(&stranger(6)), 0).unwrap();
         assert!(chats.header(5).unwrap().is_none());
         // Відомого базі називати вдруге не треба.
-        chats.meet(1, 5, None).unwrap().unwrap();
+        chats.meet(1, 5, None, 6).unwrap().unwrap();
+        assert!(
+            chats.header(6).unwrap().is_some(),
+            "the post lost its channel"
+        );
+        chats.meet(1, 5, None, 0).unwrap().unwrap();
         assert!(chats.header(6).unwrap().is_none());
         chats.apply(1, &[dialog(5, 0, 0, 0), new(5, 9)]).unwrap();
         assert_eq!(listed(chats), [5]);
@@ -810,7 +815,7 @@ fn a_chat_that_was_only_looked_at_is_not_in_the_list() {
         assert!(all.done && !all.hole && all.messages.len() == 1);
 
         // Написали першими — і він лишається, хоч далі відкрили іншого.
-        chats.meet(1, 6, None).unwrap().unwrap();
+        chats.meet(1, 6, None, 0).unwrap().unwrap();
         assert_eq!(listed(chats), [5]);
         // Список чатів перечитали: про щойно відкритий сервер у ньому не каже.
         chats.apply(1, &[Change::Listed(Some(vec![5]))]).unwrap();
@@ -820,7 +825,7 @@ fn a_chat_that_was_only_looked_at_is_not_in_the_list() {
         let channel = -1_000_000_000_060;
         let mut open = stranger(channel);
         open.flags = peer_flags::HIDDEN | peer_flags::BROADCAST;
-        chats.meet(1, channel, Some(&open)).unwrap();
+        chats.meet(1, channel, Some(&open), 0).unwrap();
         let there = [
             Change::Top(message(channel, 30)),
             dialog(channel, 30, 0, 30),
@@ -832,7 +837,7 @@ fn a_chat_that_was_only_looked_at_is_not_in_the_list() {
         open.flags = peer_flags::BROADCAST;
         let joined = [Change::Peer(open), dialog(channel, 30, 0, 30)];
         chats.apply(1, &joined).unwrap();
-        chats.meet(1, 6, None).unwrap();
+        chats.meet(1, 6, None, 0).unwrap();
         assert!(listed(chats).contains(&channel));
     });
 }

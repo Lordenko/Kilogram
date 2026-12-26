@@ -1,6 +1,7 @@
-//! Подробиці, які є не в кожного повідомлення: реакції, опитування, звання автора.
+//! Подробиці, які є не в кожного повідомлення: реакції, опитування, звання автора, кнопки й картки.
 
 use crate::chats::{LINE_MAX, many, put_count};
+use crate::reach::MessageReach;
 use crate::wire::{Reader, WireError, put_text};
 
 /// Реакцій під одним повідомленням.
@@ -103,6 +104,8 @@ pub struct MessageExtra {
     pub reactions: Vec<ReactionInfo>,
     /// Опитування.
     pub poll: Option<PollInfo>,
+    /// Кнопки, картка, місце, контакт, коментарі; `None` — нічого з цього.
+    pub reach: Option<Box<MessageReach>>,
 }
 
 impl ReactionMark {
@@ -232,6 +235,11 @@ impl MessageExtra {
             } else {
                 None
             },
+            reach: if r.bool()? {
+                Some(Box::new(MessageReach::read(r)?))
+            } else {
+                None
+            },
         };
         if extra.reactions.len() > REACTIONS_MAX {
             return Err(WireError::Value);
@@ -247,7 +255,11 @@ impl MessageExtra {
         put_count(body, self.reactions.len())?;
         self.reactions.iter().try_for_each(|one| one.write(body))?;
         body.push(self.poll.is_some().into());
-        self.poll.as_ref().map_or(Ok(()), |poll| poll.write(body))
+        self.poll.as_ref().map_or(Ok(()), |poll| poll.write(body))?;
+        body.push(self.reach.is_some().into());
+        self.reach
+            .as_ref()
+            .map_or(Ok(()), |reach| reach.write(body))
     }
 
     /// Скільки байтів займає в кадрі.
@@ -257,8 +269,10 @@ impl MessageExtra {
             .iter()
             .map(|one| one.mark.len().saturating_add(5));
         let poll = self.poll.as_ref().map_or(0, PollInfo::len);
-        let rank = self.rank.len().saturating_add(5);
-        marks.fold(poll.saturating_add(rank), usize::saturating_add)
+        let reach = self.reach.as_ref().map_or(0, |reach| reach.wire_len());
+        let rank = self.rank.len().saturating_add(6);
+        let rest = poll.saturating_add(rank).saturating_add(reach);
+        marks.fold(rest, usize::saturating_add)
     }
 }
 
@@ -298,6 +312,7 @@ pub(crate) mod samples {
                 solution: "Бо так".into(),
                 answers: vec![answer(Some(4), true), answer(None, false)],
             }),
+            reach: Some(Box::new(crate::reach::samples::reach())),
         }
     }
 }

@@ -2341,5 +2341,567 @@
   "noticeCollapse": "Collapse",
   "@noticeCollapse": {"description": "Button: back to one short notice."},
   "messageSelected": "Selected",
-  "@messageSelected": {"description": "For a screen reader: the message is among the selected ones."}
+  "@messageSelected": {"description": "For a screen reader: the message is among the selected ones."},
+  "reachKeyUrl": "{text}, link",
+  "@reachKeyUrl": {
+    "description": "For a screen reader: a button of a bot that opens a site; text is its caption.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "reachKeyLogin": "{text}, sign in to a site",
+  "@reachKeyLogin": {
+    "description": "As reachKeyUrl; the button signs you in to a site.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "reachKeyCopy": "{text}, copy",
+  "@reachKeyCopy": {
+    "description": "As reachKeyUrl; the button copies something.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "reachKeyPhone": "{text}, sends your phone number",
+  "@reachKeyPhone": {
+    "description": "As reachKeyUrl; the button gives the bot your phone number.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "reachKeyPlace": "{text}, sends your location",
+  "@reachKeyPlace": {
+    "description": "As reachKeyUrl; the button gives the bot your location.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "reachKeysTitle": "Buttons of the bot",
+  "@reachKeysTitle": {"description": "Title of a layer and an item of the menu of a message: the buttons a bot put under it."},
+  "reachKeys": "{count, plural, one{{count} button} other{{count} buttons}}",
+  "@reachKeys": {
+    "description": "For a screen reader: how many buttons a message has.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "reachCard": "Link preview: {text}",
+  "@reachCard": {
+    "description": "For a screen reader: the preview of a link in a message; text is its site, title and words.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "reachSpotOpen": "Map. Open in the browser",
+  "@reachSpotOpen": {"description": "For a screen reader: the picture of a map in a message; a tap opens the map in the browser."},
+  "reachSpotMoves": "Live location until {time}",
+  "@reachSpotMoves": {
+    "description": "Under a live location; time is 14:05.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "reachContactOpen": "Message",
+  "@reachContactOpen": {"description": "Button in a message with a contact: open the chat with this person."},
+  "reachContactAdd": "Add to contacts",
+  "@reachContactAdd": {"description": "Button in a message with a contact: add the person to your contacts."},
+  "reachPhoneCopy": "Copy number",
+  "@reachPhoneCopy": {"description": "Button: copy a phone number."},
+  "reachCommentsNone": "Leave a comment",
+  "@reachCommentsNone": {"description": "Under a channel post nobody has commented on."},
+  "reachComments": "{count, plural, one{{count} comment} other{{count} comments}}",
+  "@reachComments": {
+    "description": "Under a channel post.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "reachCommentsFresh": "new",
+  "@reachCommentsFresh": {"description": "Next to the number of comments: some of them are unread."},
+  "reachVia": "via @{bot}",
+  "@reachVia": {
+    "description": "Above a message written with an inline bot; bot is its name without @.",
+    "placeholders": {"bot": {"type": "String"}}
+  },
+  "reachBoard": "Bot keyboard",
+  "@reachBoard": {"description": "For a screen reader: the buttons of a bot under the message field."},
+  "reachBoardShow": "Show bot keyboard",
+  "@reachBoardShow": {"description": "Button in the message field."},
+  "reachBoardHide": "Hide bot keyboard",
+  "@reachBoardHide": {"description": "Button in the message field."},
+  "reachCommands": "Bot commands",
+  "@reachCommands": {"description": "Button in the message field: the list of commands of the bots in this chat."},
+  "reachMenuApp": "Open the app of the bot",
+  "@reachMenuApp": {"description": "Button in the message field: the bot offers a mini app."},
+  "reachInline": "@{bot}",
+  "@reachInline": {
+    "description": "Above the results of an inline bot; bot is its name without @.",
+    "placeholders": {"bot": {"type": "String"}}
+  },
+  "reachInlineHint": "@{bot} · {hint}",
+  "@reachInlineHint": {
+    "description": "As reachInline; hint is what the bot suggests to type.",
+    "placeholders": {"bot": {"type": "String"}, "hint": {"type": "String"}}
+  },
+  "reachInlineAsk": "@{bot} will receive everything you type after its name, as you type it, even if you never send it. Continue?",
+  "@reachInlineAsk": {
+    "description": "Before the first request to an inline bot.",
+    "placeholders": {"bot": {"type": "String"}}
+  },
+  "reachInlineTrust": "Let it see",
+  "@reachInlineTrust": {"description": "Button: let the inline bot see what is typed."},
+  "reachInlineFailed": "The bot did not answer.",
+  "@reachInlineFailed": {"description": "The inline bot has not answered."},
+  "reachInlineItem": "Result {number}",
+  "@reachInlineItem": {
+    "description": "For a screen reader: a result of an inline bot without a title.",
+    "placeholders": {"number": {"type": "int"}}
+  },
+  "reachCopied": "Copied",
+  "@reachCopied": {"description": "Under the messages, after copying."},
+  "reachBotSilent": "The bot did not answer",
+  "@reachBotSilent": {"description": "Under the messages: a button of a bot was pressed, and nothing came back."},
+  "reachSays": "Message from the bot",
+  "@reachSays": {"description": "Title of a layer with a message from a bot."},
+  "reachLater": "Not supported yet",
+  "@reachLater": {"description": "Title of a layer: Kilogram cannot do this yet."},
+  "reachLaterPay": "Kilogram does not support payments and Stars yet. Nothing has been paid.",
+  "@reachLaterPay": {"description": "A button asks for a payment."},
+  "reachLaterApp": "Kilogram does not open mini apps yet.",
+  "@reachLaterApp": {"description": "A button opens a mini app."},
+  "reachLaterGame": "Kilogram does not run games yet.",
+  "@reachLaterGame": {"description": "A button starts a game."},
+  "reachLaterPassword": "This button needs your cloud password. Kilogram does not send it to bots yet: press the button in the official app.",
+  "@reachLaterPassword": {"description": "A button of a bot asks for the cloud password."},
+  "reachLaterLogin": "This site asks for a kind of sign-in Kilogram does not support yet.",
+  "@reachLaterLogin": {"description": "A site asks for a kind of sign-in that is not supported."},
+  "reachLaterOther": "Kilogram does not support this button yet.",
+  "@reachLaterOther": {"description": "A button does something that is not supported."},
+  "reachPhoneTitle": "Phone number",
+  "@reachPhoneTitle": {"description": "Title of a layer: a bot asks for the phone number."},
+  "reachPhoneAsk": "{bot} will receive your phone number and may keep it. You cannot take it back.",
+  "@reachPhoneAsk": {
+    "description": "A bot asks for the phone number; bot is its name.",
+    "placeholders": {"bot": {"type": "String"}}
+  },
+  "reachPhoneGive": "Send my number",
+  "@reachPhoneGive": {"description": "Button: send the phone number to the bot."},
+  "reachSpotTitle": "Location",
+  "@reachSpotTitle": {"description": "Title of a layer: send a location."},
+  "reachSpotAsk": "{bot} will receive the place you enter.",
+  "@reachSpotAsk": {
+    "description": "A bot asks for the location; bot is its name.",
+    "placeholders": {"bot": {"type": "String"}}
+  },
+  "reachSpotHint": "Coordinates or a link to a map. Kilogram does not read the location of this device.",
+  "@reachSpotHint": {"description": "Under the field for a location."},
+  "reachSpotField": "50.4501, 30.5234",
+  "@reachSpotField": {"description": "Label of the field for a location."},
+  "reachSpotBad": "There are no coordinates here.",
+  "@reachSpotBad": {"description": "The text in the field is not a location."},
+  "reachSpotGive": "Send location",
+  "@reachSpotGive": {"description": "Button: send the location."},
+  "reachLoginTitle": "Sign in to a site",
+  "@reachLoginTitle": {"description": "Title of a layer: a button signs you in to a site."},
+  "reachLoginAsk": "{site} will learn your name, username and photo from {bot}.",
+  "@reachLoginAsk": {
+    "description": "A button signs you in to a site; site is its address, bot is the name of the bot.",
+    "placeholders": {"site": {"type": "String"}, "bot": {"type": "String"}}
+  },
+  "reachLoginWrite": "Let {bot} message me",
+  "@reachLoginWrite": {
+    "description": "Check box in the same layer.",
+    "placeholders": {"bot": {"type": "String"}}
+  },
+  "reachLoginPhone": "Give {site} my phone number",
+  "@reachLoginPhone": {
+    "description": "Check box in the same layer.",
+    "placeholders": {"site": {"type": "String"}}
+  },
+  "reachLoginGo": "Sign in",
+  "@reachLoginGo": {"description": "Button: sign in to the site."},
+  "reachLoginPlain": "Open without signing in",
+  "@reachLoginPlain": {"description": "Button: open the site without signing in."},
+  "reachPeerPerson": "Choose a person",
+  "@reachPeerPerson": {"description": "Title of a layer: a bot asks to choose a person."},
+  "reachPeerGroup": "Choose a group",
+  "@reachPeerGroup": {"description": "As reachPeerPerson."},
+  "reachPeerChannel": "Choose a channel",
+  "@reachPeerChannel": {"description": "As reachPeerPerson."},
+  "reachPeerChat": "Choose a chat",
+  "@reachPeerChat": {"description": "Title of a layer: where to write to an inline bot."},
+  "reachPeerAsk": "{bot} will learn whom you choose.",
+  "@reachPeerAsk": {
+    "description": "A bot asks to choose a person or a chat; bot is its name.",
+    "placeholders": {"bot": {"type": "String"}}
+  },
+  "reachPeerFind": "Search",
+  "@reachPeerFind": {"description": "Label of the search field in the list of people and chats."},
+  "reachPeerSure": "Tell {bot} about “{name}”?",
+  "@reachPeerSure": {
+    "description": "The second question before a bot learns about a person or a chat.",
+    "placeholders": {"bot": {"type": "String"}, "name": {"type": "String"}}
+  },
+  "reachPeerGive": "Share",
+  "@reachPeerGive": {"description": "Button: tell the bot about the person or chat."},
+  "reachContactTitle": "Send a contact",
+  "@reachContactTitle": {"description": "Title of a layer: send a contact."},
+  "reachContactMine": "My phone number",
+  "@reachContactMine": {"description": "First row of the same layer: your own number."},
+  "reachContactSure": "Everyone in “{to}” will see the phone number: {name}.",
+  "@reachContactSure": {
+    "description": "The question before sending a contact.",
+    "placeholders": {"name": {"type": "String"}, "to": {"type": "String"}}
+  },
+  "reachContactNoPhone": "Could not send: the phone number of this person is unknown or this chat does not take contacts.",
+  "@reachContactNoPhone": {"description": "The contact was not sent."},
+  "reachPhoneFind": "Find in Telegram",
+  "@reachPhoneFind": {"description": "Button for a phone number in a message: look for this person in Telegram."},
+  "reachPhoneFindHint": "The number goes to the Telegram server.",
+  "@reachPhoneFindHint": {"description": "Under the same button."},
+  "reachJoinTitle": "Invitation",
+  "@reachJoinTitle": {"description": "Title of a layer: a link invites to a chat."},
+  "reachJoinMembers": "{count, plural, one{Group, {count} member} other{Group, {count} members}}",
+  "@reachJoinMembers": {
+    "description": "In the same layer, under the title of a group.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "reachJoinSubscribers": "{count, plural, one{Channel, {count} subscriber} other{Channel, {count} subscribers}}",
+  "@reachJoinSubscribers": {
+    "description": "As reachJoinMembers, for a channel.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "reachJoinKnown": "Already there: {names}",
+  "@reachJoinKnown": {
+    "description": "People you know who are already in the chat.",
+    "placeholders": {"names": {"type": "String"}}
+  },
+  "reachJoinRequest": "Joining is only a request: an administrator decides.",
+  "@reachJoinRequest": {"description": "Under the invitation: an administrator decides."},
+  "reachJoinAsk": "Send request",
+  "@reachJoinAsk": {"description": "Button: send a request to join."},
+  "reachJoinRequested": "Request sent. The chat will appear when an administrator lets you in.",
+  "@reachJoinRequested": {"description": "The request to join has been sent."},
+  "reachJoinExpired": "This invitation no longer works.",
+  "@reachJoinExpired": {"description": "The invitation no longer works."},
+  "reachJoinFull": "Either the chat is full or you are in too many chats.",
+  "@reachJoinFull": {"description": "Too many chats or members."},
+  "reachJoinFailed": "The server did not let you in. Try again later.",
+  "@reachJoinFailed": {"description": "The server refused for now."},
+  "reachJoinBot": "This chat lets people in through a mini app of its bot, and Kilogram does not open those yet.",
+  "@reachJoinBot": {"description": "A bot of the chat wants to show a mini app first."},
+  "reachJoinPaid": "This chat is paid, and Kilogram does not support payments yet.",
+  "@reachJoinPaid": {"description": "The chat costs money."},
+  "reachCommentIn": "Comment in the group: {name}",
+  "@reachCommentIn": {"description": "In the empty message field under a post: which group the comment goes to.", "placeholders": {"name": {"type": "String"}}},
+  "reachToComments": "Comments",
+  "@reachToComments": {"description": "Name of the place where a post is discussed."},
+  "reachToSaved": "Saved from {name}",
+  "@reachToSaved": {
+    "description": "For a screen reader and the message field: messages saved from one chat.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "reachFlat": "Show as one chat",
+  "@reachFlat": {"description": "Menu of a group with topics: show it as one chat."},
+  "reachForum": "Show topics",
+  "@reachForum": {"description": "Menu of a group shown as one chat."},
+  "reachTopicUp": "Move up",
+  "@reachTopicUp": {"description": "Menu of a pinned topic."},
+  "reachTopicDown": "Move down",
+  "@reachTopicDown": {"description": "Menu of a pinned topic."},
+  "reachTopicColor": "Colour {number}",
+  "@reachTopicColor": {
+    "description": "For a screen reader: a colour of the icon of a new topic.",
+    "placeholders": {"number": {"type": "int"}}
+  },
+  "reachTopicIcon": "Emoji for the icon",
+  "@reachTopicIcon": {"description": "Button: choose an emoji as the icon of a topic."},
+  "reachTopicNoIcon": "No emoji",
+  "@reachTopicNoIcon": {"description": "Button: no emoji, only the coloured icon."},
+  "reachSaved": "By chats and tags",
+  "@reachSaved": {"description": "Menu of Saved Messages and the title of the list."},
+  "reachSavedTags": "Tags",
+  "@reachSavedTags": {"description": "Heading of the tags of saved messages."},
+  "reachSavedTag": "{count, plural, one{Tag {name}: {count} message} other{Tag {name}: {count} messages}}",
+  "@reachSavedTag": {
+    "description": "For a screen reader: a tag of saved messages.",
+    "placeholders": {"name": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "reachSavedPremium": "The server searches by tag only with Telegram Premium.",
+  "@reachSavedPremium": {"description": "Under the tags without Premium."},
+  "reachSavedEmpty": "Nothing is saved yet",
+  "@reachSavedEmpty": {"description": "The list of saved messages by chat is empty."},
+  "reachSavedMine": "My notes",
+  "@reachSavedMine": {"description": "The row with notes written directly to Saved Messages."},
+  "reachFindFrom": "From…",
+  "@reachFindFrom": {"description": "Search filter: whose messages."},
+  "reachFindFromWho": "From: {name}",
+  "@reachFindFromWho": {
+    "description": "Search filter: messages of this person only.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "reachFindDay": "Date…",
+  "@reachFindDay": {"description": "Search filter: on which day."},
+  "reachFindDayOn": "Date: {date}",
+  "@reachFindDayOn": {
+    "description": "Search filter: messages of this day only; date is 24/12/2026.",
+    "placeholders": {"date": {"type": "String"}}
+  },
+  "reachFindDrop": "Remove: {what}",
+  "@reachFindDrop": {
+    "description": "For a screen reader: remove a search filter.",
+    "placeholders": {"what": {"type": "String"}}
+  },
+  "reachFindMine": "My chats",
+  "@reachFindMine": {"description": "Search by a hashtag: in your own chats."},
+  "reachFindPublic": "Public posts",
+  "@reachFindPublic": {"description": "Search by a hashtag: in the public posts of all channels."},
+  "reachFindNoOne": "Nobody found",
+  "@reachFindNoOne": {"description": "Nobody found among the members."},
+  "deedAdded": "{name} added {who}",
+  "@deedAdded": {
+    "description": "In the middle of a chat: people were added; who is their names.",
+    "placeholders": {"name": {"type": "String"}, "who": {"type": "String"}}
+  },
+  "deedRemoved": "{name} removed {who}",
+  "@deedRemoved": {
+    "description": "In the middle of a chat: a person was removed.",
+    "placeholders": {"name": {"type": "String"}, "who": {"type": "String"}}
+  },
+  "deedByLink": "{name} joined by a link",
+  "@deedByLink": {
+    "description": "In the middle of a chat: joined by a link.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedByRequest": "{name} joined by request",
+  "@deedByRequest": {
+    "description": "In the middle of a chat: the request to join was approved.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedGrown": "The group became a supergroup",
+  "@deedGrown": {"description": "In the middle of a chat: the group became a supergroup."},
+  "deedPhotoGone": "Chat photo removed",
+  "@deedPhotoGone": {"description": "In the middle of a chat: the photo of the chat was removed."},
+  "deedScore": "{count, plural, one{{name} scored {count} point} other{{name} scored {count} points}}",
+  "@deedScore": {
+    "description": "In the middle of a chat: points in a game.",
+    "placeholders": {"name": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "deedPaid": "Paid: {sum}",
+  "@deedPaid": {
+    "description": "In the middle of a chat: a payment; sum is 5.00 USD.",
+    "placeholders": {"sum": {"type": "String"}}
+  },
+  "deedRefunded": "Refunded: {sum}",
+  "@deedRefunded": {
+    "description": "In the middle of a chat: money was returned.",
+    "placeholders": {"sum": {"type": "String"}}
+  },
+  "deedRefundedPlain": "The payment was refunded",
+  "@deedRefundedPlain": {"description": "In the middle of a chat: money was returned, the sum is unknown."},
+  "deedBotAllowed": "You let the bot message you when you signed in to {what}",
+  "@deedBotAllowed": {
+    "description": "In the middle of a chat: the bot may write; what is a site or an app.",
+    "placeholders": {"what": {"type": "String"}}
+  },
+  "deedBotAllowedPlain": "You let the bot message you",
+  "@deedBotAllowedPlain": {"description": "In the middle of a chat: the bot may write."},
+  "deedSignedUp": "{name} is now in Telegram",
+  "@deedSignedUp": {
+    "description": "In the middle of a chat: the person is now in Telegram.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedNear": "{count, plural, one{{name} is within {count} metre of {who}} other{{name} is within {count} metres of {who}}}",
+  "@deedNear": {
+    "description": "In the middle of a chat: two people are close to each other.",
+    "placeholders": {"name": {"type": "String"}, "who": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "deedTalkBegan": "Voice chat started",
+  "@deedTalkBegan": {"description": "In the middle of a chat: a group call began."},
+  "deedTalkEnded": "Voice chat ended: {time}",
+  "@deedTalkEnded": {
+    "description": "In the middle of a chat: a group call ended; time is 5 minutes.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "deedTalkInvite": "{name} invited {who} to the voice chat",
+  "@deedTalkInvite": {
+    "description": "In the middle of a chat: people were called to a group call.",
+    "placeholders": {"name": {"type": "String"}, "who": {"type": "String"}}
+  },
+  "deedTalkPlanned": "Voice chat scheduled for {date}",
+  "@deedTalkPlanned": {
+    "description": "In the middle of a chat: a group call is planned; date is 24/12/2026 14:05.",
+    "placeholders": {"date": {"type": "String"}}
+  },
+  "deedTheme": "{name} set the chat theme {emoji}",
+  "@deedTheme": {
+    "description": "In the middle of a chat: the theme of the chat.",
+    "placeholders": {"name": {"type": "String"}, "emoji": {"type": "String"}}
+  },
+  "deedThemeGone": "{name} removed the chat theme",
+  "@deedThemeGone": {
+    "description": "In the middle of a chat: the theme was removed.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedWall": "{name} changed the wallpaper",
+  "@deedWall": {
+    "description": "In the middle of a chat: a new wallpaper.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedAppData": "The bot received data from the button “{what}”",
+  "@deedAppData": {
+    "description": "In the middle of a chat: data went to the bot; what is the caption of the button.",
+    "placeholders": {"what": {"type": "String"}}
+  },
+  "deedPremium": "{name} gave Telegram Premium: {time}",
+  "@deedPremium": {
+    "description": "In the middle of a chat: a gift: Premium; time is 90 days.",
+    "placeholders": {"name": {"type": "String"}, "time": {"type": "String"}}
+  },
+  "deedTopicMade": "Topic “{title}” created",
+  "@deedTopicMade": {
+    "description": "In the middle of a chat: a topic was created.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "deedTopicNamed": "New topic name: {title}",
+  "@deedTopicNamed": {
+    "description": "In the middle of a chat: a topic was renamed.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "deedTopicIcon": "Topic icon changed",
+  "@deedTopicIcon": {"description": "In the middle of a chat: the icon of the topic changed."},
+  "deedTopicClosed": "Topic closed",
+  "@deedTopicClosed": {"description": "In the middle of a chat: the topic was closed."},
+  "deedTopicOpened": "Topic reopened",
+  "@deedTopicOpened": {"description": "In the middle of a chat: the topic was reopened."},
+  "deedTopicHidden": "Topic hidden",
+  "@deedTopicHidden": {"description": "In the middle of a chat: the topic was hidden."},
+  "deedTopicShown": "Topic shown again",
+  "@deedTopicShown": {"description": "In the middle of a chat: the topic is shown again."},
+  "deedPhotoOffer": "{name} suggested a profile photo",
+  "@deedPhotoOffer": {
+    "description": "In the middle of a chat: suggests a profile photo.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedShared": "The bot now knows about: {who}",
+  "@deedShared": {
+    "description": "In the middle of a chat: people or chats were named to the bot.",
+    "placeholders": {"who": {"type": "String"}}
+  },
+  "deedSharedMany": "{count, plural, one{{count} chat was shared with the bot} other{{count} chats were shared with the bot}}",
+  "@deedSharedMany": {
+    "description": "In the middle of a chat: as sharedMany, without names.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "deedGiveaway": "Giveaway started",
+  "@deedGiveaway": {"description": "In the middle of a chat: a giveaway began."},
+  "deedWinners": "{count, plural, one{Giveaway ended: {count} winner} other{Giveaway ended: {count} winners}}",
+  "@deedWinners": {
+    "description": "In the middle of a chat: a giveaway ended.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "deedBoost": "{count, plural, one{{name} boosted the group} other{{name} boosted the group {count} times}}",
+  "@deedBoost": {
+    "description": "In the middle of a chat: the group was boosted.",
+    "placeholders": {"name": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "deedStars": "{count, plural, one{{name} gave {count} Star} other{{name} gave {count} Stars}}",
+  "@deedStars": {
+    "description": "In the middle of a chat: a gift: Stars.",
+    "placeholders": {"name": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "deedGift": "{name} sent a gift",
+  "@deedGift": {
+    "description": "In the middle of a chat: a gift.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedPrice": "{count, plural, one{A message costs {count} Star} other{A message costs {count} Stars}}",
+  "@deedPrice": {
+    "description": "In the middle of a chat: the price of a message.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "deedPriceNone": "Messages are free now",
+  "@deedPriceNone": {"description": "In the middle of a chat: messages are free again."},
+  "deedTodoDone": "{count, plural, one{{name} completed {count} item} other{{name} completed {count} items}}",
+  "@deedTodoDone": {
+    "description": "In the middle of a chat: items of a checklist were done.",
+    "placeholders": {"name": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "deedTodoUndone": "{count, plural, one{{name} unchecked {count} item} other{{name} unchecked {count} items}}",
+  "@deedTodoUndone": {
+    "description": "In the middle of a chat: items of a checklist are not done after all.",
+    "placeholders": {"name": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "deedTodoMore": "{count, plural, one{{name} added {count} item} other{{name} added {count} items}}",
+  "@deedTodoMore": {
+    "description": "In the middle of a chat: items were added to a checklist.",
+    "placeholders": {"name": {"type": "String"}, "count": {"type": "int"}}
+  },
+  "deedPostTaken": "The suggested post was accepted",
+  "@deedPostTaken": {"description": "In the middle of a chat: a suggested post was accepted."},
+  "deedPostRefused": "The suggested post was rejected",
+  "@deedPostRefused": {"description": "In the middle of a chat: a suggested post was rejected."},
+  "deedPostRefusedWhy": "The suggested post was rejected: {why}",
+  "@deedPostRefusedWhy": {
+    "description": "In the middle of a chat: a suggested post was rejected; why is the reason.",
+    "placeholders": {"why": {"type": "String"}}
+  },
+  "deedBirthday": "{name} suggests adding your birthday",
+  "@deedBirthday": {
+    "description": "In the middle of a chat: suggests to add the date of birth.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedOwnerSoon": "{who} will become the owner",
+  "@deedOwnerSoon": {
+    "description": "In the middle of a chat: the chat will have a new owner.",
+    "placeholders": {"who": {"type": "String"}}
+  },
+  "deedOwner": "{who} is the owner now",
+  "@deedOwner": {
+    "description": "In the middle of a chat: the chat has a new owner.",
+    "placeholders": {"who": {"type": "String"}}
+  },
+  "deedAnswerMore": "New poll answer: {answer}",
+  "@deedAnswerMore": {
+    "description": "In the middle of a chat: an answer was added to a poll.",
+    "placeholders": {"answer": {"type": "String"}}
+  },
+  "deedAnswerGone": "Poll answer removed: {answer}",
+  "@deedAnswerGone": {
+    "description": "In the middle of a chat: an answer was removed from a poll.",
+    "placeholders": {"answer": {"type": "String"}}
+  },
+  "deedBotMade": "Bot created: {who}",
+  "@deedBotMade": {
+    "description": "In the middle of a chat: a bot was created.",
+    "placeholders": {"who": {"type": "String"}}
+  },
+  "deedBotAdded": "{who} added a bot",
+  "@deedBotAdded": {
+    "description": "In the middle of a chat: a bot was added.",
+    "placeholders": {"who": {"type": "String"}}
+  },
+  "deedCall": "Call: {time}",
+  "@deedCall": {
+    "description": "In the middle of a chat: a call; time is 5 minutes.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "deedCallPlain": "Call",
+  "@deedCallPlain": {"description": "In the middle of a chat: a call of unknown length."},
+  "deedCallMissed": "Missed call",
+  "@deedCallMissed": {"description": "In the middle of a chat: a missed call to you."},
+  "deedCallSilent": "No answer",
+  "@deedCallSilent": {"description": "In the middle of a chat: your call was not answered."},
+  "deedCallRefused": "Call declined",
+  "@deedCallRefused": {"description": "In the middle of a chat: a call was declined."},
+  "deedTimer": "Messages will be deleted after {time}",
+  "@deedTimer": {
+    "description": "In the middle of a chat: automatic deletion; time is 1 day.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "deedTimerOff": "Messages are no longer deleted automatically",
+  "@deedTimerOff": {"description": "In the middle of a chat: automatic deletion is off."},
+  "deedScreenshot": "{name} took a screenshot",
+  "@deedScreenshot": {
+    "description": "In the middle of a chat: took a screenshot.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedDocuments": "The bot received your Telegram Passport documents",
+  "@deedDocuments": {"description": "In the middle of a chat: gave documents to the bot."},
+  "deedWallet": "Wallet operation",
+  "@deedWallet": {"description": "In the middle of a chat: an operation with the wallet."},
+  "deedGiftOffer": "An offer for a gift",
+  "@deedGiftOffer": {"description": "In the middle of a chat: an offer about a gift."},
+  "deedCommunity": "The group moved to another community",
+  "@deedCommunity": {"description": "In the middle of a chat: the group moved to another community."},
+  "deedViaCommunity": "{name} joined through a community",
+  "@deedViaCommunity": {
+    "description": "In the middle of a chat: joined through a community.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "deedFree": "This message was free",
+  "@deedFree": {"description": "In the middle of a chat: wrote without a payment."}
 }

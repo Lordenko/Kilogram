@@ -86,6 +86,7 @@ fn full(online: u32, dress: Dress) -> Full {
         unique: 0,
         online,
         dress,
+        helpers: Vec::new(),
     }
 }
 

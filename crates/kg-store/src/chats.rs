@@ -31,6 +31,7 @@ mod folders;
 mod library;
 mod mute;
 mod places;
+mod reach;
 mod read;
 pub(crate) mod secret;
 mod songs;
@@ -51,6 +52,8 @@ pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
 pub(crate) use places::MIGRATION_13;
 pub use places::{PLACES_MAX, Place, Places};
+pub(crate) use reach::MIGRATION_19;
+pub use reach::{Board, Reach, Talk, Who};
 pub use read::{Attached, ChatRow, Header, Named, Quoted, Shown, Stretch, Unread};
 pub use secret::{
     Early, Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
@@ -326,6 +329,9 @@ pub mod peer_flags {
     pub const PUBLIC: u32 = 1 << 14;
     /// Міняти відомості про чат, зокрема автовидалення.
     pub const INFO: u32 = 1 << 15;
+    /// Групу з темами показують одним чатом. Стоїть у списку чатів, а не в об'єкті, тож у [`Peer`]
+    /// його не буває: дописує читання.
+    pub const FLAT: u32 = 1 << 22;
     /// Контакт. Цей і наступні чотири кажуть, у які папки чат потрапляє сам, і стоять на тих самих
     /// місцях, що й у [`folder_flags`](super::folder_flags).
     pub const CONTACT: u32 = 1 << 16;
@@ -1047,6 +1053,44 @@ pub enum Change {
     },
     /// Стікери, GIF, власні емодзі й переліки їх.
     Stock(Box<Stock>),
+    /// Сервер дочитав сторінку за посиланням.
+    Paged {
+        /// Її номер.
+        page: i64,
+        /// Картка — запис ядра; порожній — її не буде.
+        card: Vec<u8>,
+        /// Картинка на ній.
+        file: Option<File>,
+    },
+    /// Новини про коментарі до допису.
+    Talked {
+        /// Канал.
+        chat: i64,
+        /// Допис.
+        id: i32,
+        /// Скільки їх; `None` — не сказано.
+        count: Option<u32>,
+        /// Найновіший; 0 — не сказано.
+        top: i32,
+        /// До якого прочитали; 0 — не сказано.
+        seen: i32,
+    },
+    /// Чи показувати групу з темами одним чатом.
+    Flat {
+        /// Група.
+        chat: i64,
+        /// Чи одним.
+        on: bool,
+    },
+    /// Усі розмови «Збереженого», від найновіших: чиє, останнє повідомлення й чи закріплено.
+    Saved {
+        /// Чат із собою.
+        chat: i64,
+        /// Вони.
+        all: Vec<(i64, i32, bool)>,
+        /// Це вони всі: чого тут немає, того вже немає.
+        whole: bool,
+    },
 }
 
 /// Що змінилось: за цим ядро оновлює показане.
@@ -1086,6 +1130,8 @@ pub struct Touched {
     pub packs: BTreeSet<i64>,
     /// Переліки.
     pub lists: BTreeSet<List>,
+    /// Розмови, де змінилась клавіатура бота.
+    pub boards: BTreeSet<Room>,
 }
 
 /// З чого мережі починати.
@@ -1128,7 +1174,10 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 30] = [
+const TABLES: [&str; 33] = [
+    "tg_reach",
+    "tg_board",
+    "tg_inline",
     "tg_doc",
     "tg_set",
     "tg_shelf",

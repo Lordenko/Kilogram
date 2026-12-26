@@ -18,7 +18,7 @@ use kg_store::chats::{
 };
 
 use super::duty::is_premium;
-use super::talk::{can_leave, highest, place, room_of, shelf};
+use super::talk::{can_leave, highest, place, room_of, shelf, within};
 use super::{Answer, Ask, Book, Cargo, Parcel, Stamp, View, extra, join, kind, own_marks};
 use crate::files::Envelope;
 use crate::net::{self, ActTold, ActWork, Invitation, Invite, LAYER, TalkWork, Work, line};
@@ -739,7 +739,7 @@ impl Book {
         let Some(header) = db.header(chat)? else {
             return Ok(Answer::refuse(chat, ChatRefusal::Gone));
         };
-        let (asked, room) = (room, room_of(&header, room));
+        let (asked, room) = (room, room_of(db, &header, room)?);
         let there = |id: i32| {
             let mut answer = Answer::default();
             answer.tell.push(told(ActNews::Place {
@@ -766,7 +766,13 @@ impl Book {
                 return Ok(there(db.dated(chat, date)?.unwrap_or(0)));
             }
             _ if is_secret(chat) => return Ok(there(0)),
-            Seek::Date(date) => ActWork::Date { room, date },
+            Seek::Date(date) => ActWork::Date {
+                room,
+                within: within(db, &header, room)?,
+                date,
+            },
+            // Згадок у «Збереженому» немає, а номера його розмови сервер не знає.
+            _ if db.saved_from(room)? != 0 => return Ok(there(0)),
             Seek::Mention => unseen(true),
             Seek::Reaction => unseen(false),
             // Розмов, про які ми не чули, безліч, а черга одна (правило 12).
@@ -1252,7 +1258,7 @@ pub(super) fn target(db: &Chats<'_>, to: Room) -> Result<Result<Room, ChatRefusa
     let Some(header) = db.header(to.chat)? else {
         return Ok(Err(ChatRefusal::Gone));
     };
-    let to = room_of(&header, to);
+    let to = room_of(db, &header, to)?;
     let writes = place(db, to)?.is_some_and(|place| place.flags & peer_flags::WRITE != 0);
     // У секретний чат чужого не несуть: сервер не вміє цього сам.
     if writes && !is_secret(to.chat) {

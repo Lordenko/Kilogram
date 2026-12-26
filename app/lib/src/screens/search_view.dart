@@ -4,11 +4,16 @@ import 'package:material_ui/material_ui.dart';
 
 import '../chats/chats.dart';
 import '../chats/search.dart';
+import '../content/reactions.dart' show ReactionFace;
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
+import '../design/parts/app_icon.dart';
+import '../design/parts/avatar.dart';
 import '../design/parts/icon_action.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/date_picker.dart';
+import '../widgets/entry_field.dart';
 import '../widgets/row_list.dart';
 import '../widgets/row_menu.dart';
 import '../widgets/screen_body.dart';
@@ -16,6 +21,7 @@ import '../widgets/whole_seen.dart';
 import 'ad_view.dart';
 import 'chat_row_tile.dart';
 import 'chat_texts.dart';
+import 'peer_picker.dart' show PeerRow;
 
 /// Знайдене — на місці списку чатів.
 class SearchView extends StatefulWidget {
@@ -33,6 +39,18 @@ class SearchView extends StatefulWidget {
 class _SearchViewState extends State<SearchView> {
   /// Меню реклами: хто рекламодавець і скарга.
   final GlobalKey<RowMenuState> menu = GlobalKey<RowMenuState>();
+
+  /// Ім'я того, чиї повідомлення шукають.
+  final TextEditingController _who = TextEditingController();
+
+  /// Відкрито календар.
+  bool _dates = false;
+
+  @override
+  void dispose() {
+    _who.dispose();
+    super.dispose();
+  }
 
   Chats get chats => widget.chats;
   GlobalKey<RowListState> get rows => widget.rows;
@@ -56,7 +74,7 @@ class _SearchViewState extends State<SearchView> {
               children: <Widget>[
                 Expanded(
                   child: Text(
-                    l10n.talkSearchIn(place.title),
+                    l10n.talkSearchIn(chatTitle(l10n, place.kind, place.title)),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: look.text(TextRole.section, ColorRole.windowBoldFg),
@@ -70,7 +88,38 @@ class _SearchViewState extends State<SearchView> {
               ],
             ),
           ),
-        _filters(l10n, look, search),
+        if (search.isTag)
+          _row(<Widget>[
+            _choice(
+              look,
+              l10n.reachFindMine,
+              on: !search.public,
+              onTap: () => search.showPublic(on: false),
+            ),
+            _choice(
+              look,
+              l10n.reachFindPublic,
+              on: search.public,
+              onTap: () => search.showPublic(on: true),
+            ),
+          ]),
+        // Серед чужих дописів сервер ні за видом, ні за людиною не шукає.
+        if (!(search.isTag && search.public)) _filters(l10n, look, search),
+        if (search.place case final SearchPlace place)
+          _bounds(l10n, look, search, place),
+        if (_dates)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: DatePicker(
+              action: l10n.talkSearch,
+              onDate: (int day) {
+                setState(() => _dates = false);
+                search.onDay(day);
+              },
+            ),
+          ),
+        if (search.people case final List<Hint> people)
+          _people(l10n, search, people),
         if (search.loading) const LinearProgressIndicator(minHeight: 2),
         if (search.trouble case final ChatRefusal trouble)
           Padding(
@@ -83,38 +132,182 @@ class _SearchViewState extends State<SearchView> {
   }
 
   Widget _filters(AppLocalizations l10n, Look look, Search search) =>
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
+      _row(<Widget>[
+        for (final SearchFilter filter in SearchFilter.values)
+          _choice(
+            look,
+            _filterText(l10n, filter),
+            on: filter == search.filter,
+            onTap: () => search.pick(filter),
+          ),
+      ]);
+
+  static Widget _row(List<Widget> children) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    child: Row(children: children),
+  );
+
+  static Widget _choice(
+    Look look,
+    String text, {
+    required bool on,
+    required VoidCallback onTap,
+  }) => Semantics(
+    container: true,
+    button: true,
+    selected: on,
+    child: InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        child: Text(
+          text,
+          style: look.text(
+            TextRole.body,
+            on ? ColorRole.linkFg : ColorRole.windowSubFg,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  /// Чиї, якого дня й з яким тегом: натиск на вибране прибирає його.
+  Widget _bounds(
+    AppLocalizations l10n,
+    Look look,
+    Search search,
+    SearchPlace place,
+  ) => _row(<Widget>[
+    // Удвох і в каналі автора й так видно; учасників дає лише група.
+    if (search.from case final Hint from)
+      _bound(
+        l10n,
+        look,
+        l10n.reachFindFromWho(from.title),
+        onDrop: () => search.choose(null),
+      )
+    else if (place.kind == ChatKind.group)
+      _choice(
+        look,
+        l10n.reachFindFrom,
+        on: search.people != null,
+        onTap: () {
+          _who.clear();
+          setState(() => _dates = false);
+          search.lookFor(search.people == null ? '' : null);
+        },
+      ),
+    if (search.day != 0)
+      _bound(
+        l10n,
+        look,
+        l10n.reachFindDayOn(dateText(search.day)),
+        onDrop: () => search.onDay(0),
+      )
+    else
+      _choice(
+        look,
+        l10n.reachFindDay,
+        on: _dates,
+        onTap: () {
+          search.lookFor(null);
+          setState(() => _dates = !_dates);
+        },
+      ),
+    if (search.tag case final SavedTag tag)
+      _bound(
+        l10n,
+        look,
+        tag.title.isEmpty ? l10n.reachSavedTags : tag.title,
+        face: ReactionFace(
+          tag.mark,
+          style: look.text(TextRole.body, ColorRole.linkFg),
+        ),
+        onDrop: () => search.withTag(null),
+      ),
+  ]);
+
+  static Widget _bound(
+    AppLocalizations l10n,
+    Look look,
+    String text, {
+    required VoidCallback onDrop,
+    Widget? face,
+  }) => Semantics(
+    container: true,
+    button: true,
+    label: l10n.reachFindDrop(text),
+    excludeSemantics: true,
+    onTap: onDrop,
+    child: InkWell(
+      onTap: onDrop,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         child: Row(
+          spacing: 6,
           children: <Widget>[
-            for (final SearchFilter filter in SearchFilter.values)
-              Semantics(
-                container: true,
-                button: true,
-                selected: filter == search.filter,
-                child: InkWell(
-                  onTap: () => search.pick(filter),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 9,
-                    ),
-                    child: Text(
-                      _filterText(l10n, filter),
-                      style: look.text(
-                        TextRole.body,
-                        filter == search.filter
-                            ? ColorRole.linkFg
-                            : ColorRole.windowSubFg,
-                      ),
-                    ),
+            ?face,
+            Text(text, style: look.text(TextRole.body, ColorRole.linkFg)),
+            AppIconView(
+              AppIcon.close,
+              size: 14,
+              color: look.color(ColorRole.linkFg),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  /// Чиї повідомлення шукати: учасники групи.
+  Widget _people(AppLocalizations l10n, Search search, List<Hint> people) =>
+      Padding(
+        padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 4,
+          children: <Widget>[
+            EntryField(
+              controller: _who,
+              label: l10n.reachPeerFind,
+              onChanged: () => search.lookFor(_who.text.trim()),
+              onSubmitted: () {
+                if (people.isNotEmpty) {
+                  search.choose(people.first);
+                }
+              },
+            ),
+            if (people.isEmpty)
+              Text(
+                l10n.reachFindNoOne,
+                textAlign: TextAlign.center,
+                style: Look.of(context)
+                    .text(TextRole.small, ColorRole.windowSubFg),
+              ),
+            for (final Hint one in people.take(_peopleSeen))
+              SizedBox(
+                height: math.max(
+                  44,
+                  MediaQuery.textScalerOf(context).scale(44),
+                ),
+                child: PeerRow(
+                  face: AvatarFace.chat(
+                    one.chat,
+                    ChatKind.person,
+                    one.title,
+                    photo: one.photo,
                   ),
+                  title: one.title,
+                  name: one.name,
+                  onTap: () => search.choose(one),
                 ),
               ),
           ],
         ),
       );
+
+  static const int _peopleSeen = 5;
 
   static String _filterText(AppLocalizations l10n, SearchFilter filter) =>
       switch (filter) {

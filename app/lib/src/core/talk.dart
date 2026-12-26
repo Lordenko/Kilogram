@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'acts.dart';
 import 'chats.dart';
 import 'duty.dart';
+import 'reach.dart' show Deed, MessageReach;
 
 /// Символів у назві папки: довшої сервер не бере.
 const int folderTitleMax = 12;
@@ -212,6 +213,7 @@ final class MessageMore {
     this.reactions = const <Reaction>[],
     this.poll,
     this.stirs = false,
+    this.reach,
   });
 
   /// 0 — без теми.
@@ -233,6 +235,9 @@ final class MessageMore {
 
   /// Згадка чи реакція, якої людина ще не бачила.
   final bool stirs;
+
+  /// Кнопки, картка, місце, контакт, коментарі, подія; `null` — нічого з цього.
+  final MessageReach? reach;
 }
 
 /// Подробиці відкритого чату.
@@ -250,6 +255,7 @@ final class ChatMore {
     this.mentions = 0,
     this.reactions = 0,
     this.lives = 0,
+    this.flat = false,
   });
 
   /// Група з темами.
@@ -277,6 +283,9 @@ final class ChatMore {
 
   /// Скільки секунд живуть нові повідомлення; 0 — завжди.
   final int lives;
+
+  /// Група з темами, яку людина показує одним чатом.
+  final bool flat;
 }
 
 /// Подробиці рядка списку чатів.
@@ -291,6 +300,7 @@ final class ChatRowMore {
     this.tags = const <int>[],
     this.mentions = 0,
     this.reactions = 0,
+    this.deed,
   });
 
   /// Група з темами: відкривати список тем, а не історію.
@@ -312,6 +322,9 @@ final class ChatRowMore {
   /// Скількох згадок і реакцій на своє людина ще не бачила.
   final int mentions;
   final int reactions;
+
+  /// Що сталось, якщо останнє — подія.
+  final Deed? deed;
 }
 
 /// Тема групи.
@@ -363,6 +376,7 @@ final class TopicRow {
     this.draft = '',
     this.mentions = 0,
     this.reactions = 0,
+    this.deed,
   });
 
   final Topic info;
@@ -377,6 +391,7 @@ final class TopicRow {
   final String draft;
   final int mentions;
   final int reactions;
+  final Deed? deed;
 }
 
 /// Папка.

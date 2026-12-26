@@ -17,6 +17,7 @@
     python3 scripts/live-app.py target/live-app --media    # стікери, альбом, голосові; потрібні ffmpeg і PipeWire
     python3 scripts/live-app.py target/live-app --films    # GIF, відео, кружечок, одноразове відео; те саме
     python3 scripts/live-app.py target/live-app --acts     # цитата мишею, вибір, пересилання, звук, видалення
+    python3 scripts/live-app.py target/live-app --bots     # кнопки, inline, картка й карта, коментарі, запрошення
     python3 scripts/live-app.py target/live-app --focus    # затиснуте мишею повідомлення: реакція, меню, Esc
     python3 scripts/live-app.py target/live-app --panel    # стікери, буфер, перетягування, перегляд; те саме й GTK 3
     python3 scripts/live-app.py target/live-app --looks    # «у мережі», тема, шпалери, риска, видалене
@@ -63,13 +64,18 @@ ONCE = "71940385526174"
 # Закріплений канал і чат, який Telegram позначив шахрайським.
 NEWS = -1_000_000_000_004
 LIAR = -1_000_000_000_003
+# Бот і канал, у який лише запрошують.
+BOT = 900
+FAR = -1_000_000_000_060
 # Група з темами.
 CLUB = -1_000_000_000_050
 # Код кнопки з `linux/input-event-codes.h`.
 RIGHT_BUTTON = 273
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
     "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "left": 113, "right": 114, "menu": 135, "esc": 9,
-    "c": 54, "d": 40, "v": 55, "pageup": 112, "pagedown": 117}
+    "c": 54, "d": 40, "v": 55, "pageup": 112, "pagedown": 117,
+    # Ім'я inline-бота: «@» і «_» — із Shift.
+    "b": 56, "i": 31, "l": 46, "n": 57, "o": 32, "t": 28, "_": 20}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопки QR-коду, проксі,
 # блокування, безпеки й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
 LOCK, SECURITY, NOTE_FIELD = 3, 4, 5
@@ -574,8 +580,8 @@ class Room:
         assert not self.taken(), "місце в чипі лишилось зайнятим"
 
 
-def enter(app, server, row=1):
-    """Вхід, список і чат з Олею: вона в рядку [row], перший — закріплений канал."""
+def enter(app, server, row=1, chat=5):
+    """Вхід, список і чат — без іншого слова з Олею: він у рядку [row], перший — закріплений канал."""
     app.keys(*"380000000000", "enter")
     pause(1.5)
     app.shot("c1-code")
@@ -588,7 +594,7 @@ def enter(app, server, row=1):
     wait("список чатів", lambda: not moving(app, "c2-list"))
     app.focus(*["down"] * row)
     app.keys("enter")
-    server.expect("asked history 5 ")
+    server.expect(f"asked history {chat} ")
     app.shot("c3-chat")
 
 
@@ -1137,6 +1143,102 @@ def acts(app, desktop, server, report):
     app.shot("b4-locked")
     report("ядро після блокування", app.leaks())
     # Паніка блокує суворо, і з закритим вікном вийшло б і ядро: далі перевіряємо те, що лишається.
+    app.unlock()
+
+
+def bots(app, server, report):
+    """Кнопка бота, inline-відповідь, картка, карта й контакт; коментарі до допису; вступ за посиланням."""
+    cover, map_ = app.shots / "cover.jpg", app.shots / "map.png"
+    picture(cover, "orange", NOTE)
+    subprocess.run(["magick", "-size", "800x440", "xc:#d8e6c8", "-stroke", "white", "-strokewidth", "14",
+                    "-draw", "line 0,300 800,120", "-draw", "line 260,0 420,440", f"PNG24:{map_}"], check=True)
+    for line in (f"map {map_}", f"cover 2 640x400 {cover}", f"bot {BOT} clinic_bot Клініка",
+                 f"commands {BOT} start=Почати help=Допомога", f"inline-bot {BOT} Кого шукаємо?",
+                 f"stranger {FAR} far_news Далекі вісті", f"invitation AbCdEf {FAR}",
+                 f"buttons {BOT} Коли прийдете?"):
+        server.say(line)
+    enter(app, server, chat=BOT)
+    pause(1)
+    app.shot("b1-buttons")
+    app.click(400, 264)
+    server.expect(f"pressed {BOT} ")
+    pause(0.5)
+    app.shot("b2-pressed")
+    # Клац по кнопці не забирає фокуса в поля.
+    app.keys("7", "enter")
+    said = server.expect(f"sent {BOT} ")
+    assert said.endswith(" 7"), f"надіслано не те: {said}"
+    print("кнопка дійшла до бота, а набирати можна далі")
+
+    # Смужка з відповіддю бота зникає сама, і поле стає на своє місце.
+    pause(6)
+    app.keys("2", mods="SHIFT")
+    app.keys("c", "l", "i", "n", "i", "c")
+    app.keys("_", mods="SHIFT")
+    app.keys("b", "o", "t", "space")
+    pause(1.5)
+    app.shot("b3-consent")
+    assert not server.said(f"asked inline {BOT}"), "бот отримав набране без згоди"
+    app.click(615, 426.5)
+    server.expect(f'asked inline {BOT} ""')
+    app.keys("4", "2")
+    server.expect(f'asked inline {BOT} "42"')
+    pause(1)
+    app.shot("b4-found")
+    app.click(400, 380)
+    server.expect(f"handed {BOT} ")
+    pause(1)
+    app.shot("b5-picked")
+    print("inline-бот отримує набране лише після згоди")
+
+    server.say(f"card {BOT} https://example.org/story {' '.join([NOTE] * 8)}")
+    pause(2)
+    app.shot("b6-card")
+    server.say(f"place {BOT} 50.4501 30.5234 Золоті ворота")
+    server.expect("asked map ")
+    server.say(f"contact {BOT} 0 380501112233 Марія")
+    pause(1.5)
+    app.shot("b7-place")
+    print("картка, карта й контакт — від сервера Telegram")
+
+    server.say(f"discussed {NEWS} {LIAR} Відкрили нову станцію")
+    pause(1)
+    app.click(130, 130)
+    pause(1.5)
+    app.shot("b8-post")
+    app.click(420, 439)
+    server.expect(f"asked discussion {NEWS} ")
+    pause(1.5)
+    app.keys("8", "enter")
+    said = server.expect(f"sent {LIAR} ")
+    assert said.endswith(" 8"), f"прокоментовано не те: {said}"
+    pause(1)
+    app.shot("b9-comments")
+    app.click(342, 28)
+    pause(1.5)
+    app.shot("b10-back")
+    print("коментар пішов у групу обговорення")
+
+    server.say("linked 5 https://t.me/+AbCdEf сюди")
+    pause(1)
+    app.click(130, 192)
+    pause(1.5)
+    app.click(355, 428)
+    server.expect("asked invitation AbCdEf")
+    pause(1)
+    app.shot("b11-invitation")
+    assert not server.said("knocked "), "вступ без згоди"
+    app.click(497, 332)
+    server.expect(f"joined {FAR}")
+    pause(1.5)
+    app.shot("b12-joined")
+    print("запрошення: спершу картка чату, тоді вступ")
+
+    assert app.leaks(), "пошук не бачить картки в пам'яті ядра"
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_screen()
+    app.shot("b13-locked")
+    report("ядро після блокування", app.leaks())
     app.unlock()
 
 
@@ -2355,6 +2457,7 @@ def main():
     parser.add_argument("--media", action="store_true", help="стікери, альбом і голосові; збірка розробника")
     parser.add_argument("--films", action="store_true", help="відео, кружечок і GIF; збірка розробника")
     parser.add_argument("--acts", action="store_true", help="дії над повідомленнями й чатами; збірка розробника")
+    parser.add_argument("--bots", action="store_true", help="боти, картки, коментарі, запрошення; збірка розробника")
     parser.add_argument("--focus", action="store_true", help="повідомлення у фокусі; збірка розробника")
     parser.add_argument("--panel", action="store_true", help="стікери, вкладення й перегляд; збірка розробника")
     parser.add_argument("--studio", action="store_true", help="редактор, кружечок і музика; збірка розробника")
@@ -2379,7 +2482,7 @@ def main():
     begin = time.time()
     talks = options.chats or options.accounts or options.design or options.calls or options.notes
     heard = options.media or options.films or options.panel or options.studio
-    talks = talks or heard or options.acts or options.focus or options.looks
+    talks = talks or heard or options.acts or options.bots or options.focus or options.looks
     server = Server(shots / "server.txt", options.calls) if talks else None
     desktop, app, room, notices, run, sound, more = Desktop(shots), None, None, None, None, None, {}
     if server:
@@ -2445,6 +2548,8 @@ def main():
             films(app, server, sound, report)
         elif options.acts:
             acts(app, desktop, server, report)
+        elif options.bots:
+            bots(app, server, report)
         elif options.focus:
             focused(app, desktop, server, report)
         elif options.panel:

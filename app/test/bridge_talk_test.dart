@@ -153,6 +153,7 @@ void main() {
     final ChatMore chat = chatMoreFrom(
       const rust.ChatMore(
         forum: true,
+        flat: false,
         topic: _topic,
         canPin: false,
         muted: true,

@@ -45,14 +45,18 @@ final class DelaySheet extends ChatSheet {
 
 /// Нове опитування.
 final class PollSheet extends ChatSheet {
-  const PollSheet();
+  const PollSheet({this.quiz});
+
+  /// Бот просить вікторину чи звичайне; `null` — вирішує людина.
+  final bool? quiz;
 }
 
-/// Закрити опитування: назад не відкрити.
+/// Вигляд чату.
 final class OutfitSheet extends ChatSheet {
   const OutfitSheet();
 }
 
+/// Закрити опитування: назад не відкрити.
 final class PollCloseSheet extends ChatSheet {
   const PollCloseSheet(this.id);
 
@@ -62,6 +66,39 @@ final class PollCloseSheet extends ChatSheet {
 /// Набір, із якого стікер повідомлення: який саме, знає `Library.met`.
 final class KitSheet extends ChatSheet {
   const KitSheet();
+}
+
+/// Кнопка бота просить відповіді: телефон, місце, вхід, кого вибрати — або каже щось важливе.
+final class PressSheet extends ChatSheet {
+  const PressSheet(this.press);
+
+  final KeyPressed press;
+}
+
+/// Натиснутий номер телефону: мітка [at] повідомлення [id].
+final class PhoneSheet extends ChatSheet {
+  const PhoneSheet(this.id, this.at, this.phone);
+
+  final int id;
+  final int at;
+  final String phone;
+}
+
+/// Кнопки бота під повідомленням [id]: до тих, що в розмові, клавіатура не дістається.
+final class KeysSheet extends ChatSheet {
+  const KeysSheet(this.id);
+
+  final int id;
+}
+
+/// Надіслати місце.
+final class SpotSheet extends ChatSheet {
+  const SpotSheet();
+}
+
+/// Надіслати контакт.
+final class ContactSheet extends ChatSheet {
+  const ContactSheet();
 }
 
 /// Прибрати бізнес-бота з чату: назад сам він не вернеться.
@@ -90,6 +127,9 @@ class Duties extends ChangeNotifier {
 
   /// Номер на все вікно: відповідь на прохання з попереднього чату не мусить збігтися з цим.
   static int _number = 0;
+
+  /// Номер для прохання, на яке відповість [posted].
+  static int nextNumber() => ++_number;
 
   /// Посилання привело до бота, якому є що передати: параметр іде лише з кнопкою «Почати».
   bool starts = false;
@@ -154,6 +194,11 @@ class Duties extends ChangeNotifier {
           OutfitSheet() ||
           PollCloseSheet() ||
           BotRemoveSheet() ||
+          PressSheet() ||
+          PhoneSheet() ||
+          KeysSheet() ||
+          SpotSheet() ||
+          ContactSheet() ||
           KitSheet():
         break;
     }

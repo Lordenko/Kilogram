@@ -536,7 +536,17 @@ impl Sync {
             StockWork::List(which, hash) => {
                 list(*which, *hash, body).map(|stock| self.learnt(stock))
             }
-            StockWork::Kit(..) => kit(body).map(|stock| self.learnt(stock)),
+            StockWork::Kit(asked, _) => kit(body).map(|stock| {
+                let met = stock.packs.first().map(|pack| Kit {
+                    id: pack.id,
+                    hash: pack.hash,
+                    emoji: true,
+                });
+                self.learnt(stock);
+                if *asked == Kit::TOPICS {
+                    self.tell_stock(StockTold::Met(met));
+                }
+            }),
             StockWork::Emoji(_) => Vec::from_bytes(body).ok().map(|raw: Vec<_>| {
                 self.learnt(Stock {
                     docs: docs(&raw),

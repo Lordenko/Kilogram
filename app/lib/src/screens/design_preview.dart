@@ -216,6 +216,9 @@ class _DemoCore implements CoreClient {
   ActClient get acts => const _DemoAct();
 
   @override
+  ReachClient get reach => const _DemoReach();
+
+  @override
   PanelClient get panel => const _DemoPanel();
 
   @override
@@ -231,6 +234,17 @@ class _DemoCore implements CoreClient {
 @immutable
 class _DemoDuty implements DutyClient {
   const _DemoDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => false;
+}
+
+@immutable
+class _DemoReach implements ReachClient {
+  const _DemoReach();
+
+  @override
+  Spot? readSpot(String text) => null;
 
   @override
   Object? noSuchMethod(Invocation invocation) => false;

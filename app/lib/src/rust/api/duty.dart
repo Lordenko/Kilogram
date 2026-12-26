@@ -9,6 +9,7 @@ import 'act.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import 'reach.dart';
 import 'talk.dart';
 
 // These functions are ignored because they are not marked as `pub`: `about_ad`, `about`, `duty`, `gather`, `later`, `poll`, `reach_bits`, `react`

@@ -732,6 +732,7 @@ impl World {
             full.has_scheduled = world.has_later(chat);
             full.unofficial_security_risk = world.chats.iter().any(|c| c.id == chat && c.duty.scam);
             world.dress_card(&mut full);
+            world.arm_card(&mut full);
             let full = types::users::UserFull {
                 full_user: full.into(),
                 chats: Vec::new(),

@@ -4,74 +4,25 @@
 
 use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{Serializable, enums, types};
-use kg_ipc::{
-    ChatKind, Content, LINE_MAX, MESSAGE_MAX, SHOWN_MESSAGE_MAX, TAG_COLORS, TypingAct, cover,
-};
+use kg_ipc::{ChatKind, Content, MESSAGE_MAX, SHOWN_MESSAGE_MAX, TAG_COLORS, TypingAct, cover};
 use kg_store::chats::{
-    Change, Dialog, Draft, Extra, File, Folder, Hush, Message, Origin, Peer, Photo, Quote, Rings,
-    Room, Stirs, Topic, folder_flags, message_flags, peer_flags, topic_flags,
+    Change, Dialog, Draft, Extra, File, Folder, Hush, Message, Origin, Peer, Photo, Quote, Reach,
+    Rings, Room, Stirs, Talk, Topic, folder_flags, message_flags, peer_flags, topic_flags,
 };
 
+pub(crate) use super::basics::{channel_number, cut, line, one_line};
+pub(super) use super::basics::{number, user_number};
 use super::remote::{ONCE_MAX, Remote, played_max};
-use super::{extra, marks};
+use super::{extra, marks, reach};
 use crate::files::shown_once;
 
 /// Службові повідомлення Telegram: писати туди нема кому.
 const TELEGRAM: i64 = 777_000;
 
-/// Номер чату; `None` — такого не буває.
-pub(super) fn number(peer: &enums::Peer) -> Option<i64> {
-    let id = match peer {
-        enums::Peer::User(u) => PeerId::user(u.user_id),
-        enums::Peer::Chat(c) => PeerId::chat(c.chat_id),
-        enums::Peer::Channel(c) => PeerId::channel(c.channel_id),
-    };
-    id?.bot_api_dialog_id()
-}
-
-/// Номер чату з людиною.
-pub(super) fn user_number(id: i64) -> Option<i64> {
-    PeerId::user(id)?.bot_api_dialog_id()
-}
-
-/// Номер чату каналу.
-pub(crate) fn channel_number(id: i64) -> Option<i64> {
-    PeerId::channel(id)?.bot_api_dialog_id()
-}
-
 /// Навпаки: номер каналу без префікса; `None` — це не канал.
 pub(crate) fn bare(chat: i64) -> Option<i64> {
     let id = PeerId::from_bot_api_dialog_id(chat)?;
     matches!(id.kind(), PeerKind::Channel).then(|| id.bare_id())?
-}
-
-/// Обрізає не посеред символу.
-pub(crate) fn cut(mut text: String, max: usize) -> String {
-    text.truncate(text.floor_char_boundary(max));
-    text
-}
-
-/// Однорядкове: ім'я, назва, ім'я файла. Знаки напрямку письма викинуто: ними «exe.звіт»
-/// показують як «звіт.exe», а одне ім'я — як інше.
-pub(crate) fn line(text: &str) -> String {
-    one_line(text, LINE_MAX)
-}
-
-/// [`line`] із власною межею.
-pub(crate) fn one_line(text: &str, max: usize) -> String {
-    let mut out = String::with_capacity(text.len().min(max));
-    for c in text.trim().chars() {
-        let c = match c {
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => continue,
-            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => ' ',
-            c => c,
-        };
-        if out.len().saturating_add(c.len_utf8()) > max {
-            break;
-        }
-        out.push(c);
-    }
-    out
 }
 
 pub(super) fn flag(on: bool, flag: u32) -> u32 {
@@ -149,7 +100,7 @@ fn warned(scam: bool, fake: bool, verified: bool) -> u32 {
 }
 
 /// Чи забороняє це писати текст.
-fn bars(rights: Option<&enums::ChatBannedRights>) -> bool {
+pub(super) fn bars(rights: Option<&enums::ChatBannedRights>) -> bool {
     rights.is_some_and(|enums::ChatBannedRights::Rights(r)| {
         r.view_messages || r.send_messages || r.send_plain
     })
@@ -484,6 +435,18 @@ pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>, Dra
     Some((parsed, d.pts, draft))
 }
 
+/// Чи показує людина цю групу з темами одним чатом; `None` — тем там не буває.
+pub(super) fn dialog_flat(dialog: &enums::Dialog) -> Option<Change> {
+    let enums::Dialog::Dialog(d) = dialog else {
+        return None;
+    };
+    d.pts?;
+    Some(Change::Flat {
+        chat: number(&d.peer)?,
+        on: d.view_forum_as_messages,
+    })
+}
+
 /// До якого часу чат зі списку мовчить.
 pub(super) fn dialog_hush(dialog: &enums::Dialog) -> Option<Change> {
     let enums::Dialog::Dialog(d) = dialog else {
@@ -610,7 +573,10 @@ const fn is_hidden(attached: &enums::MessageMedia) -> bool {
 
 /// Файл, який можна забрати.
 fn file(attached: &enums::MessageMedia) -> Option<File> {
-    let remote = Remote::of(attached)?;
+    stored(Remote::of(attached)?)
+}
+
+fn stored(remote: Remote) -> Option<File> {
     Some(File {
         id: remote.file,
         place: remote.encode()?,
@@ -658,14 +624,67 @@ fn reply(header: Option<&enums::MessageReplyHeader>, chat: i64) -> (Option<i32>,
     (Some(id.unwrap_or(0)), quote.unwrap_or_default())
 }
 
-/// Тема повідомлення; 0 — не сказано. У коментарях до допису «тема» — сам допис: це не те.
-fn thread(header: Option<&enums::MessageReplyHeader>) -> i32 {
+/// Тема повідомлення; 0 — не сказано: у групі з темами це «General».
+fn said_in(header: Option<&enums::MessageReplyHeader>) -> i32 {
     match header {
-        Some(enums::MessageReplyHeader::Header(h)) if h.forum_topic => {
-            let topic = h.reply_to_top_id.or(h.reply_to_msg_id);
-            topic.unwrap_or(0).max(0)
+        Some(enums::MessageReplyHeader::Header(h)) if h.forum_topic => start(h),
+        _ => 0,
+    }
+}
+
+/// Початок гілки відповідей у супергрупі; 0 — не сказано. Коментарі до допису — така сама гілка. Чи
+/// це справді вони, знає база: гілки, якої не відкривали, для неї немає. Темою це не буває: так
+/// виглядає й проста відповідь у «General».
+fn thread(header: Option<&enums::MessageReplyHeader>, chat: i64) -> i32 {
+    match header {
+        Some(enums::MessageReplyHeader::Header(h))
+            if !h.forum_topic && bare(chat).is_some() && h.reply_to_peer_id.is_none() =>
+        {
+            start(h)
         }
         _ => 0,
+    }
+}
+
+fn start(header: &types::MessageReplyHeader) -> i32 {
+    let start = header.reply_to_top_id.or(header.reply_to_msg_id);
+    start.unwrap_or(0).max(0)
+}
+
+/// Те, що є лише в декотрих повідомлень.
+fn attached(m: &types::Message, chat: i64, me: i64) -> Reach {
+    let (card, page) = m.media.as_ref().map(reach::card).unwrap_or_default();
+    let body = reach::Body {
+        keys: m.reply_markup.as_ref().map(reach::keys).unwrap_or_default(),
+        spot: m
+            .media
+            .as_ref()
+            .and_then(|media| reach::spot(media, m.date)),
+        person: m.media.as_ref().and_then(reach::person),
+        deed: None,
+        via: m.via_bot_id.and_then(user_number).unwrap_or(0),
+    };
+    let talk = m.replies.as_ref().filter(|_| m.post);
+    let talk = talk.and_then(reach::comments);
+    // Свого бот клавіатурою не супроводжує, а бажане назвали б «до нас» і чужі.
+    let markup = m.reply_markup.as_ref().filter(|_| !m.out);
+    Reach {
+        body: body.encode(),
+        who: body.who().into_iter().map(Into::into).collect(),
+        card: card.map(|card| card.encode()).unwrap_or_default(),
+        page,
+        talk: talk.map(|(chat, count, top, seen)| Talk {
+            chat,
+            count,
+            top,
+            seen,
+        }),
+        board: markup.and_then(|markup| reach::board(markup, m.mentioned)),
+        saved: (chat == me)
+            .then(|| m.saved_peer_id.as_ref().and_then(number))
+            .flatten()
+            .unwrap_or(0),
+        thread: thread(m.reply_to.as_ref(), chat),
     }
 }
 
@@ -698,7 +717,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
             Message {
                 chat,
                 id: m.id,
-                topic: thread(m.reply_to.as_ref()),
+                topic: said_in(m.reply_to.as_ref()),
                 date: m.date,
                 sender: sender(m.from_id.as_ref(), chat, m.out, m.post, me),
                 out: m.out,
@@ -729,6 +748,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                         }
                         _ => None,
                     },
+                    reach: attached(m, chat, me),
                     ..reacted(m.reactions.as_ref())
                 },
                 album: m.grouped_id,
@@ -740,14 +760,19 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
             let (content, detail) = action(&m.action);
             let topic = match m.action {
                 enums::MessageAction::TopicCreate(_) => m.id,
-                _ => thread(m.reply_to.as_ref()),
+                _ => said_in(m.reply_to.as_ref()),
+            };
+            let from = sender(m.from_id.as_ref(), chat, m.out, m.post, me);
+            let body = reach::Body {
+                deed: reach::deed(&m.action, from),
+                ..reach::Body::default()
             };
             Message {
                 chat,
                 id: m.id,
                 topic,
                 date: m.date,
-                sender: sender(m.from_id.as_ref(), chat, m.out, m.post, me),
+                sender: from,
                 out: m.out,
                 content: content.code(),
                 text: String::new(),
@@ -760,7 +785,15 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 expires: m.ttl_period.map(|period| m.date.saturating_add(period)),
                 flags: message_flags::SERVICE,
                 file: None,
-                extra: reacted(m.reactions.as_ref()),
+                extra: Extra {
+                    reach: Reach {
+                        body: body.encode(),
+                        who: body.who().into_iter().map(Into::into).collect(),
+                        thread: thread(m.reply_to.as_ref(), chat),
+                        ..Reach::default()
+                    },
+                    ..reacted(m.reactions.as_ref())
+                },
                 album: None,
                 tl: Vec::new(),
             }
@@ -917,7 +950,24 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
             chat: channel_number(u.channel_id)?,
             upto: u.max_id,
         },
-        // Коментарі до дописів каналу — теж гілки, але своїх меж вони тут не мають.
+        // Коментарі прочитано на іншому пристрої: допис каналу про це теж знає.
+        U::ReadChannelDiscussionInbox(u)
+            if let (Some(channel), Some(post)) = (u.broadcast_id, u.broadcast_post) =>
+        {
+            Change::Talked {
+                chat: channel_number(channel)?,
+                id: post,
+                count: None,
+                top: 0,
+                seen: u.read_max_id,
+            }
+        }
+        U::WebPage(u) => paged(&u.webpage)?,
+        U::ChannelWebPage(u) => paged(&u.webpage)?,
+        U::ChannelViewForumAsMessages(u) => Change::Flat {
+            chat: channel_number(u.channel_id)?,
+            on: u.enabled,
+        },
         U::ReadChannelDiscussionInbox(u) if u.broadcast_id.is_none() => Change::TopicRead {
             room: Room {
                 chat: channel_number(u.channel_id)?,
@@ -1031,6 +1081,22 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
     })
 }
 
+/// Сервер дочитав сторінку. Не вийшло — картки не буде, але й чекати на неї вже нема чого.
+fn paged(page: &enums::WebPage) -> Option<Change> {
+    let id = match page {
+        enums::WebPage::Page(page) => page.id,
+        enums::WebPage::Empty(page) => page.id,
+        enums::WebPage::Pending(_) | enums::WebPage::NotModified(_) => return None,
+    };
+    let card = reach::page_card(page, false, false);
+    let picture = Remote::page(page).filter(|_| card.is_some());
+    Some(Change::Paged {
+        page: id,
+        card: card.map(|card| card.encode()).unwrap_or_default(),
+        file: picture.and_then(stored),
+    })
+}
+
 /// Тема, яку змінило це службове повідомлення: нову назву в ньому сказано не всю.
 pub(super) fn edited_topic(update: &enums::Update) -> Option<Room> {
     let raw = match update {
@@ -1044,7 +1110,7 @@ pub(super) fn edited_topic(update: &enums::Update) -> Option<Room> {
     let edits = matches!(m.action, enums::MessageAction::TopicEdit(_));
     Some(Room {
         chat: number(&m.peer_id).filter(|_| edits)?,
-        topic: thread(m.reply_to.as_ref()).max(1),
+        topic: said_in(m.reply_to.as_ref()).max(1),
     })
 }
 

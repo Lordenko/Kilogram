@@ -198,11 +198,14 @@ impl Online {
     /// Почати чати з того, що записано.
     pub(super) fn follow(&mut self, from: Follow) {
         let mut works = from.works;
-        if let Some(old) = self.sync.take() {
+        let mut lost = Vec::new();
+        if let Some(mut old) = self.sync.take() {
+            lost = old.grounded();
             works.extend(old.posted());
             self.pauses = old.into_pauses();
         }
         let mut sync = Sync::new(self.user_id, from.epoch, from.snapshot);
+        sync.recall(lost);
         for work in works {
             sync.take(from.epoch, work);
         }
@@ -440,6 +443,7 @@ impl Online {
         let Some(sync) = &mut self.sync else {
             return self.follow_locked(wire, tick).await;
         };
+        sync.post_asides(link);
         let Some((ask, body)) = sync.next() else {
             // Зміни, які щойно знайшла сама `next`, не мусять чекати на сервер.
             if sync.has_news() {
@@ -467,6 +471,7 @@ impl Online {
                 let limit = later(ANSWER);
                 loop {
                     wire.post(link, Some(sync));
+                    sync.post_asides(link);
                     if let Some(devices) = &mut self.devices {
                         devices.post(link);
                     }

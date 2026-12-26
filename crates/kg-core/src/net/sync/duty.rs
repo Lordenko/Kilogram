@@ -14,6 +14,7 @@ use kg_ipc::{
 };
 use kg_store::chats::{Change, Mark, Message, Peer, Quote};
 
+use super::reach::{Helper, helper};
 use super::talk::reply_to;
 use super::{Kind, Sync, Told, Work, later};
 use crate::net::parse::{self, line};
@@ -33,6 +34,8 @@ const TOKEN_MAX: usize = 256;
 const LATER_MAX: usize = 100;
 /// Підключених ботів: сервер бере одного, а кожен везе до двохсот імен.
 const BOTS_MAX: usize = 5;
+/// Ботів у групі: сервер більше й не пускає.
+const HELPERS_MAX: usize = 20;
 
 /// Нове опитування.
 #[derive(Clone, PartialEq, Eq)]
@@ -197,6 +200,8 @@ pub(crate) struct Full {
     /// Скільки учасників у мережі; 0 — сервер не сказав.
     pub(crate) online: u32,
     pub(crate) dress: Dress,
+    /// Боти чату і їхні команди.
+    pub(crate) helpers: Vec<Helper>,
 }
 
 /// Одна реклама.
@@ -404,6 +409,16 @@ impl DutyWork {
             other => other.blames(),
         }
     }
+}
+
+/// Боти чату; `of` — чия це картка, якщо самого бота.
+fn helpers<'a>(
+    all: impl Iterator<Item = &'a enums::BotInfo>,
+    of: i64,
+    users: &[enums::User],
+) -> Vec<Helper> {
+    let all = all.filter_map(|raw| helper(raw, of, users));
+    all.take(HELPERS_MAX).collect()
 }
 
 /// Короткий запис сервера; довший — не його.
@@ -682,7 +697,7 @@ impl Sync {
         }
     }
 
-    fn tell_duty(&mut self, told: DutyTold) {
+    pub(super) fn tell_duty(&mut self, told: DutyTold) {
         self.told.push(Told::Duty(Box::new(told)));
     }
 
@@ -1113,6 +1128,7 @@ impl Sync {
                 unique: 0,
                 online: 0,
                 dress: scene::personal(user),
+                helpers: helpers(user.bot_info.iter(), user.id, &found.users),
             });
         }
         let enums::messages::ChatFull::Full(found) =
@@ -1137,6 +1153,7 @@ impl Sync {
                     unique: few(chat.reactions_limit),
                     online: 0,
                     dress: scene::common(chat.theme_emoticon.as_deref(), None),
+                    helpers: helpers(chat.bot_info.iter().flatten(), 0, &found.users),
                 }
             }
             enums::ChatFull::ChannelFull(chat) => Full {
@@ -1154,6 +1171,7 @@ impl Sync {
                 unique: few(chat.reactions_limit),
                 online: chat.online_count.unwrap_or(0).max(0).unsigned_abs(),
                 dress: scene::common(chat.theme_emoticon.as_deref(), chat.wallpaper.as_ref()),
+                helpers: helpers(chat.bot_info.iter(), 0, &found.users),
             },
             _ => return None,
         })
@@ -1292,7 +1310,7 @@ impl Sync {
     }
 }
 
-fn resolved(body: &[u8]) -> Option<types::contacts::ResolvedPeer> {
+pub(super) fn resolved(body: &[u8]) -> Option<types::contacts::ResolvedPeer> {
     let enums::contacts::ResolvedPeer::Peer(found) =
         enums::contacts::ResolvedPeer::from_bytes(body).ok()?;
     Some(found)

@@ -148,6 +148,8 @@ pub struct Quoted {
     pub text: String,
     /// Оформлення всього тексту, від якого цей уривок: зі схованим його не показують.
     pub marks: Vec<u8>,
+    /// Уривок вибрав сам автор відповіді.
+    pub chosen: bool,
 }
 
 /// Суцільний шматок історії, від старіших до новіших.
@@ -246,6 +248,7 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
             id,
             author: String::new(),
             content: None,
+            chosen: !quote.is_empty(),
             text: quote,
             marks: Vec::new(),
         }),
@@ -295,7 +298,7 @@ fn header_sql(pinned: &str, joins: &str) -> String {
              (SELECT t.photo FROM tg_face t WHERE t.space = d.space AND t.peer = coalesce(
                  (SELECT s.user FROM tg_secret s WHERE s.space = d.space AND s.chat = d.chat),
                  d.chat)),
-             d.mentions, d.reactions, d.lives
+             d.mentions, d.reactions, d.lives, d.flat
          FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat {joins}
          WHERE d.space = ?1 AND"
     )
@@ -306,6 +309,9 @@ fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
     // Хто саме захистив чат, тут байдуже: копіювати не можна в обох випадках.
     if flags & peer_flags::GUARDED != 0 {
         flags |= peer_flags::PROTECTED;
+    }
+    if r.get(16)? {
+        flags |= peer_flags::FLAT;
     }
     Ok(Header {
         chat: r.get(0)?,
@@ -422,7 +428,14 @@ impl Chats<'_> {
 
     /// Повідомлення з початком тексту й без того, на що воно відповідає.
     pub(super) fn excerpt(&self, chat: i64, id: i32) -> Result<Option<Shown>, StoreError> {
-        self.row(chat, id, EXCERPT)
+        let mut row = self.row(chat, id, EXCERPT)?;
+        // Рядок списку каже, що саме сталось, а решта з `tg_reach` йому ні до чого.
+        if let Some(event) = &mut row
+            && event.flags & message_flags::SERVICE != 0
+        {
+            self.reach_out(chat, std::slice::from_mut(event))?;
+        }
+        Ok(row)
     }
 
     fn row(&self, chat: i64, id: i32, length: u32) -> Result<Option<Shown>, StoreError> {
@@ -478,6 +491,7 @@ impl Chats<'_> {
                 content: None,
                 text: String::new(),
                 marks: Vec::new(),
+                chosen: false,
             });
             // У відкритій колонці — лише номер: чи він тут, а не що це.
             let here = matches!(message.file, Some(Attached::There { here: true, .. }));
@@ -772,6 +786,7 @@ impl Chats<'_> {
                     id: reply,
                     author: String::new(),
                     content: None,
+                    chosen: !excerpt.is_empty(),
                     text: excerpt,
                     marks: Vec::new(),
                 }),
@@ -814,7 +829,8 @@ impl Chats<'_> {
                 m.replacing = replacing.iter().any(|id| i64::from(*id) == m.id);
             }
         }
-        self.dress(chat, messages)
+        self.dress(chat, messages)?;
+        self.reach_out(chat, messages)
     }
 
     /// Кінець розмови на сервері; 0 — повідомлень немає чи про неї нічого не відомо.

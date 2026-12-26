@@ -75,16 +75,19 @@ class Topics extends ChangeNotifier {
 
   void showRows(int first, int count) => _rows.show(first, count);
 
-  /// `false` — назва задовга.
-  bool create(String title) => _name(null, title);
+  /// [color] — значка, RGB; [icon] — емодзі замість нього, 0 — без нього. `false` — назва задовга.
+  bool create(String title, {int color = 0, int icon = 0}) =>
+      _name(null, title, color: color, icon: icon);
 
-  bool rename(Topic topic, String title) => _name(topic, title);
+  /// [icon] — `null`: лишити той самий.
+  bool rename(Topic topic, String title, {int? icon}) =>
+      _name(topic, title, icon: icon ?? topic.icon);
 
-  bool _name(Topic? topic, String title) {
+  bool _name(Topic? topic, String title, {required int icon, int color = 0}) {
     _act();
     final bool taken = topic == null
-        ? _core.talk.createTopic(chat, title)
-        : _core.talk.renameTopic(chat, topic.topic, title, icon: topic.icon);
+        ? _core.talk.createTopic(chat, title, color: color, icon: icon)
+        : _core.talk.renameTopic(chat, topic.topic, title, icon: icon);
     _named = taken ? (topic: topic, title: title) : null;
     return taken;
   }
@@ -97,6 +100,35 @@ class Topics extends ChangeNotifier {
   void pin(Topic topic, {required bool on}) {
     _act();
     _core.talk.pinTopic(chat, topic.topic, on: on);
+  }
+
+  /// Закріплена тема, з якою [topic] міняється місцем: вище ([by] −1) чи нижче. `null` — нема з ким.
+  Topic? neighbour(Topic topic, int by) {
+    if (!topic.pinned || !list.canManage) {
+      return null;
+    }
+    final List<Topic> pins = _pins;
+    final int at = pins.indexWhere((Topic one) => one.topic == topic.topic);
+    return at < 0 || at + by < 0 ? null : pins.elementAtOrNull(at + by);
+  }
+
+  /// Закріплені стоять першими, тож серед показаних вони є, щойно список відкрито згори.
+  List<Topic> get _pins => <Topic>[
+    if (list.first == 0)
+      for (final TopicRow row in list.rows)
+        if (row.info.pinned) row.info,
+  ];
+
+  void swap(Topic topic, Topic other) {
+    _act();
+    final List<int> order = <int>[for (final Topic one in _pins) one.topic];
+    final int a = order.indexOf(topic.topic);
+    final int b = order.indexOf(other.topic);
+    if (a >= 0 && b >= 0) {
+      order[a] = other.topic;
+      order[b] = topic.topic;
+      _core.reach.orderTopics(chat, order);
+    }
   }
 
   void hide(Topic topic, {required bool on}) {

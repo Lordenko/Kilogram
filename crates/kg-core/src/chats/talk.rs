@@ -22,7 +22,7 @@ use super::search::Seek;
 use super::{
     Answer, Ask, Book, FRAME, Stamp, TEXT_MAX, View, delivery, excerpt, fits, kind, own_marks,
 };
-use crate::net::{self, LAYER, TalkWork, TopicEdit, Work, line};
+use crate::net::{self, LAYER, TalkWork, TopicEdit, Within, Work, line};
 use crate::secret::is_secret;
 
 /// Закріплених повідомлень, які бачить UI.
@@ -254,14 +254,59 @@ pub(super) struct Watching {
     secret: std::collections::HashMap<i64, Draft>,
 }
 
-/// Розмова, про яку насправді йдеться: у групі з темами сказане без теми — у «General».
-pub(super) fn room_of(header: &Header, room: Room) -> Room {
+/// Розмова, про яку насправді йдеться: у групі з темами сказане без теми — у «General», якщо її не
+/// показують одним чатом. Без тем окремою розмовою буває лише гілка коментарів чи чиєсь «Збережене».
+pub(super) fn room_of(db: &Chats<'_>, header: &Header, room: Room) -> Result<Room, StoreError> {
     let topic = if header.flags & peer_flags::FORUM != 0 {
-        room.topic.max(GENERAL)
+        if room.topic == 0 && header.flags & peer_flags::FLAT != 0 {
+            0
+        } else {
+            room.topic.max(GENERAL)
+        }
+    } else if room.topic != 0 && db.is_thread(room)? {
+        room.topic
     } else {
         0
     };
+    Ok(Room { topic, ..room })
+}
+
+/// Чим розмова `room` є для сервера: про кожну він хоче чути інакше.
+pub(super) fn within(db: &Chats<'_>, header: &Header, room: Room) -> Result<Within, StoreError> {
+    Ok(match db.saved_from(room)? {
+        0 if room.topic != 0 && header.flags & peer_flags::FORUM == 0 => Within::Comments,
+        0 => Within::Topic,
+        from => Within::Saved(from),
+    })
+}
+
+/// Чи теми групи показано одним чатом.
+pub(super) const fn is_whole(header: &Header, room: Room) -> bool {
+    const FLAT: u32 = peer_flags::FORUM | peer_flags::FLAT;
+    room.topic == 0 && header.flags & FLAT == FLAT
+}
+
+/// Де лежить набране в цій розмові: сказане в групі з темами без теми йде в «General».
+fn drafted(header: &Header, room: Room) -> Room {
+    let topic = if is_whole(header, room) {
+        GENERAL
+    } else {
+        room.topic
+    };
     Room { topic, ..room }
+}
+
+/// Чи можна писати в гілці чату без тем. У чуже «Збережене» — ні: нове йде в чат цілий. А коментувати
+/// здебільшого можна й не вступивши.
+fn may_reply(db: &Chats<'_>, header: &Header) -> Result<bool, StoreError> {
+    if kind(header) == ChatKind::Saved {
+        return Ok(false);
+    }
+    if header.flags & (peer_flags::WRITE | peer_flags::HIDDEN) != peer_flags::HIDDEN {
+        return Ok(header.flags & peer_flags::WRITE != 0);
+    }
+    let raw = db.raw_peer(header.chat)?;
+    Ok(raw.is_some_and(|(layer, tl)| net::takes_comments(layer, &tl)))
 }
 
 /// Розмова очима решти коду: права й назва — від чату, а межі прочитаного й лічильник у теми свої.
@@ -276,6 +321,11 @@ pub(super) fn place(db: &Chats<'_>, room: Room) -> Result<Option<Header>, StoreE
             .is_some_and(|topic| !may_write(&header, topic))
         {
             header.flags &= !peer_flags::WRITE;
+        }
+        if header.flags & peer_flags::FORUM == 0 {
+            let may = may_reply(db, &header)?;
+            header.flags &= !peer_flags::WRITE;
+            header.flags |= if may { peer_flags::WRITE } else { 0 };
         }
         let topic = topic.as_ref();
         header.top = topic.map_or(0, |topic| topic.top);
@@ -348,6 +398,7 @@ fn topic_row(header: &Header, row: &chats::TopicRow, now: i32) -> TopicRow {
         mentions: topic.stirs.mentions,
         reactions: topic.stirs.reactions,
         draft: row.draft.as_ref().map_or_else(String::new, draft_line),
+        deed: last.and_then(super::reach::deed),
     }
 }
 
@@ -611,7 +662,8 @@ impl Book {
             return Ok(answer);
         }
         // Порожні — теж: UI показує чат таким, яким його закрили, а стерти чи відкріпити могли потім.
-        answer.tell.push(told(draft_info(room, db.draft(room)?)));
+        let draft = db.draft(drafted(header, room))?;
+        answer.tell.push(told(draft_info(room, draft)));
         let pins = Self::pin_list(db, header, room, now)?;
         if pins.total > 0 || db.has_pins(chat)? {
             answer.tell.push(told(TalkNews::Pins(pins)));
@@ -628,6 +680,11 @@ impl Book {
         }
         if room.topic != 0 && db.topic(room)?.is_none() {
             works.push(TalkWork::TopicPeek(vec![room]));
+        }
+        // Прочитане серверу кажуть про кожну тему окремо, а котрі вони, треба ще знати.
+        let whole = db.header(room.chat)?.is_some_and(|h| is_whole(&h, room));
+        if whole && !db.has_topics(room.chat)? {
+            works.push(TalkWork::Topics(room.chat));
         }
         Ok(works.into_iter().map(Work::Talk).collect())
     }
@@ -655,10 +712,20 @@ impl Book {
         now: i32,
     ) -> Result<Answer, StoreError> {
         let mut answer = Answer::default();
-        if !touched.unsure_topics.is_empty() {
-            let rooms = touched.unsure_topics.iter().copied().collect();
+        // Коментарі й розмови «Збереженого» — не теми: про них так не питають.
+        let mut rooms = touched.unsure_topics.clone();
+        let mut threads = Vec::new();
+        for room in &rooms {
+            if db.is_thread(*room)? {
+                threads.push(*room);
+            }
+        }
+        rooms.retain(|room| !threads.contains(room));
+        if !rooms.is_empty() {
+            let rooms = rooms.into_iter().collect();
             answer.works.push(Work::Talk(TalkWork::TopicPeek(rooms)));
         }
+        answer.works.extend(self.said_late(db)?);
         let pins = touched.unsure_pins.iter().copied();
         let pins = pins.map(|chat| Work::Talk(TalkWork::Pins(chat)));
         answer.works.extend(pins);
@@ -679,9 +746,15 @@ impl Book {
         let Some(room) = self.open.as_ref().map(|open| open.room) else {
             return Ok(answer);
         };
-        if touched.drafts.contains(&room) {
-            let draft = db.draft(room)?;
-            answer.tell.push(told(draft_info(room, draft)));
+        let of_room = |chat: &i64| *chat == room.chat;
+        if touched.drafts.iter().map(|room| &room.chat).any(of_room)
+            && let Some(header) = db.header(room.chat)?
+        {
+            let kept = drafted(&header, room);
+            if touched.drafts.contains(&kept) {
+                let draft = db.draft(kept)?;
+                answer.tell.push(told(draft_info(room, draft)));
+            }
         }
         if touched.pins.contains(&room.chat)
             && let Some(header) = db.header(room.chat)?
@@ -690,6 +763,20 @@ impl Book {
             answer.tell.push(told(TalkNews::Pins(pins)));
         }
         Ok(answer)
+    }
+
+    /// Прочитане в групі, теми якої показано одним чатом і щойно назвав сервер.
+    fn said_late(&mut self, db: &Chats<'_>) -> Result<Vec<Work>, StoreError> {
+        let Some(open) = self.open.as_mut().filter(|open| open.unsaid != 0) else {
+            return Ok(Vec::new());
+        };
+        if !db.has_topics(open.room.chat)? {
+            return Ok(Vec::new());
+        }
+        let upto = std::mem::take(&mut open.unsaid);
+        let rooms = db.unread_topics(open.room.chat, upto)?;
+        let read = |room| Work::Read { room, upto };
+        Ok(rooms.into_iter().map(read).collect())
     }
 
     /// Те, що сказав сервер, а в базі йому нема місця.
@@ -706,7 +793,7 @@ impl Book {
         let name = if group { db.title(who)? } else { String::new() };
         Ok(Some(told(TalkNews::Typing(TypingInfo {
             chat: room.chat,
-            topic: room_of(&header, room).topic,
+            topic: room_of(db, &header, room)?.topic,
             who,
             name,
             act,
@@ -852,8 +939,13 @@ impl Book {
             }
             let open = self.open.as_ref().map(|open| open.room);
             let room = open.filter(|room| room.chat == chat);
-            let room = room.unwrap_or_else(|| room_of(&header, chat.into()));
-            answer.works.push(Work::Talk(TalkWork::UnpinAll(room)));
+            let room = match room {
+                Some(room) => room,
+                None => room_of(db, &header, chat.into())?,
+            };
+            let within = within(db, &header, room)?;
+            let work = TalkWork::UnpinAll { room, within };
+            answer.works.push(Work::Talk(work));
             return Ok(answer);
         }
         let Some(shown) = db.message(chat, id)? else {
@@ -969,7 +1061,7 @@ impl Book {
         Ok(answer)
     }
 
-    fn draft(
+    pub(super) fn draft(
         &mut self,
         db: &mut Chats<'_>,
         mut draft: Draft,
@@ -988,7 +1080,11 @@ impl Book {
         if to.reply != 0 {
             draft.quote = to.quote.map(|quote| *quote);
         }
-        draft.room = room_of(&header, draft.room);
+        draft.room = room_of(db, &header, draft.room)?;
+        // У розмови «Збереженого» писати не можна, а її номера сервер не знає.
+        if db.saved_from(draft.room)? != 0 {
+            return Ok(Answer::default());
+        }
         draft.marks = own_marks(&draft.text, &draft.marks, &draft.text);
         draft.date = now;
         let Some((touched, kept)) = db.set_draft(&draft)? else {

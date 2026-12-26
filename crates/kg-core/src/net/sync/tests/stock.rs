@@ -147,6 +147,22 @@ fn asks<R: Deserializable>(request: &[u8]) -> R {
 }
 
 #[test]
+fn icons_of_topics_name_their_set() {
+    let mut sync = settled(known());
+    let body = whole_set(vec![sticker(1, 1)]);
+    let request = work(&mut sync, StockWork::Kit(Kit::TOPICS, 0), body);
+    let request: functions::messages::GetStickerSet = asks(&request);
+    let icons = enums::InputStickerSet::EmojiDefaultTopicIcons;
+    assert!(request.stickerset == icons);
+    let met = Kit {
+        id: SET,
+        hash: SET * 10,
+        emoji: true,
+    };
+    assert!(matches!(told(&mut sync)[..], [StockTold::Met(Some(kit))] if kit == met));
+}
+
+#[test]
 fn a_set_comes_whole_and_an_unchanged_list_changes_nothing() {
     let mut sync = settled(known());
     let kit = Kit {

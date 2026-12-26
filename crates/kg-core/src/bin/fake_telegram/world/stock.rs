@@ -353,8 +353,10 @@ impl World {
         on!("find", ask::SearchEmojiStickerSets, |world, r| Some(
             world.found_sets(true, &r.q)
         ));
+        // Той самий запит іде й до бота, якого людина кличе в полі.
         on!("find", ask::GetInlineBotResults, |world, r| world
-            .found_gifs(&r));
+            .inlined(&r)
+            .or_else(|| world.found_gifs(&r)));
         on!("add-set", ask::InstallStickerSet, |world, r| {
             let set = world.set(&r.stickerset)?;
             set.added = true;

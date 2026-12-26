@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kg_secmem::Arena;
@@ -71,7 +72,10 @@ pub(crate) struct Dir(pub(crate) PathBuf);
 
 impl Dir {
     pub(crate) fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("kg-store-{name}-{}", std::process::id()));
+        // Тести йдуть разом, і однакова назва в двох із них стерла б базу одного (`AUDIT.md` D210).
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let (process, own) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let p = std::env::temp_dir().join(format!("kg-store-{name}-{process}-{own}"));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir(&p).unwrap();
         Self(p)

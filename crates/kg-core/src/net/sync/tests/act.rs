@@ -199,7 +199,8 @@ fn a_date_leads_to_the_first_message_from_it() {
         // Пізніше за останнє — до останнього.
         (9_000, TOPIC, 9),
     ] {
-        let (ask, body) = asks(&mut sync, ActWork::Date { room, date });
+        let within = Within::Topic;
+        let (ask, body) = asks(&mut sync, ActWork::Date { room, within, date });
         let method = if room.topic == 0 {
             functions::messages::GetHistory::CONSTRUCTOR_ID
         } else {
@@ -211,12 +212,32 @@ fn a_date_leads_to_the_first_message_from_it() {
         assert_eq!(told(&mut sync), ActTold::Place { room, id, unseen });
     }
     let (room, date) = (Room::from(PERSON), 1_006);
-    let (ask, _) = asks(&mut sync, ActWork::Date { room, date });
+    let within = Within::Topic;
+    let (ask, _) = asks(&mut sync, ActWork::Date { room, within, date });
     sync.answered(ask, Ok(vec![1, 2, 3]));
     assert!(matches!(
         sync.told()[..],
         [Told::Refused { chat: PERSON, .. }]
     ));
+}
+
+/// Номер розмови «Збереженого» — наш: сервер знає лише, від кого вона.
+#[test]
+fn a_saved_room_is_named_by_whom_it_is_from() {
+    use functions::messages::{GetSavedHistory, UnpinAllMessages};
+    let mut sync = settled(known());
+    let (chat, within) = (ME, Within::Saved(PERSON));
+    let room = Room { chat, topic: 3 };
+    let date = 1_006;
+    let (ask, body) = asks(&mut sync, ActWork::Date { room, within, date });
+    let asked = GetSavedHistory::from_bytes(&body[4..]).unwrap();
+    assert!(matches!(asked.peer, enums::InputPeer::User(_)));
+    sync.answered(ask, Ok(found(&[9, 7, 5])));
+    sync.told();
+    sync.add(Work::Talk(TalkWork::UnpinAll { room, within }));
+    let (_, body) = is_work(sync.next());
+    let asked = UnpinAllMessages::from_bytes(&body[4..]).unwrap();
+    assert!(asked.top_msg_id.is_none() && asked.saved_peer_id.is_some());
 }
 
 /// Канал тут — супергрупа: сервер відповідає самими числами, а людині потрібні імена.

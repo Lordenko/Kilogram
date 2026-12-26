@@ -16,6 +16,8 @@ import 'file_cache.dart';
 import 'films.dart';
 import 'following.dart';
 import 'forwarding.dart';
+import 'hinting.dart';
+import 'hoard.dart';
 import 'kept.dart';
 import 'library.dart';
 import 'marks.dart';
@@ -24,6 +26,7 @@ import 'once_show.dart';
 import 'people.dart';
 import 'picks.dart';
 import 'pictures.dart';
+import 'reaching.dart';
 import 'recorder.dart';
 import 'search.dart';
 import 'stickers.dart';
@@ -75,6 +78,9 @@ class Chats extends ChangeNotifier {
 
   /// Група, теми якої показано замість списку.
   Topics? topics;
+
+  /// Розмови й теги «Збереженого», показані замість списку.
+  Hoard? hoard;
   late final Search search = Search(_core);
   final Typists typists = Typists();
 
@@ -89,7 +95,7 @@ class Chats extends ChangeNotifier {
         dress.theme?.dark.wall.id == wall,
   );
   late final Business business = Business(_core.duty);
-  late final Following following = Following(_core.duty, _follow);
+  late final Following following = Following(_core.duty, _core.reach, _follow);
   late final Acts acts = Acts(
     _core.acts,
     onPlace: (PlaceFound place) => open?.found(place),
@@ -204,6 +210,8 @@ class Chats extends ChangeNotifier {
         _applyDuty(event.news);
       case ActChanged():
         acts.apply(event.news);
+      case ReachChanged():
+        _applyReach(event.news);
       case PanelChanged(news: DragMoved(:final DragStep step)):
         open?.drag(step);
       case PanelChanged():
@@ -293,6 +301,7 @@ class Chats extends ChangeNotifier {
         notifyListeners();
       case Found():
         search.apply(news);
+        _seeker?.apply(news);
       case ChatPrefsChanged():
         prefs = news.prefs;
         notifyListeners();
@@ -312,8 +321,32 @@ class Chats extends ChangeNotifier {
     }
   }
 
+  void _applyReach(ReachNews news) {
+    switch (news) {
+      case BoardChanged() || CommandsChanged() || KeyPressed():
+        open?.applyReach(news);
+      case InlineFound() || HintsFound():
+        if (news is InlineFound) {
+          library.learn(<StockDoc>[
+            for (final InlineItem item in news.items) ?item.doc,
+          ]);
+        }
+        open?.hinting.apply(news);
+        // Кого шукають — питає й пошук.
+        search.hinted(news);
+      case JoinAsked():
+        following.invited(news);
+      case SavedChanged():
+        hoard?.apply(news);
+    }
+  }
+
   void _follow(LinkFollowed link, {required bool starts}) {
+    final int from = open?.chat ?? 0;
     goToChat(link.chat, topic: link.topic, at: link.at);
+    if (link.topic != 0 && from != link.chat) {
+      open?.cameFrom = from;
+    }
     if (starts && open?.chat == link.chat) {
       open?.duties.offerStart();
     }
@@ -359,6 +392,7 @@ class Chats extends ChangeNotifier {
       _rows.restart();
     }
     closeTopics();
+    closeHoard();
     notifyListeners();
   }
 
@@ -394,7 +428,65 @@ class Chats extends ChangeNotifier {
     }
   }
 
+  /// Розмови й теги «Збереженого» — замість списку.
+  void openHoard(ChatRow row) {
+    closeTopics();
+    hoard ??= Hoard(_core, row);
+    notifyListeners();
+  }
+
+  /// Групу з темами [row] показувати одним чатом чи темами. Одразу й показуємо її так.
+  void showFlat(ChatRow row, {required bool on}) {
+    _core.reach.showFlat(row.chat, on: on);
+    if (on) {
+      closeTopics();
+      openChat(row);
+    } else {
+      openTopics(row);
+    }
+  }
+
+  void closeHoard() {
+    if (hoard case final Hoard old) {
+      hoard = null;
+      old.dispose();
+      notifyListeners();
+    }
+  }
+
+  /// Пошук людини чи чату в картці, поруч зі звичайним: у ядра він один на всіх.
+  Search? _seeker;
+
+  Search startSeeking() => _seeker = Search(_core);
+
+  void stopSeeking() {
+    if (_seeker case final Search old) {
+      _seeker = null;
+      old.dispose();
+      // Картка забрала чергу собі: показане в списку шукаємо знову.
+      search.again();
+    }
+  }
+
+  /// Перейти в чат і поставити [text] у поле. Надсилає вже людина.
+  void writeTo(int chat, String text, {String title = ''}) {
+    goToChat(chat, title: title);
+    if (open case final OpenChat open when open.chat == chat) {
+      open.keepDraft(Marked(text));
+      open.onFill?.call(text);
+    }
+  }
+
+  /// Усе, що збережено з одного чату.
+  /// [title] — як цей чат названо в списку.
+  void openSaved(SavedChat saved, {String? title}) {
+    if (hoard case final Hoard hoard) {
+      openChat(hoard.row, topic: saved.topic, name: title ?? saved.title);
+    }
+  }
+
   void openTopics(ChatRow row) {
+    closeHoard();
     if (topics?.chat != row.chat) {
       topics?.dispose();
       topics = Topics(_core, row);
@@ -498,9 +590,36 @@ class Chats extends ChangeNotifier {
     if (open case final OpenChat open) {
       looksFor = true;
       search.within(
-        SearchPlace(open.chat, topic: open.topic, title: open.title),
+        SearchPlace(
+          open.chat,
+          topic: open.topic,
+          title: open.title,
+          kind: open.kind,
+        ),
       );
       notifyListeners();
+    }
+  }
+
+  /// Натиснуто хештег: шукаємо його всюди.
+  void searchTag(String tag) {
+    looksFor = true;
+    search.ask(tag);
+    notifyListeners();
+  }
+
+  /// Збережене з цим тегом.
+  void searchSavedTag(SavedTag tag) {
+    if (hoard case final Hoard hoard) {
+      search
+        ..within(
+          SearchPlace(
+            hoard.row.chat,
+            title: hoard.row.title,
+            kind: ChatKind.saved,
+          ),
+        )
+        ..withTag(tag);
     }
   }
 
@@ -855,6 +974,8 @@ class Chats extends ChangeNotifier {
     _disposed = true;
     _rows.dispose();
     topics?.dispose();
+    hoard?.dispose();
+    _seeker?.dispose();
     search.dispose();
     typists.dispose();
     people.dispose();
@@ -891,6 +1012,10 @@ enum ChatNote {
 
   /// Картинку скопіювати не вийшло.
   pictureFailed,
+  textCopied,
+
+  /// Бот на кнопку не відповів.
+  botSilent,
 }
 
 /// Відкритий чат: шапка, вікно історії й те, що ядру кажуть не щоразу, а з паузами.
@@ -934,8 +1059,12 @@ class OpenChat extends ChangeNotifier {
       window.held = true;
       pictures.enter();
       duties.card = left.card;
+      reach
+        ..board = left.board
+        ..commands = left.commands;
     }
     duties.addListener(notifyListeners);
+    reach.addListener(notifyListeners);
     picks.addListener(() {
       // Позначки вибору звужують повідомлення: читане мусить лишитись на місці.
       beforeChange?.call();
@@ -1012,6 +1141,16 @@ class OpenChat extends ChangeNotifier {
   /// Чат переглядають: «прочитано» й «побачено» не кажемо, доки людина не попросить чи не напише.
   bool peeks;
   late final Duties duties = Duties(_core.duty, chat);
+
+  /// Клавіатура й кнопки ботів.
+  late final Reaching reach = Reaching(_core.reach, following, chat);
+
+  /// Підказки під час набору й знайдене inline-ботом: слухає лише панель над полем.
+  late final Hinting hinting = Hinting(
+    _core.reach,
+    () => room,
+    () => reach.allCommands,
+  );
   final Pictures pictures;
   late final Attachment attachment = Attachment(_core);
   ChatInfo? info;
@@ -1073,6 +1212,190 @@ class OpenChat extends ChangeNotifier {
     forgetRefusal();
     this.note = note;
     _savedTimer = Timer(_savedTime, forgetRefusal);
+    notifyListeners();
+  }
+
+  /// Слова бота у відповідь на кнопку: їх сказав він, а не ми.
+  String? words;
+
+  void tellWords(String text) {
+    forgetRefusal();
+    words = text;
+    _savedTimer = Timer(
+      _savedTime + Duration(milliseconds: _letterTime * text.length),
+      forgetRefusal,
+    );
+    notifyListeners();
+  }
+
+  /// Скільки ще читати за кожну літеру слів бота, мілісекунд.
+  static const int _letterTime = 40;
+
+  /// Скопіювати слова, які дав бот.
+  void Function(String text)? onCopy;
+
+  /// Поставити слова в поле: бота кличуть знову, вже з ними.
+  void Function(String text)? onFill;
+
+  /// Натиснуто хештег: шукати його.
+  void Function(String tag)? onTag;
+
+  /// Натиснуто команду бота: надіслати її.
+  void Function(String command)? onCommand;
+
+  /// Чи веде кудись мітка цього виду. Хештег шукає сервер, а слів секретного чату він чути не
+  /// повинен (`AUDIT.md` S223).
+  bool follows(MarkKind kind) =>
+      this.kind != ChatKind.secret ||
+      (kind != MarkKind.hashtag && kind != MarkKind.cashtag);
+
+  /// Натиснуто мітку [at] повідомлення [id]; [words] — її слова. Куди веде посилання, знає ядро.
+  void tapMark(int id, int at, MarkKind kind, String words) {
+    if (!follows(kind)) {
+      return;
+    }
+    switch (kind) {
+      case MarkKind.hashtag || MarkKind.cashtag:
+        onTag?.call(words);
+      case MarkKind.command:
+        if (canWrite) {
+          onCommand?.call(words);
+        }
+      case MarkKind.phone:
+        openSheet(PhoneSheet(id, at, words));
+      case MarkKind.email || MarkKind.card:
+        if (window[id] case final Message message when canCopy(message)) {
+          onCopy?.call(words);
+          tell(ChatNote.textCopied);
+        }
+      case MarkKind.link || MarkKind.url || MarkKind.mention || MarkKind.person:
+        following.openMark(chat, id, at);
+      case MarkKind.bold ||
+          MarkKind.italic ||
+          MarkKind.underline ||
+          MarkKind.strike ||
+          MarkKind.spoiler ||
+          MarkKind.code ||
+          MarkKind.pre ||
+          MarkKind.quote ||
+          MarkKind.foldedQuote ||
+          MarkKind.emoji:
+        break;
+    }
+  }
+
+  void applyReach(ReachNews news) {
+    switch (news) {
+      case BoardChanged() when news.chat != chat || _isOther(news.topic):
+      case CommandsChanged() when news.chat != chat:
+      case KeyPressed() when news.chat != chat:
+        return;
+      default:
+    }
+    final int asked = reach.board?.id ?? 0;
+    reach.apply(news);
+    if (news is KeyPressed) {
+      _pressed(news);
+    } else if (news is BoardChanged &&
+        news.reply &&
+        !news.used &&
+        news.id != asked &&
+        _replySpot.isNone) {
+      // Бот чекає відповіді саме на це повідомлення.
+      answer(window[news.id], spot: ReplySpot(news.id));
+      notifyListeners();
+    }
+  }
+
+  void _pressed(KeyPressed news) {
+    // Поки бот думав, людина могла взятись за інше: її картки не закриваємо.
+    final bool busy = duties.sheet != null;
+    switch (news.step) {
+      case PressStep.done:
+        break;
+      case PressStep.toast:
+        tellWords(news.text);
+      case PressStep.failed:
+        tell(ChatNote.botSilent);
+      case PressStep.copy:
+        onCopy?.call(news.text);
+        tell(ChatNote.textCopied);
+      case PressStep.alert:
+        busy ? tellWords(news.text) : openSheet(PressSheet(news));
+      case PressStep.fill when !news.choose:
+        onFill?.call(news.text);
+      case PressStep.poll:
+        if (!busy) {
+          openSheet(PollSheet(quiz: news.quiz));
+        }
+      case PressStep.later ||
+          PressStep.fill ||
+          PressStep.askPhone ||
+          PressStep.askPlace ||
+          PressStep.askLogin ||
+          PressStep.askPeer:
+        if (!busy) {
+          openSheet(PressSheet(news));
+        }
+    }
+  }
+
+  /// Надіслати місце; відповідь — [Duties.posted].
+  int sendSpot(Spot spot) {
+    _beforeSend();
+    final int number = Duties.nextNumber();
+    _core.reach.sendSpot(number, room, spot, reply: replySpot);
+    takeReply();
+    return number;
+  }
+
+  /// Надіслати команду боту, не чіпаючи набраного в полі. `false` — задовга.
+  bool sendCommand(String command) {
+    final Draft? typed = typedDraft;
+    _beforeSend();
+    final bool taken = _core.sendText(chat, _named(command), topic: topic);
+    if (taken) {
+      // Чернетку ядро забуло разом із надісланим, а в полі вона ще стоїть.
+      _draftSent();
+      if (typed != null && typed.text.isNotEmpty) {
+        keepDraft(
+          Marked(typed.text, typed.marks),
+          reply: typed.reply,
+          waits: attachment.file != null,
+        );
+      }
+    }
+    return taken;
+  }
+
+  /// У групі команду без імені почули б усі боти нараз.
+  String _named(String command) {
+    if (kind != ChatKind.group || command.contains('@')) {
+      return command;
+    }
+    final BotCommand? known = reach.allCommands
+        .where((BotCommand one) => '/${one.command}' == command)
+        .firstOrNull;
+    return known == null || known.bot.isEmpty
+        ? command
+        : '$command@${known.bot}';
+  }
+
+  /// Надіслати контакт [user]; 0 — свій.
+  int sendContact(int user) {
+    _beforeSend();
+    final int number = Duties.nextNumber();
+    _core.reach.sendContact(number, room, user, reply: replySpot);
+    takeReply();
+    return number;
+  }
+
+  /// Надіслати котресь зі знайденого ботом: набране було запитом до нього, а не повідомленням.
+  void pickInline(int index, {bool quiet = false}) {
+    _beforeSend();
+    hinting.pick(index, reply: replySpot, quiet: quiet);
+    _draftSent();
+    answer(null);
     notifyListeners();
   }
 
@@ -1291,7 +1614,20 @@ class OpenChat extends ChangeNotifier {
   int get photo => info?.more.photo ?? _row.more.photo;
 
   /// Назва відкритої теми; порожня — розмова без тем.
-  String get topicTitle => info?.more.topic?.title ?? _topicName;
+  String get topicTitle => switch (info?.more.topic?.title) {
+    final String title when title.isNotEmpty => title,
+    _ => _topicName,
+  };
+
+  /// Чат, з допису якого прийшли сюди; 0 — нізвідки.
+  int cameFrom = 0;
+
+  /// Це коментарі до допису, а не тема: група тем не має.
+  bool get hasComments =>
+      topic != 0 &&
+      kind == ChatKind.group &&
+      !(info?.more.forum ?? true) &&
+      !(info?.more.flat ?? false);
   SecretInfo? get secret => info?.secret;
   bool get canWrite =>
       (info?.canWrite ?? false) &&
@@ -1478,6 +1814,9 @@ class OpenChat extends ChangeNotifier {
 
   /// Посилання на повідомлення прийшло: копіює його екран.
   void Function(String url)? onLink;
+
+  /// Перейти до людини чи чату.
+  void Function(int chat, String title)? onChat;
 
   void linked(LinkFound link) {
     if (link.chat != chat) {
@@ -1676,6 +2015,7 @@ class OpenChat extends ChangeNotifier {
         window.remove(event.ids);
         texts.settle((int id) => window[id]);
         picks.gone(event.ids);
+        reach.gone(event.ids);
         event.ids.forEach(_moving.remove);
         event.ids.forEach(pictures.forget);
         stickers.forget(event.ids);
@@ -2247,12 +2587,14 @@ class OpenChat extends ChangeNotifier {
         trouble != null ||
         playTrouble != null ||
         saved ||
+        words != null ||
         note != null) {
       refusal = null;
       trouble = null;
       playTrouble = null;
       saved = false;
       note = null;
+      words = null;
       notifyListeners();
     }
   }
@@ -2331,6 +2673,8 @@ class OpenChat extends ChangeNotifier {
       draft: draft,
       dress: dress,
       card: duties.card,
+      board: reach.board,
+      commands: reach.commands,
     );
     dispose();
     return left;
@@ -2357,6 +2701,8 @@ class OpenChat extends ChangeNotifier {
     recorder.dispose();
     attachment.dispose();
     duties.dispose();
+    reach.dispose();
+    hinting.dispose();
     texts.dispose();
     picks.dispose();
     _isClosed = true;

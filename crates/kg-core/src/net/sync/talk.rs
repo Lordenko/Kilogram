@@ -14,7 +14,7 @@ use kg_store::chats::{
     Change, Draft, Folder, Forward, GENERAL, Outgoing, Quote, Room, folder_flags, secret_id,
 };
 
-use super::{Answer, Ask, Kind, Queued, SearchWork, Sync, Told, Work, read, wait};
+use super::{Answer, Ask, Kind, Queued, SearchWork, Sync, Told, Within, Work, read, wait};
 use crate::net::marks;
 use crate::net::parse::{self, bare};
 
@@ -61,7 +61,10 @@ pub(crate) enum TalkWork {
         loud: bool,
         both: bool,
     },
-    UnpinAll(Room),
+    UnpinAll {
+        room: Room,
+        within: Within,
+    },
     /// Папка, якою вона має стати; `tl` — якою була.
     Folder(Folder),
     FolderGone(i32),
@@ -129,7 +132,7 @@ impl TalkWork {
             | Self::PinChat { chat, .. }
             | Self::Join { chat, .. }
             | Self::Pin { chat, .. } => Some(*chat),
-            Self::Topic { room, .. } | Self::UnpinAll(room) => Some(room.chat),
+            Self::Topic { room, .. } | Self::UnpinAll { room, .. } => Some(room.chat),
             Self::Archive { chats, .. } => Some(match chats.as_slice() {
                 [chat] => *chat,
                 _ => 0,
@@ -665,10 +668,14 @@ impl Sync {
                 id: *id,
             }
             .to_bytes(),
-            TalkWork::UnpinAll(room) => functions::messages::UnpinAllMessages {
+            TalkWork::UnpinAll { room, within } => functions::messages::UnpinAllMessages {
                 peer: self.input(room.chat)?,
-                top_msg_id: (room.topic != 0).then_some(room.topic),
-                saved_peer_id: None,
+                top_msg_id: Some(room.topic)
+                    .filter(|topic| *topic != 0 && !matches!(within, Within::Saved(_))),
+                saved_peer_id: match *within {
+                    Within::Saved(from) => Some(self.input(from)?),
+                    Within::Topic | Within::Comments => None,
+                },
             }
             .to_bytes(),
             TalkWork::Folder(folder) => functions::messages::UpdateDialogFilter {
@@ -889,7 +896,7 @@ impl Sync {
                 ids: vec![*id],
                 on: *on,
             }),
-            TalkWork::UnpinAll(room) => return self.erased(room.chat, body),
+            TalkWork::UnpinAll { room, .. } => return self.erased(room.chat, body),
             // Уже змінена знову: далі відповість та зміна.
             TalkWork::Folder(Folder { id, .. }) | TalkWork::FolderGone(id)
                 if self.folder_waits(Some(*id)) => {}

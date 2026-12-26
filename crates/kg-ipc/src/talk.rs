@@ -9,6 +9,7 @@ use crate::chats::{
 };
 use crate::frame::MAX_BODY;
 use crate::marks::{MARKS_BYTES_MAX, Mark, put_marks, read_marks, unpack};
+use crate::reach::{DeedInfo, maybe, put_maybe};
 use crate::search::{ChatPrefs, Found, SearchAsk};
 use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
@@ -409,6 +410,8 @@ pub struct TopicRow {
     pub reactions: u32,
     /// Уривок чернетки; порожній — її немає.
     pub draft: String,
+    /// Що сталось, якщо останнє — подія.
+    pub deed: Option<DeedInfo>,
 }
 
 /// Вікно списку тем.
@@ -959,6 +962,7 @@ impl TopicRow {
             mentions: r.u32()?,
             reactions: r.u32()?,
             draft: r.string(LINE_MAX)?,
+            deed: maybe(r, DeedInfo::read)?,
         })
     }
 
@@ -973,7 +977,8 @@ impl TopicRow {
         for count in [self.unread, self.mentions, self.reactions] {
             body.extend(count.to_le_bytes());
         }
-        put_text(body, &self.draft, LINE_MAX)
+        put_text(body, &self.draft, LINE_MAX)?;
+        put_maybe(body, self.deed.as_ref(), DeedInfo::write)
     }
 }
 
@@ -1307,6 +1312,12 @@ pub(crate) mod samples {
             mentions: 5,
             reactions: 6,
             draft: "недописане".into(),
+            deed: Some(DeedInfo {
+                kind: crate::reach::DeedKind::TopicMade,
+                number: 0,
+                text: "Книжки".into(),
+                names: Vec::new(),
+            }),
         };
         let mut all = vec![
             TalkNews::Topics(TopicList {

@@ -83,6 +83,7 @@ class BubbleContent {
     this.width,
     this.bare = false,
     this.hasMeta = false,
+    this.under,
   });
 
   /// Картинка, файл, програвач. `null` — лише текст.
@@ -105,4 +106,7 @@ class BubbleContent {
 
   /// Час і стан блок уже показав сам.
   final bool hasMeta;
+
+  /// Під текстом і на всю ширину бульбашки: картка посилання.
+  final Widget? under;
 }

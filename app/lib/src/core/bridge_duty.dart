@@ -17,16 +17,7 @@ class BridgeDuty implements DutyClient {
 
   @override
   bool setReaction(int chat, int id, ReactionMark mark, {required bool on}) =>
-      rust.setReaction(
-        chat: chat,
-        id: id,
-        mark: rust.ReactionMarkInfo(
-          emoji: mark.emoji,
-          custom: mark.custom,
-          paid: mark.paid,
-        ),
-        on_: on,
-      );
+      rust.setReaction(chat: chat, id: id, mark: reactionMarkTo(mark), on_: on);
 
   @override
   bool votePoll(int chat, int id, List<int> answers) =>
@@ -248,6 +239,13 @@ Trust trustFrom(rust.TrustKind trust) => switch (trust) {
   rust.TrustKind.scam => Trust.scam,
   rust.TrustKind.fake => Trust.fake,
 };
+
+rust.ReactionMarkInfo reactionMarkTo(ReactionMark mark) =>
+    rust.ReactionMarkInfo(
+      emoji: mark.emoji,
+      custom: mark.custom,
+      paid: mark.paid,
+    );
 
 ReactionMark reactionMarkFrom(rust.ReactionMarkInfo mark) => switch (mark) {
   _ when mark.paid => const ReactionMark.star(),

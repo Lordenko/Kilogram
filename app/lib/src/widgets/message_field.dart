@@ -65,6 +65,39 @@ class MessageController extends ChangeNotifier {
     return true;
   }
 
+  /// Де курсор; −1 — вибрано кілька літер або поле ще не чіпали.
+  int get caret => _text.selection.isValid && _text.selection.isCollapsed
+      ? _text.selection.end
+      : -1;
+
+  /// Чи складає слово метод вводу: клавіші зараз — його.
+  bool get isComposing => _isComposing;
+
+  /// Ставить [text] замість слова від [start] до курсора; [person] — кого він згадує номером.
+  /// `false` — довше за [max].
+  bool complete(int start, String text, {required int max, int person = 0}) {
+    final int end = caret;
+    if (end < start) {
+      return false;
+    }
+    final String gap = _text.text.startsWith(' ', end) ? '' : ' ';
+    final String next = _text.text.replaceRange(start, end, '$text$gap');
+    if (next.length > max) {
+      return false;
+    }
+    _text.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + text.length + 1),
+    );
+    if (person != 0) {
+      _text.marks = <Mark>[
+        ..._text.marks,
+        Mark(MarkKind.person, start, text.length, number: person),
+      ];
+    }
+    return true;
+  }
+
   /// Ставить на вибране позначку [kind] чи знімає. `false` — нічого не вибрано.
   bool toggle(MarkKind kind) {
     final TextSelection chosen = _text.selection;
@@ -152,6 +185,7 @@ class MessageField extends StatefulWidget {
     required this.focusNode,
     this.onLink,
     this.onPastePicture,
+    this.onKey,
     super.key,
   });
 
@@ -179,6 +213,10 @@ class MessageField extends StatefulWidget {
 
   /// Просять вставити, а тексту в буфері немає: може, там картинка. `null` — вона тут ні до чого.
   final VoidCallback? onPastePicture;
+
+  /// Перша черга на клавіші — у підказок над полем; `true` — узято. Поки слово складає метод вводу,
+  /// не питаємо: клавіші — його.
+  final bool Function(KeyEvent event)? onKey;
 
   @override
   State<MessageField> createState() => _MessageFieldState();
@@ -226,6 +264,11 @@ class _MessageFieldState extends State<MessageField> {
     final bool enter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (event is! KeyUpEvent &&
+        !widget.controller._isComposing &&
+        (widget.onKey?.call(event) ?? false)) {
+      return KeyEventResult.handled;
+    }
     if (event is KeyDownEvent && _markKey(event.logicalKey)) {
       return KeyEventResult.handled;
     }

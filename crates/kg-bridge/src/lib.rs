@@ -6,6 +6,7 @@
 //!   (`api::talk`);
 //! - `duty` — реакції, опитування, відкладене, реклама, картки, боти й посилання (`api::duty`);
 //! - `panel` — стікери, GIF, емодзі й перетягнуте (`api::panel`);
+//! - `reach` — кнопки ботів, картки, підказки, «Збережене» й запрошення (`api::reach`);
 //! - `client` — канал: читає потік, пише команди;
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
 //! - `guard` — екран безпеки: паролі й пристрої, так само;
@@ -62,6 +63,8 @@ mod panel;
 mod pictures;
 #[cfg(target_os = "linux")]
 mod play;
+#[cfg(target_os = "linux")]
+mod reach;
 #[cfg(target_os = "linux")]
 mod scene;
 #[cfg(target_os = "linux")]

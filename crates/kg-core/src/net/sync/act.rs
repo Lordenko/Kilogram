@@ -8,7 +8,7 @@ use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::{ChatRefusal, LINE_MAX, ReportStep, TITLE_MAX, URL_MAX};
 use kg_store::chats::{Change, Mark, Peer, Room};
 
-use super::{Kind, Sync, Told, Work};
+use super::{Kind, Sync, Told, Within, Work};
 use crate::net::extra;
 use crate::net::parse::{self, bare, line, one_line};
 
@@ -72,6 +72,7 @@ pub(crate) enum ActWork {
     /// Де перше повідомлення з цього часу.
     Date {
         room: Room,
+        within: Within,
         date: i32,
     },
     /// Хто прочитав своє повідомлення.
@@ -418,13 +419,26 @@ impl Sync {
                     .to_bytes()
                 }
             }
-            ActWork::Date { room, date } => {
+            ActWork::Date { room, within, date } => {
                 let peer = self.input(room.chat)?;
                 let (offset_id, offset_date) = (0, *date);
                 // Кілька новіших за дату й кілька старіших: пізніше за останнє — теж дата.
                 let (add_offset, limit) = (DATED.saturating_sub(2).saturating_neg(), DATED);
                 let (max_id, min_id, hash) = (0, 0, 0);
-                if room.topic == 0 {
+                if let Within::Saved(from) = *within {
+                    messages::GetSavedHistory {
+                        parent_peer: None,
+                        peer: self.input(from)?,
+                        offset_id,
+                        offset_date,
+                        add_offset,
+                        limit,
+                        max_id,
+                        min_id,
+                        hash,
+                    }
+                    .to_bytes()
+                } else if room.topic == 0 {
                     messages::GetHistory {
                         peer,
                         offset_id,
@@ -627,7 +641,7 @@ impl Sync {
                     unseen: Some(mentions),
                 }
             }
-            ActWork::Date { room, date } => {
+            ActWork::Date { room, date, .. } => {
                 let Some(all) = self.places(body) else {
                     return self.garbled(work);
                 };

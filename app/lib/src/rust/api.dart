@@ -6,6 +6,7 @@
 import 'api/act.dart';
 import 'api/duty.dart';
 import 'api/panel.dart';
+import 'api/reach.dart';
 import 'api/scene.dart';
 import 'api/studio.dart';
 import 'api/talk.dart';
@@ -2035,6 +2036,9 @@ class FromCore {
   /// Переходи, хто прочитав, скарга, запрошення й теги папок.
   final ActInfo? act;
 
+  /// Кнопки ботів, inline-боти, підказки, «Збережене», запрошення.
+  final ReachInfo? reach;
+
   /// Повернення в чат.
   final WarmInfo? warm;
 
@@ -2162,6 +2166,7 @@ class FromCore {
     this.talk,
     this.duty,
     this.act,
+    this.reach,
     this.warm,
     this.scene,
     this.guardDone,
@@ -2230,6 +2235,7 @@ class FromCore {
       talk.hashCode ^
       duty.hashCode ^
       act.hashCode ^
+      reach.hashCode ^
       warm.hashCode ^
       scene.hashCode ^
       guardDone.hashCode ^
@@ -2300,6 +2306,7 @@ class FromCore {
           talk == other.talk &&
           duty == other.duty &&
           act == other.act &&
+          reach == other.reach &&
           warm == other.warm &&
           scene == other.scene &&
           guardDone == other.guardDone &&

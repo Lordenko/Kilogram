@@ -5,18 +5,16 @@ import '../core/core_client.dart';
 /// Натиснуті посилання й реклама: спершу питання, коли воно потрібне, далі — чат чи браузер.
 /// Адресу UI лише показує: відкриває її ядро за номером (інваріант 17).
 class Following extends ChangeNotifier {
-  Following(this._core, this._go);
+  Following(this._core, this._reach, this._go);
 
   final DutyClient _core;
+  final ReachClient _reach;
 
   /// Перейти в чат; `starts` — там бот, якому є що передати.
   final void Function(LinkFollowed link, {required bool starts}) _go;
 
-  /// Мітка, яку відкривають: з якого повідомлення й котра.
-  (int, int, int)? _mark;
-
-  /// Чат, керування ботом якого відкривають; 0 — не його.
-  int _managed = 0;
+  /// Те саме прохання, але людина вже бачила адресу; `null` — питали про рекламу.
+  VoidCallback? _again;
 
   /// Про що питаємо чи чому не вийшло; `null` — нема про що.
   LinkFollowed? asked;
@@ -27,17 +25,25 @@ class Following extends ChangeNotifier {
   /// Реклама, про рекламодавця якої читають.
   Ad? about;
 
-  bool get isOpen => asked != null || report != null || about != null;
+  /// Чат, куди кличе посилання.
+  JoinAsked? invite;
+
+  /// Сказали «так», а сервер ще не відповів.
+  bool joins = false;
+
+  bool get isOpen =>
+      asked != null || report != null || about != null || invite != null;
+
+  /// Щось відкривають: доведеться питати про адресу — згода піде з [again].
+  void follow(VoidCallback again) => _again = again;
 
   void openMark(int chat, int id, int at) {
-    _mark = (chat, id, at);
-    _managed = 0;
+    follow(() => _core.openLink(chat, id, at, sure: true));
     _core.openLink(chat, id, at);
   }
 
   void openAd(Ad ad) {
-    _mark = null;
-    _managed = 0;
+    _again = null;
     _core.clickAd(ad.ad);
   }
 
@@ -51,8 +57,7 @@ class Following extends ChangeNotifier {
   final Set<int> _seen = <int>{};
 
   void manageBot(int chat) {
-    _mark = null;
-    _managed = chat;
+    follow(() => _core.manageBot(chat, sure: true));
     _core.manageBot(chat);
   }
 
@@ -62,11 +67,25 @@ class Following extends ChangeNotifier {
     asked = null;
     if (link != null && link.ad != 0) {
       _core.openAd(link.ad);
-    } else if (_mark case (final int chat, final int id, final int at)) {
-      _core.openLink(chat, id, at, sure: true);
-    } else if (_managed != 0) {
-      _core.manageBot(_managed, sure: true);
+    } else {
+      _again?.call();
     }
+    notifyListeners();
+  }
+
+  /// Приєднатись до чату, про який щойно прочитали.
+  void join() {
+    if (invite case final JoinAsked now when !joins) {
+      joins = true;
+      _reach.answerJoin(now.number, yes: true);
+      notifyListeners();
+    }
+  }
+
+  void invited(JoinAsked news) {
+    asked = null;
+    joins = false;
+    invite = news;
     notifyListeners();
   }
 
@@ -84,6 +103,11 @@ class Following extends ChangeNotifier {
   }
 
   void close() {
+    if (invite case final JoinAsked now) {
+      _reach.answerJoin(now.number, yes: false);
+    }
+    invite = null;
+    joins = false;
     asked = null;
     report = null;
     about = null;
@@ -96,6 +120,8 @@ class Following extends ChangeNotifier {
         asked = null;
       case LinkFollowed(step: LinkStep.chat):
         asked = null;
+        invite = null;
+        joins = false;
         _go(news, starts: false);
       case LinkFollowed(step: LinkStep.start):
         asked = null;

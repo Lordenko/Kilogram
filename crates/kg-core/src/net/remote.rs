@@ -4,12 +4,14 @@
 //! У базі лежить власний запис, а не сирий об'єкт: старого шару TL нова версія вже не прочитає, і
 //! файли старих повідомлень стали б недосяжні.
 
+use grammers_crypto::sha256;
 use grammers_tl_types::{enums, types};
 use kg_e2e::chat::{FILE_BLOCK, FileKey, FileNote, Kind};
-use kg_ipc::{MediaKind, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, WAVE_MAX};
+use kg_ipc::{MediaKind, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, URL_MAX, WAVE_MAX};
 use kg_store::Lock;
 
 use super::parse::line;
+use super::reach::{micro, point};
 
 /// Більшого за стільки пікселів фото не беремо: на екрані різниці не видно.
 const SIDE_MAX: i32 = 2560;
@@ -54,7 +56,9 @@ pub(crate) const fn played_max(kind: MediaKind) -> u64 {
     }
 }
 
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
+/// До карт і файлів, які сервер бере деінде сам.
+const NO_WEB: u8 = 5;
 /// До наборів.
 const NO_KIT: u8 = 4;
 /// До файлів секретних чатів.
@@ -97,6 +101,8 @@ pub(crate) struct Remote {
     pub(crate) keys: Option<Box<Keys>>,
     /// Набір, із якого він: у ньому свіже посилання на файл, і його можна показати цілим.
     pub(crate) kit: Option<Kit>,
+    /// Файл, який сервер дістане сам; розміру його до того не знає ніхто.
+    web: Option<Web>,
 }
 
 /// Набір стікерів чи емодзі.
@@ -112,6 +118,13 @@ pub(crate) struct Kit {
 const KIT_LEN: usize = 8 + 8 + 1;
 
 impl Kit {
+    /// Значки тем, які сервер дає всім. Справжній номер набору назве він сам.
+    pub(crate) const TOPICS: Self = Self {
+        id: 0,
+        hash: 0,
+        emoji: true,
+    };
+
     fn of(set: &enums::InputStickerSet, emoji: bool) -> Option<Self> {
         match set {
             enums::InputStickerSet::Id(set) => Some(Self {
@@ -124,6 +137,9 @@ impl Kit {
     }
 
     pub(super) fn input(self) -> enums::InputStickerSet {
+        if self == Self::TOPICS {
+            return enums::InputStickerSet::EmojiDefaultTopicIcons;
+        }
         types::InputStickerSetId {
             id: self.id,
             access_hash: self.hash,
@@ -145,6 +161,57 @@ impl Kit {
             hash: i64::from_le_bytes(*hash),
             emoji: rest == [1],
         })
+    }
+}
+
+/// Картинка, якої Telegram у себе не тримає, але дістане сам: карта чи файл, на який послався бот.
+/// На чужий сервер застосунок не ходить (інваріант 9).
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Web {
+    /// Широта й довгота в мільйонних частках градуса.
+    Map(i32, i32),
+    /// Адреса, яку знає лише сервер: ні показати, ні відкрити її тут нема де.
+    File(String),
+}
+
+/// Датацентр, який це вміє: `webfile_dc_id`, на справжніх серверах і на тестових.
+pub(super) const WEB_DC: (i32, i32) = (4, 2);
+/// Більшого за це картинці не треба.
+pub(super) const WEB_MAX: u64 = 4 * 1024 * 1024;
+/// Карта: ширина й висота, які просимо, масштаб і щільність.
+const MAP: (i32, i32, i32, i32) = (400, 220, 15, 2);
+
+impl Web {
+    fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Map(lat, long) => [&[0][..], &lat.to_le_bytes(), &long.to_le_bytes()].concat(),
+            Self::File(url) => [&[1], url.as_bytes()].concat(),
+        }
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        match bytes.split_first()? {
+            (0, rest) => {
+                let (lat, long) = rest.split_first_chunk()?;
+                let long = long.first_chunk().filter(|_| rest.len() == 8)?;
+                Some(Self::Map(
+                    i32::from_le_bytes(*lat),
+                    i32::from_le_bytes(*long),
+                ))
+            }
+            (1, url) => Some(Self::File(String::from_utf8(url.to_vec()).ok()?)),
+            _ => None,
+        }
+    }
+
+    /// Номер: свого в такого файла немає. Два місця поруч — різні картинки, те саме місце — одна.
+    fn number(&self) -> i64 {
+        let hash: [u8; 32] = sha256!(self.encode());
+        let number = hash
+            .first_chunk()
+            .map_or(0, |head| i64::from_le_bytes(*head));
+        // Додатний, як у Telegram: від'ємні — обкладинки й секретні чати.
+        (number & i64::MAX).max(1)
     }
 }
 
@@ -300,9 +367,112 @@ impl Remote {
         let remote = match media {
             enums::MessageMedia::Photo(m) => Self::photo(m.photo.as_ref()?)?,
             enums::MessageMedia::Document(m) => return Self::document(m.document.as_ref()?),
+            enums::MessageMedia::WebPage(m) => return Self::page(&m.webpage),
+            enums::MessageMedia::Geo(m) => return Self::map(&m.geo),
+            enums::MessageMedia::GeoLive(m) => return Self::map(&m.geo),
+            enums::MessageMedia::Venue(m) => return Self::map(&m.geo),
             _ => return None,
         };
         remote.checked()
+    }
+
+    /// Карта з точкою: малює її сервер Telegram.
+    pub(super) fn map(geo: &enums::GeoPoint) -> Option<Self> {
+        let enums::GeoPoint::Point(geo) = geo else {
+            return None;
+        };
+        let (lat, long) = micro(geo.lat, geo.long)?;
+        let (w, h, _, scale) = MAP;
+        let sides = (side(w.saturating_mul(scale)), side(h.saturating_mul(scale)));
+        Some(Self::web(Web::Map(lat, long), geo.access_hash, sides))
+    }
+
+    /// Картинка, на яку послався бот. Ту, по яку довелося б іти на його сайт, не беремо.
+    pub(super) fn linked(document: &enums::WebDocument) -> Option<Self> {
+        let enums::WebDocument::Document(document) = document else {
+            return None;
+        };
+        let known = matches!(
+            document.mime_type.as_str(),
+            "image/jpeg" | "image/png" | "image/webp"
+        );
+        let fits = u64::try_from(document.size).is_ok_and(|size| size <= WEB_MAX);
+        if !known || !fits || document.url.len() > URL_MAX {
+            return None;
+        }
+        let sides = document
+            .attributes
+            .iter()
+            .find_map(|attribute| match attribute {
+                enums::DocumentAttribute::ImageSize(a) => Some((side(a.w), side(a.h))),
+                _ => None,
+            });
+        let web = Web::File(document.url.clone());
+        Some(Self::web(
+            web,
+            document.access_hash,
+            sides.unwrap_or((0, 0)),
+        ))
+    }
+
+    fn web(web: Web, hash: i64, sides: (u32, u32)) -> Self {
+        Self {
+            file: web.number(),
+            dc: WEB_DC.0,
+            size: 0,
+            sides,
+            kind: MediaKind::Picture,
+            seconds: 0,
+            wave: Vec::new(),
+            name: String::new(),
+            tiny: Vec::new(),
+            hash,
+            reference: Vec::new(),
+            thumb: String::new(),
+            cover: None,
+            part: Part::Whole,
+            server: 0,
+            keys: None,
+            kit: None,
+            web: Some(web),
+        }
+    }
+
+    /// Де його бере сервер; `None` — він у нього й лежить.
+    pub(super) fn web_location(&self) -> Option<enums::InputWebFileLocation> {
+        Some(match self.web.as_ref()? {
+            Web::Map(lat, long) => {
+                let (w, h, zoom, scale) = MAP;
+                types::InputWebFileGeoPointLocation {
+                    geo_point: point(*lat, *long),
+                    access_hash: self.hash,
+                    w,
+                    h,
+                    zoom,
+                    scale,
+                }
+                .into()
+            }
+            Web::File(url) => types::InputWebFileLocation {
+                url: url.clone(),
+                access_hash: self.hash,
+            }
+            .into(),
+        })
+    }
+
+    /// Картинка на картці посилання — з Telegram, а не із сайту (інваріант 9): фото сторінки або
+    /// кадр із її відео.
+    pub(super) fn page(page: &enums::WebPage) -> Option<Self> {
+        let enums::WebPage::Page(page) = page else {
+            return None;
+        };
+        if let Some(photo) = page.photo.as_ref().and_then(Self::photo) {
+            return photo.checked();
+        }
+        let whole = Self::document(page.document.as_ref()?)?;
+        let shown = whole.kind == MediaKind::Picture || whole.cover.is_some();
+        shown.then_some(whole)
     }
 
     /// Те саме для документа, який прийшов без повідомлення: зі стікерів набору чи збережених GIF.
@@ -318,7 +488,7 @@ impl Remote {
         fits.then_some(remote)
     }
 
-    fn photo(photo: &enums::Photo) -> Option<Self> {
+    pub(super) fn photo(photo: &enums::Photo) -> Option<Self> {
         let enums::Photo::Photo(photo) = photo else {
             return None;
         };
@@ -347,6 +517,7 @@ impl Remote {
             server: 0,
             keys: None,
             kit: None,
+            web: None,
         })
     }
 
@@ -398,6 +569,7 @@ impl Remote {
                 lock,
             })),
             kit: None,
+            web: None,
         })
     }
 
@@ -506,6 +678,7 @@ impl Remote {
             server: 0,
             keys: None,
             kit,
+            web: None,
         })
     }
 
@@ -540,6 +713,7 @@ impl Remote {
             server: 0,
             keys: None,
             kit: self.kit,
+            web: None,
         })
     }
 
@@ -628,6 +802,7 @@ impl Remote {
             cover.thumb.as_bytes(),
             &keys.unwrap_or_default(),
             &self.kit.map(Kit::encode).unwrap_or_default(),
+            &self.web.as_ref().map(Web::encode).unwrap_or_default(),
         ];
         for part in parts {
             out.extend(u16::try_from(part.len()).ok()?.to_le_bytes());
@@ -680,10 +855,19 @@ impl Remote {
         } else {
             None
         };
-        let kit = if version == VERSION {
+        let kit = if version >= NO_WEB {
             Some(part()?).filter(|kit| !kit.is_empty())
         } else {
             None
+        };
+        let web = if version == VERSION {
+            Some(part()?).filter(|web| !web.is_empty())
+        } else {
+            None
+        };
+        let web = match web {
+            Some(web) => Some(Web::decode(&web)?),
+            None => None,
         };
         let kit = match kit {
             Some(kit) => Some(Kit::decode(&kit)?),
@@ -720,6 +904,7 @@ impl Remote {
             server,
             keys,
             kit,
+            web,
         })
     }
 }
@@ -746,6 +931,7 @@ impl Remote {
             server: 0,
             keys: None,
             kit: None,
+            web: None,
         }
     }
 
@@ -1058,7 +1244,10 @@ pub(super) mod tests {
     fn an_older_record_is_still_read() {
         let remote = Remote::of(&media(photo(sizes())).into()).unwrap();
         let mut bytes = remote.encode().unwrap();
-        // Останньою частиною — набір, а перед ним ключі: ні того, ні того тут немає.
+        // Наприкінці — карта, набір і ключі: нічого з цього тут немає.
+        bytes.truncate(bytes.len() - 2);
+        bytes[0] = NO_WEB;
+        assert!(Remote::decode(remote.file, &bytes).unwrap() == remote);
         bytes.truncate(bytes.len() - 2);
         bytes[0] = NO_KIT;
         assert!(Remote::decode(remote.file, &bytes).unwrap() == remote);

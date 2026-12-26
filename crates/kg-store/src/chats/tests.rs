@@ -6,6 +6,7 @@ use crate::db::tests::{Dir, arena, canary, file_has, key};
 mod acts;
 mod extra;
 mod library;
+mod reach;
 mod rooms;
 mod songs;
 mod stirs;

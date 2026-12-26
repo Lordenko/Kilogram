@@ -4,6 +4,7 @@ use super::*;
 
 mod act;
 mod duty;
+mod reach;
 mod scene;
 mod secret;
 mod stock;
@@ -233,7 +234,12 @@ fn changes(sync: &mut Sync) -> Vec<Change> {
 
 fn page(sync: &mut Sync, from: i32, side: Side, answer: enums::messages::Messages) -> (i32, i32) {
     let room = PERSON.into();
-    sync.add(Work::Page(Page { room, from, side }));
+    sync.add(Work::Page(Page {
+        room,
+        from,
+        side,
+        within: Within::Topic,
+    }));
     let (ask, _) = is_work(sync.next());
     sync.answered(ask, Ok(answer.to_bytes()));
     let mut found = None;
@@ -390,6 +396,7 @@ fn an_interrupted_request_is_asked_again() {
         room: PERSON.into(),
         from: 9,
         side: Side::Older,
+        within: Within::Topic,
     };
     sync.add(Work::Page(page));
     for _ in 0..BROKEN_MAX {
@@ -747,6 +754,7 @@ fn works_have_a_limit_and_the_last_wish_wins() {
             room: PERSON.into(),
             from: upto,
             side: Side::Older,
+            within: Within::Topic,
         }));
     }
     assert_eq!(sync.works.len(), 3);
@@ -920,7 +928,12 @@ fn pages_of_both_sides_wait_together() {
     let mut sync = settled(known());
     let add = |sync: &mut Sync, chat: i64, from, side| {
         let room = chat.into();
-        sync.add(Work::Page(Page { room, from, side }));
+        sync.add(Work::Page(Page {
+            room,
+            from,
+            side,
+            within: Within::Topic,
+        }));
         let pages = sync.works.iter().filter_map(|q| match &q.work {
             Work::Page(page) => Some(page.from),
             _ => None,

@@ -344,6 +344,12 @@ final class Message {
   /// Те, що можна показати й зберегти: в одноразового такого немає, навіть якби ядро його дало
   /// (інваріант 15).
   Media? get file => content == Content.oneTime ? null : media;
+
+  /// Те, що людина надіслала сама: картинка картки й карта — лише прикраса до тексту чи місця.
+  Media? get sentFile => switch (content) {
+    Content.text || Content.location => null,
+    _ => file,
+  };
 }
 
 /// Фото чи файл повідомлення.

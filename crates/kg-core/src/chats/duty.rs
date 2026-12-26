@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 use kg_ipc::{
     AboutAsk, AdAct, AdInfo, AdList, AdPlace, AdReport, AdStep, BotBar, BotInfo, BotList, CardInfo,
     ChatKind, ChatRefusal, Content, DutyAsk, DutyNews, FactsInfo, FoundBot, Guard, LaterAsk,
-    LaterList, LinkAsk, LinkInfo, LinkStep, MarkKind, Named, POLL_TEXT_MAX, PollAsk, Posted,
-    ReactAct, Reacting, ReactionChoice, ReplyTo, ToUi, Trust, WHEN_ONLINE, unpack,
+    LaterList, LinkAsk, LinkInfo, LinkStep, MarkKind, MenuKind, Named, POLL_TEXT_MAX, PollAsk,
+    Posted, ReactAct, Reacting, ReactionChoice, ReplyTo, ToUi, Trust, WHEN_ONLINE, unpack,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
@@ -23,9 +23,10 @@ use kg_store::chats::{
 use super::acts::answering;
 use super::links::{self, Target};
 use super::{Answer, Book, Stamp, TEXT_MAX, View, clean, extra, fits, kind, talk};
+use crate::net::reach::Command;
 use crate::net::{
-    self, ActWork, Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Postponed,
-    Work, channel_number, line, one_line,
+    self, ActWork, Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Helper,
+    Postponed, ReachWork, Work, channel_number, line, one_line,
 };
 use crate::secret::is_secret;
 
@@ -362,6 +363,46 @@ impl Duties {
         numbers
     }
 
+    /// Боти чату; `None` — ще не знаємо.
+    pub(super) fn helpers(&self, chat: i64) -> Option<&[Helper]> {
+        Some(&self.fulls.get(&chat)?.helpers)
+    }
+
+    /// Бот змінив команди чи меню; чат 0 — усюди, де він є.
+    pub(super) fn helped(
+        &mut self,
+        chat: i64,
+        bot: i64,
+        menu: Option<MenuKind>,
+        commands: Option<&[Command]>,
+    ) {
+        let fulls = self.fulls.iter_mut();
+        let fulls = fulls.filter(|(known, _)| chat == 0 || **known == chat);
+        for helper in fulls.flat_map(|(_, full)| &mut full.helpers) {
+            if helper.bot != bot {
+                continue;
+            }
+            if let Some(commands) = commands {
+                helper.commands = commands.to_vec();
+                // Меню «команди» — те саме, що самі команди: без них його немає.
+                if helper.menu != MenuKind::App {
+                    helper.menu = if commands.is_empty() {
+                        MenuKind::None
+                    } else {
+                        MenuKind::Commands
+                    };
+                }
+            }
+            match menu {
+                Some(MenuKind::Commands) if helper.commands.is_empty() => {
+                    helper.menu = MenuKind::None;
+                }
+                Some(menu) => helper.menu = menu,
+                None => {}
+            }
+        }
+    }
+
     fn forget(&mut self, numbers: &[u32]) {
         for number in numbers {
             self.known.remove(number);
@@ -371,7 +412,7 @@ impl Duties {
 
 /// Чому адресу можна відкрити.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Consent {
+pub(super) enum Consent {
     /// Її й так видно, або веде вона до самого Telegram.
     Plain,
     /// UI каже, що людина бачила її в питанні. Чи саме її — звіримо.
@@ -381,7 +422,7 @@ enum Consent {
 }
 
 impl Consent {
-    const fn of(plain: bool, sure: bool) -> Self {
+    pub(super) const fn of(plain: bool, sure: bool) -> Self {
         match (plain, sure) {
             (true, _) => Self::Plain,
             (false, true) => Self::Seen,
@@ -398,7 +439,7 @@ fn duty(work: DutyWork) -> Work {
     Work::Duty(work)
 }
 
-fn link(step: LinkStep, ad: u32, url: &str) -> LinkInfo {
+pub(super) fn link(step: LinkStep, ad: u32, url: &str) -> LinkInfo {
     LinkInfo {
         step,
         ad,
@@ -413,6 +454,17 @@ fn link(step: LinkStep, ad: u32, url: &str) -> LinkInfo {
 fn piece(text: &str, start: u16, len: u16) -> String {
     let units = text.encode_utf16().skip(start.into()).take(len.into());
     char::decode_utf16(units).filter_map(Result::ok).collect()
+}
+
+/// Чи стоїть адреса на видноті в тексті повідомлення: тоді людина її вже бачила.
+pub(super) fn is_in_text(shown: &Shown, url: &str) -> bool {
+    let marks = unpack(&shown.text, &shown.marks).unwrap_or_default();
+    let mut seen = marks.iter().filter(|mark| mark.kind == MarkKind::Url);
+    links::is_plain(url)
+        && seen.any(|mark| {
+            let text = piece(&shown.text, mark.start, mark.len);
+            links::target(&text) == links::target(url)
+        })
 }
 
 /// Чи буває в чаті реклама: у каналах і в ботів.
@@ -1090,6 +1142,22 @@ impl Book {
                 let url = format!("https://t.me/{name}");
                 self.follow(db, &url, 0, Consent::Plain)
             }
+            MarkKind::Phone => {
+                let number = self.duties.number();
+                self.duties.following = Some(Following {
+                    number,
+                    ad: 0,
+                    url: String::new(),
+                    topic: 0,
+                    post: 0,
+                    start: String::new(),
+                });
+                let phone = text.chars().filter(char::is_ascii_digit).collect();
+                let mut answer = Answer::default();
+                let work = ReachWork::Phone(number, phone);
+                answer.works.push(Work::Reach(work));
+                Ok(answer)
+            }
             MarkKind::Person => {
                 let mut answer = Answer::default();
                 let info = LinkInfo {
@@ -1104,7 +1172,7 @@ impl Book {
     }
 
     /// Іде за адресою. Свої чати шукаємо й у базі: каналу без імені сервер за номером не знайде.
-    fn follow(
+    pub(super) fn follow(
         &mut self,
         db: &Chats<'_>,
         url: &str,
@@ -1139,7 +1207,7 @@ impl Book {
         Ok(self.go(url, ad, consent))
     }
 
-    fn go(&mut self, url: &str, ad: u32, consent: Consent) -> Answer {
+    pub(super) fn go(&mut self, url: &str, ad: u32, consent: Consent) -> Answer {
         let mut answer = Answer::default();
         // Доки людина думала, повідомлення могли відредагувати: тоді питаємо про нову адресу.
         let asked = self.duties.confirm.take().is_some_and(|asked| asked == url);
@@ -1169,6 +1237,10 @@ impl Book {
                     start,
                 });
                 return Answer::from(DutyWork::Resolve(number, name));
+            }
+            Target::Invite(hash) => {
+                let number = self.duties.number();
+                return self.invited(number, hash);
             }
             // Що за папка, скаже сервер: відповідь — `ActNews::Invited`.
             Target::Folder(slug) => {
@@ -1329,6 +1401,13 @@ impl Book {
                     }
                     self.duties.fulls.insert(chat, *full);
                     answer.tell.extend(self.retell(db, chat)?);
+                    if self
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.room.chat == chat)
+                    {
+                        answer.tell.extend(self.commands(chat));
+                    }
                     answer.tell.extend(self.chosen(db, now)?);
                 } else {
                     if waits {
@@ -1476,6 +1555,20 @@ impl Book {
         open == Some(chat) || self.duties.asked == Some(chat)
     }
 
+    /// Перейти до бота, якому є що передати.
+    pub(super) fn offer_start(&mut self, bot: i64, param: String) -> ToUi {
+        let step = if param.is_empty() {
+            LinkStep::Chat
+        } else {
+            self.duties.start = Some((bot, param));
+            LinkStep::Start
+        };
+        told(DutyNews::Link(LinkInfo {
+            chat: bot,
+            ..link(step, 0, "")
+        }))
+    }
+
     fn retell(&mut self, db: &Chats<'_>, chat: i64) -> Result<Option<ToUi>, StoreError> {
         if self.shows_card(chat) {
             self.tell_card(db, chat)
@@ -1613,11 +1706,11 @@ fn close_poll(db: &Chats<'_>, chat: i64, id: i64, now: i32) -> Result<Answer, St
 }
 
 /// Чи можна тут писати й куди саме.
-fn writes(db: &Chats<'_>, room: Room) -> Result<Result<Room, ChatRefusal>, StoreError> {
+pub(super) fn writes(db: &Chats<'_>, room: Room) -> Result<Result<Room, ChatRefusal>, StoreError> {
     let Some(header) = db.header(room.chat)? else {
         return Ok(Err(ChatRefusal::Gone));
     };
-    let room = talk::room_of(&header, room);
+    let room = talk::room_of(db, &header, room)?;
     let may = !is_secret(room.chat)
         && talk::place(db, room)?.is_some_and(|place| place.flags & peer_flags::WRITE != 0);
     Ok(if may {

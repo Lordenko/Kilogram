@@ -13,6 +13,7 @@ import 'reactions.dart';
 import 'scene.dart';
 import 'song.dart';
 import 'sticker.dart';
+import 'things.dart';
 import 'voice.dart';
 
 typedef ContentBuilder = BubbleContent Function(
@@ -25,7 +26,9 @@ typedef ContentBuilder = BubbleContent Function(
 ///
 /// Чого немає в переліку, показуємо фото чи файлом, якщо ядро дало медіа, інакше — назвою.
 const Map<Content, ContentBuilder> _contents = <Content, ContentBuilder>{
-  Content.text: textContent,
+  Content.text: linkedContent,
+  Content.location: placeContent,
+  Content.contact: contactContent,
   Content.oneTime: onceContent,
   Content.poll: pollContent,
 };
@@ -50,10 +53,18 @@ BubbleContent contentOf(BuildContext context, MessageScene scene) {
   return build(context, scene);
 }
 
-/// Звідки переслано: рядок над вмістом; `null` — не переслане.
+/// Звідки переслано й через якого бота: над вмістом; `null` — нізвідки.
 Widget? forwardedOf(BuildContext context, MessageScene scene) =>
-    forwardedFrom(context, scene);
+    _stacked(forwardedFrom(context, scene), viaRow(context, scene));
 
-/// Реакції під вмістом; `null` — їх немає.
+/// Реакції й коментарі під вмістом; `null` — їх немає.
 Widget? reactionsOf(BuildContext context, MessageScene scene) =>
-    reactionRow(context, scene);
+    _stacked(reactionRow(context, scene), commentsRow(context, scene));
+
+Widget? _stacked(Widget? top, Widget? bottom) => top == null || bottom == null
+    ? top ?? bottom
+    : Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[top, bottom],
+      );

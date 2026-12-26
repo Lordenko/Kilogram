@@ -14,6 +14,8 @@ pub mod topic_flags {
     pub const CLOSED: u32 = 1 << 1;
     /// Схована; буває лише «General».
     pub const HIDDEN: u32 = 1 << 2;
+    /// Не тема, а розмова в чаті без тем: коментарі до допису чи чиєсь «Збережене».
+    pub const THREAD: u32 = 1 << 3;
 }
 
 /// Тема, як її бачить сервер.
@@ -54,10 +56,12 @@ pub struct TopicRow {
     pub last: Option<Shown>,
     /// Чернетка.
     pub draft: Option<Draft>,
+    /// Чиє це «Збережене»; 0 — нічиє, це тема.
+    pub peer: i64,
 }
 
 const TOPIC: &str = "SELECT id, title, color, icon, flags, top, read_in, read_out, unread,
-        pinned > 0, muted, mentions, reactions FROM tg_topic WHERE space = ?1 AND chat = ?2";
+        pinned > 0, muted, mentions, reactions, peer FROM tg_topic WHERE space = ?1 AND chat = ?2";
 
 fn topic(chat: i64, r: &SqlRow<'_>) -> rusqlite::Result<Topic> {
     Ok(Topic {
@@ -174,12 +178,15 @@ impl Chats<'_> {
         let sql =
             format!("{TOPIC} AND {seen} ORDER BY pinned DESC, date DESC, id LIMIT ?4 OFFSET ?3");
         let mut s = self.conn.prepare_cached(&sql)?;
-        let rows = s.query_map(params![self.space, chat, first, count], |r| topic(chat, r))?;
+        let rows = s.query_map(params![self.space, chat, first, count], |r| {
+            Ok((topic(chat, r)?, r.get(13)?))
+        })?;
         let rows = rows.map(|row| {
-            let topic = row?;
+            let (topic, peer) = row?;
             Ok(TopicRow {
                 last: self.last(topic.room, topic.top)?,
                 draft: self.draft(topic.room)?,
+                peer,
                 topic,
             })
         });
@@ -199,9 +206,12 @@ impl Chats<'_> {
         )
     }
 
-    /// Чернетки чатів без тем: за номером чату.
+    /// Чернетки чатів без тем і груп, де теми показано одним чатом: за номером чату.
     pub(super) fn chat_drafts(&self) -> Result<BTreeMap<i64, Draft>, StoreError> {
-        let sql = format!("{DRAFT} AND topic = 0 AND text <> ''");
+        let sql = format!(
+            "{DRAFT} AND text <> '' AND (topic = 0 OR topic = 1 AND EXISTS (SELECT 1 FROM tg_dialog d
+                 WHERE d.space = ?1 AND d.chat = tg_draft.chat AND d.flat <> 0))"
+        );
         let mut s = self.conn.prepare_cached(&sql)?;
         let drafts = s.query_map([self.space], draft)?;
         let drafts = drafts.map(|draft| draft.map(|draft| (draft.room.chat, draft)));
@@ -274,10 +284,12 @@ impl Writer<'_> {
     }
 
     /// Розмова, як її веде база: сказане в групі з темами без теми — у «General», а поза такими
-    /// групами тем немає.
+    /// групами тем немає, лише коментарі й «Збережене» ([`topic_flags::THREAD`]).
     pub(super) fn room(&self, room: Room) -> Result<Room, StoreError> {
         let topic = if self.is_forum(room.chat)? {
             room.topic.max(GENERAL)
+        } else if self.is_thread(room)? {
+            room.topic
         } else {
             0
         };
@@ -440,6 +452,11 @@ impl Writer<'_> {
     /// Прочитали на іншому пристрої. Скільки лишилось, сервер не каже: або порахуємо самі, або
     /// перепитаємо.
     pub(super) fn topic_read(&mut self, room: Room, upto: i32) -> Result<(), StoreError> {
+        if self.is_thread(room)? {
+            self.update("told = max(told, ?3)", room, upto)?;
+            self.read_here(room, upto)?;
+            return Ok(());
+        }
         if !self.has_topics(room.chat)? {
             // Лічильник тут — усієї групи, і назве його лише сервер.
             if self.known(room.chat)?.is_some() {
@@ -627,6 +644,7 @@ impl Writer<'_> {
     pub(super) fn renew_forum(&mut self, chat: i64, was: bool) -> Result<(), StoreError> {
         if self.is_forum(chat)? != was && self.known(chat)?.is_some() {
             self.forget(Some(chat))?;
+            self.drop_threads(chat)?;
             // Ненадіслане переходить у «General» і назад. Лишене на старому місці, воно йшло б
             // серверу знову й знову: відповідь називає вже нове.
             let gone = "DELETE FROM tg_draft WHERE space = ?1 AND chat = ?2

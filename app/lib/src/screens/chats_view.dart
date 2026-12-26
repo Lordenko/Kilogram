@@ -6,6 +6,7 @@ import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../chats/faces.dart';
 import '../chats/forwarding.dart';
+import '../chats/hoard.dart';
 import '../chats/library.dart';
 import '../chats/people.dart';
 import '../chats/search.dart';
@@ -31,6 +32,7 @@ import 'chat_view.dart';
 import 'devices_view.dart';
 import 'film_window.dart';
 import 'folder_places.dart';
+import 'hoard_view.dart';
 import 'main_menu.dart';
 import 'message_focus.dart';
 import 'notice_strip.dart';
@@ -139,6 +141,10 @@ class _ChatsViewState extends State<ChatsView> {
   }
 
   void _onSearch() {
+    if (_query.text != _search.query) {
+      // Хештег натиснули в розмові, а не набрали тут.
+      _query.text = _search.query;
+    }
     if (_search.place != _searchPlace) {
       _searchPlace = _search.place;
       if (_searchPlace != null) {
@@ -152,8 +158,10 @@ class _ChatsViewState extends State<ChatsView> {
     setState(() {});
   }
 
-  void _closeTopics() {
-    widget.chats.closeTopics();
+  void _closeTopics() => _backToList(widget.chats.closeTopics);
+
+  void _backToList(VoidCallback close) {
+    close();
     // Аж коли список знову видно: доти фокуса він не бере.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -302,7 +310,7 @@ class _ChatsViewState extends State<ChatsView> {
         if (open != null)
           Positioned.fill(
             key: ObjectKey(open.duties),
-            child: ChatSheets(chat: open),
+            child: ChatSheets(chats: widget.chats, chat: open),
           ),
         Positioned.fill(
           key: const ValueKey<String>('acts'),
@@ -492,15 +500,20 @@ class _ChatsViewState extends State<ChatsView> {
   /// Список чатів, а поверх нього — теми чи знайдене: сам він свого місця не губить.
   Widget _rows() {
     final Topics? topics = widget.chats.topics;
+    final Hoard? hoard = widget.chats.hoard;
     final bool found = _search.isOpen;
     final ChatPlace place = widget.chats.place;
     final int folder = widget.chats.folders.folders.indexWhere(
       (Folder folder) => folder.id == place.folder,
     );
     return SlideSwitch(
-      id: (place, topics, found),
+      id: (place, topics, hoard, found),
       // Папки — в тому порядку, у якому стоять; теми — глибше за них, а пошук — над усім.
-      rank: found ? 1 << 17 : (topics == null ? folder : 1 << 16),
+      rank: found
+          ? 1 << 17
+          : topics == null && hoard == null
+          ? folder
+          : 1 << 16,
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
@@ -510,7 +523,7 @@ class _ChatsViewState extends State<ChatsView> {
               chats: widget.chats,
               focus: _listing,
             ),
-            visible: !found && topics == null,
+            visible: !found && topics == null && hoard == null,
           ),
           if (topics != null)
             _shown(
@@ -519,6 +532,16 @@ class _ChatsViewState extends State<ChatsView> {
                 chats: widget.chats,
                 topics: topics,
                 onBack: _closeTopics,
+              ),
+              visible: !found,
+            ),
+          if (hoard != null)
+            _shown(
+              HoardView(
+                key: ObjectKey(hoard),
+                chats: widget.chats,
+                hoard: hoard,
+                onBack: () => _backToList(widget.chats.closeHoard),
               ),
               visible: !found,
             ),

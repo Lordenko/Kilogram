@@ -4,6 +4,7 @@ use flutter_rust_bridge::frb;
 
 use super::act::{ChatActs, ReplySpot};
 use super::duty::{PollInfo, ReactionInfo, TrustKind};
+use super::reach::{DeedInfo, MessageReach};
 use super::{ChatKind, ChatRefusedWhy, ContentKind, DeliveryState, MessageInfo, send};
 use crate::marks::pack;
 
@@ -135,6 +136,8 @@ pub struct MessageMore {
     pub poll: Option<PollInfo>,
     /// Тут є згадка чи реакція, якої людина ще не бачила: [`saw_stir`](super::scene::saw_stir).
     pub stirs: bool,
+    /// Кнопки, картка, місце, контакт, коментарі, подія; `None` — нічого з цього.
+    pub reach: Option<MessageReach>,
 }
 
 /// Те саме, що `kg_ipc::Origin`.
@@ -173,6 +176,8 @@ pub struct ChatMore {
     pub reactions: u32,
     /// Скільки живуть нові повідомлення, секунд; 0 — завжди.
     pub lives: u32,
+    /// Група з темами, яку людина показує одним чатом.
+    pub flat: bool,
 }
 
 /// Подробиці рядка списку чатів.
@@ -196,6 +201,8 @@ pub struct ChatRowMore {
     pub mentions: u32,
     /// Скільки реакцій на її повідомлення вона ще не бачила.
     pub reactions: u32,
+    /// Що сталось, якщо останнє — подія.
+    pub deed: Option<DeedInfo>,
 }
 
 /// Те саме, що `kg_ipc::TopicInfo`.
@@ -248,6 +255,8 @@ pub struct TopicRowInfo {
     pub reactions: u32,
     /// Уривок чернетки; порожній — її немає.
     pub draft: String,
+    /// Як у [`ChatRowMore`].
+    pub deed: Option<DeedInfo>,
 }
 
 /// Те саме, що `kg_ipc::TopicList`.
@@ -699,19 +708,11 @@ pub fn save_draft(
 /// Шукати: `chat` 0 — усюди. Номер дає UI: з ним приходить `talk.found`. `false` — запит задовгий.
 #[frb(sync)]
 pub fn search(number: u32, chat: i64, topic: i32, filter: SearchFilter, query: String) -> bool {
-    use kg_ipc::SearchFilter as To;
     seek(kg_ipc::SearchAsk::Start {
         search: number,
         chat,
         topic,
-        filter: match filter {
-            SearchFilter::All => To::All,
-            SearchFilter::Media => To::Media,
-            SearchFilter::Files => To::Files,
-            SearchFilter::Links => To::Links,
-            SearchFilter::Voice => To::Voice,
-            SearchFilter::Music => To::Music,
-        },
+        filter: self::filter(filter),
         query: &query,
     })
 }
@@ -742,6 +743,18 @@ pub fn set_chat_prefs(prefs: ChatPrefsInfo) {
         for_all: prefs.for_all,
         previews: prefs.previews,
     })));
+}
+
+pub(crate) const fn filter(filter: SearchFilter) -> kg_ipc::SearchFilter {
+    use kg_ipc::SearchFilter as To;
+    match filter {
+        SearchFilter::All => To::All,
+        SearchFilter::Media => To::Media,
+        SearchFilter::Files => To::Files,
+        SearchFilter::Links => To::Links,
+        SearchFilter::Voice => To::Voice,
+        SearchFilter::Music => To::Music,
+    }
 }
 
 fn talk(ask: kg_ipc::TalkAsk<'_>) -> bool {

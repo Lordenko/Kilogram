@@ -18,6 +18,7 @@
 //! - `sync` — чати: що спитати далі й що записати; `parse` — об'єкти Telegram для бази;
 //! - `remote` — файл на сервері.
 
+mod basics;
 mod calls;
 mod devices;
 mod extra;
@@ -32,6 +33,7 @@ pub(crate) mod marks;
 mod online;
 mod parse;
 mod privacy;
+pub(crate) mod reach;
 mod remote;
 mod route;
 mod scene;
@@ -58,7 +60,7 @@ use tokio::task::{JoinError, JoinSet, LocalSet};
 use self::calls::Board;
 pub(crate) use self::calls::Line;
 pub(crate) use self::devices::DeviceAsk;
-pub(crate) use self::facts::{acquaint, facts, poll_of};
+pub(crate) use self::facts::{acquaint, facts, phone_card, poll_of, takes_comments};
 pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
 use self::guest::{Cue, Guest, Left};
 pub(crate) use self::keys::account_key;
@@ -74,9 +76,11 @@ pub(crate) use self::secret::{Parcel, SecretWork};
 #[cfg(test)]
 pub(crate) use self::sync::Manager;
 pub(crate) use self::sync::{
-    ActTold, ActWork, Ad, Allowed, Ballot, Batch, Connected, Connection, DutyTold, DutyWork, Found,
-    Full, Invitation, Invite, Notice, Origin, Page, Postponed, Query, SceneTold, SceneWork, Search,
-    SearchWork, Side, StockTold, StockWork, TalkWork, Then, Told, TopicEdit, Work, mime,
+    ActTold, ActWork, Ad, Allowed, Asker, Ballot, Batch, Button, Caller, Choice, Connected,
+    Connection, DutyTold, DutyWork, Found, Full, Goods, Helper, Invitation, Invite, Invited, Item,
+    Notice, Origin, Outcome, Page, Postponed, Query, Question, ReachTold, ReachWork, Results,
+    Saying, SceneTold, SceneWork, Search, SearchWork, Side, StockTold, StockWork, TalkWork, Then,
+    Thread, Told, TopicEdit, Within, Work, mime,
 };
 use crate::files::Unloaded;
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};

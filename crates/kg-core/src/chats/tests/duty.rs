@@ -69,7 +69,7 @@ fn told(base: &mut Base, told: DutyTold) -> Answer {
     base.told(vec![Told::Duty(Box::new(told))])
 }
 
-fn full() -> Full {
+pub(super) fn full() -> Full {
     Full {
         about: "Про себе".into(),
         members: 0,
@@ -82,6 +82,7 @@ fn full() -> Full {
         unique: 0,
         online: 0,
         dress: crate::net::Dress::default(),
+        helpers: Vec::new(),
     }
 }
 
@@ -1111,12 +1112,11 @@ fn a_paid_result_belongs_to_its_search() {
     use crate::chats::search::Seek;
     let mut base = base();
     let start = |number| {
-        Ask::Talk(Talking::Search(Seek::Start(crate::net::Search {
+        Ask::Talk(Talking::Search(Seek::Start(crate::net::Search::new(
             number,
-            room: None,
-            filter: kg_ipc::SearchFilter::All,
-            query: "канал".into(),
-        })))
+            kg_ipc::SearchFilter::All,
+            "канал".into(),
+        ))))
     };
     let answer = base.ask(start(5));
     assert!(only(&answer) == &DutyWork::AdPeers(5, "канал".into()));

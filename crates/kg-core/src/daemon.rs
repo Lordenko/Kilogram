@@ -1244,10 +1244,12 @@ impl Daemon {
                 Work::Delete { chat, .. } => Some((*chat, 0)),
                 _ => None,
             };
-            let posting = work.posting();
+            let (posting, unsaid) = (work.posting(), work.lost());
             if !self.net.work(self.me.seat, epoch, work) {
                 lost = true;
-                if let Some(number) = posting {
+                if let Some(told) = unsaid {
+                    self.keeper.send(Task::Told(self.me.seat, vec![told]))?;
+                } else if let Some(number) = posting {
                     self.refuse_post(number)?;
                 }
                 if let Some((chat, edit)) = asked {
@@ -1562,6 +1564,9 @@ impl Daemon {
         if let Some(number) = ask.posting() {
             self.refuse_post(number)?;
         }
+        if let Some(missed) = ask.missed() {
+            self.tell(&missed)?;
+        }
         if let Ask::Songs { chat, id } = ask {
             self.player.no_songs(chat, id);
         }
@@ -1647,6 +1652,7 @@ impl Daemon {
                 ids: vec![id],
                 for_all,
             },
+            ToCore::Reach(ask) => ask.into(),
             ToCore::Scene(SceneAsk::Photo { wall }) => {
                 self.me.files.ask_wall(wall);
                 return Ok(());
@@ -1853,14 +1859,23 @@ impl Daemon {
             }
             // Синхронізація вже інша, але відповідь на набране — та сама: іншої UI не дочекається.
             News::Told { told, .. } => {
+                let mut kept = Vec::new();
                 for told in told {
-                    if let Told::Duty(told) = told
-                        && let DutyTold::Posted { number, why } = *told
-                    {
-                        self.tell(&ToUi::Duty(DutyNews::Posted(Posted { number, why })))?;
+                    match told {
+                        Told::Duty(told) => {
+                            if let DutyTold::Posted { number, why } = *told {
+                                self.tell(&ToUi::Duty(DutyNews::Posted(Posted { number, why })))?;
+                            }
+                        }
+                        // Те саме про кнопки й запити до ботів: удруге їх не питають.
+                        told @ Told::Reach(_) => kept.push(told),
+                        _ => {}
                     }
                 }
-                Ok(())
+                if kept.is_empty() {
+                    return Ok(());
+                }
+                self.keeper.send(Task::Told(self.me.seat, kept))
             }
             News::Devices(devices) => self.devices(devices),
             News::DeviceRefused { why, wait } => self.devices_refused(why, wait),
@@ -2839,6 +2854,9 @@ fn outdate(asks: &mut VecDeque<Ask>, new: &Ask) {
         }
         Ask::Stock(new) => {
             asks.retain(|old| !matches!(old, Ask::Stock(old) if new.replaces(old)));
+        }
+        Ask::Reach(new) => {
+            asks.retain(|old| !matches!(old, Ask::Reach(old) if new.replaces(old)));
         }
         Ask::Songs { .. } => asks.retain(|old| !matches!(old, Ask::Songs { .. })),
         _ => {}

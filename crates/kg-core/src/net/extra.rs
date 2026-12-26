@@ -11,7 +11,7 @@ const EMOJI_MAX: usize = 64;
 /// Чим сервер називає відповідь; довшого він і сам не бере.
 const OPTION_MAX: usize = 100;
 
-fn mark(reaction: &enums::Reaction) -> Option<Mark> {
+pub(super) fn mark(reaction: &enums::Reaction) -> Option<Mark> {
     match reaction {
         enums::Reaction::Emoji(e) if e.emoticon.len() <= EMOJI_MAX => {
             // Порожнім емодзі стає й після чистки: протокол до UI такого не везе (`AUDIT.md` C135).

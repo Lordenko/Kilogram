@@ -170,6 +170,8 @@ fn telling(server: &mut Server, session: &mut Stub) {
     session.say(&format!("send {FAMILY} 0 хто бачив"));
     let id = sent(session, "хто бачив");
     server.say(&format!("react {FAMILY} {id} 🔥"));
+    // Про тих, хто відреагував, ядро питає, лише коли саме вже чуло про реакцію (`AUDIT.md` D226).
+    until(session, &format!("reactions {id} 🔥1"));
     session.say(&format!("who {FAMILY} {id}"));
     let who = until(session, &format!("who {FAMILY} {id} false true "));
     assert!(who.contains("Оля+"), "{who}");

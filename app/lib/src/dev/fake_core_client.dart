@@ -264,6 +264,9 @@ class FakeCoreClient implements CoreClient {
   ActClient get acts => const _SilentAct();
 
   @override
+  ReachClient get reach => const _SilentReach();
+
+  @override
   PanelClient get panel => const _SilentPanel();
 
   @override
@@ -779,6 +782,16 @@ class _SilentScene implements SceneClient {
 
 class _SilentDuty implements DutyClient {
   const _SilentDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => true;
+}
+
+class _SilentReach implements ReachClient {
+  const _SilentReach();
+
+  @override
+  Spot? readSpot(String text) => null;
 
   @override
   Object? noSuchMethod(Invocation invocation) => true;

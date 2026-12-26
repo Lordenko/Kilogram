@@ -168,11 +168,26 @@ InlineSpan _piece(
   );
 }
 
-/// Чи веде мітка кудись: посилання, @ім'я, згадка.
+/// Чи робить натиск на мітку щось: відкриває, шукає, надсилає чи копіює.
 bool leads(Mark mark) => switch (mark.kind) {
-  MarkKind.link || MarkKind.url || MarkKind.mention || MarkKind.person => true,
+  MarkKind.link ||
+  MarkKind.url ||
+  MarkKind.mention ||
+  MarkKind.person ||
+  MarkKind.hashtag ||
+  MarkKind.cashtag ||
+  MarkKind.command ||
+  MarkKind.email ||
+  MarkKind.phone ||
+  MarkKind.card => true,
   _ => false,
 };
+
+/// Слова мітки [mark] у [text].
+String markWords(String text, Mark mark) => text.substring(
+  mark.start.clamp(0, text.length),
+  mark.end.clamp(0, text.length),
+);
 
 /// Текст повідомлення: сховане відкривається натиском, одразу все.
 class MarkedText extends StatefulWidget {
@@ -181,6 +196,7 @@ class MarkedText extends StatefulWidget {
     required this.style,
     required this.tone,
     this.onMark,
+    this.follows,
     this.pickable,
     super.key,
   });
@@ -191,6 +207,9 @@ class MarkedText extends StatefulWidget {
 
   /// Натиснуто мітку, що кудись веде: котра вона. `null` — вести нікуди.
   final ValueChanged<int>? onMark;
+
+  /// Чи веде кудись мітка цього виду саме тут; `null` — усюди однаково.
+  final bool Function(MarkKind kind)? follows;
 
   /// Що з цього можна виділити; `null` — нічого.
   final Pickable? pickable;
@@ -236,7 +255,9 @@ class _MarkedTextState extends State<MarkedText> {
     if (mark.kind == MarkKind.spoiler) {
       return _open ? null : _reveal;
     }
-    if (widget.onMark == null || !leads(mark)) {
+    if (widget.onMark == null ||
+        !leads(mark) ||
+        !(widget.follows?.call(mark.kind) ?? true)) {
       return null;
     }
     // Номер — у переліку самого повідомлення: за ним ядро й знаходить адресу.

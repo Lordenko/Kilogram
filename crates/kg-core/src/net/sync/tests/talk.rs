@@ -182,6 +182,7 @@ fn a_page_of_a_topic_is_its_own() {
         room: TOPIC,
         from: 30,
         side: Side::Newer,
+        within: Within::Topic,
     }));
     let (ask, body) = is_work(sync.next());
     assert_eq!(
@@ -486,13 +487,9 @@ fn typing_and_notices_are_told_and_not_kept() {
 }
 
 fn search(sync: &mut Sync, number: u32, room: Option<Room>, query: &str) {
-    let filter = kg_ipc::SearchFilter::All;
-    let query = query.into();
     let what = Search {
-        number,
         room,
-        filter,
-        query,
+        ..Search::new(number, kg_ipc::SearchFilter::All, query.into())
     };
     sync.add(Work::Talk(TalkWork::Search(SearchWork::Start(what))));
 }
