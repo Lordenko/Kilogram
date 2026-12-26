@@ -230,6 +230,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bot_things"
+path = "fuzz_targets/bot_things.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "link_target"
 path = "fuzz_targets/link_target.rs"
 test = false
