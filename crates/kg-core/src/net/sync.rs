@@ -1596,6 +1596,9 @@ impl Sync {
             self.changes.push(Change::Dialog(dialog));
             self.changes.push(Change::Draft(draft));
         }
+        // Після самих чатів: доки рядка немає, запам'ятати це ніде.
+        self.changes
+            .extend(dialogs.iter().filter_map(parse::dialog_flat));
         (order, last)
     }
 
@@ -1897,6 +1900,9 @@ impl Sync {
             // Повтор випередив першу спробу: номер принесе різниця. Пакет секретного чату номера
             // від сервера не чекає: його просто вже взято.
             "RANDOM_ID_DUPLICATE" if !matches!(work, Work::Secret(SecretWork::Send(_))) => {
+                if let Work::Reach(work) = &work {
+                    self.reach_taken(work);
+                }
                 self.reconnected();
             }
             "MESSAGE_NOT_MODIFIED" => {

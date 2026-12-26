@@ -962,6 +962,13 @@ impl Sync {
         Some(request.to_bytes())
     }
 
+    /// Сервер узяв це ще з першого разу, лише відповідь на той раз загубилась.
+    pub(super) fn reach_taken(&mut self, work: &ReachWork) {
+        if let ReachWork::Say(say) = work {
+            self.told.push(said(say.asker, None));
+        }
+    }
+
     /// Сервер чи бот відповів.
     pub(super) fn reach_done(&mut self, work: &ReachWork, body: &[u8]) {
         let told = match work {

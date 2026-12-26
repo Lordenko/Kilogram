@@ -435,6 +435,18 @@ pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>, Dra
     Some((parsed, d.pts, draft))
 }
 
+/// Чи показує людина цю групу з темами одним чатом; `None` — тем там не буває.
+pub(super) fn dialog_flat(dialog: &enums::Dialog) -> Option<Change> {
+    let enums::Dialog::Dialog(d) = dialog else {
+        return None;
+    };
+    d.pts?;
+    Some(Change::Flat {
+        chat: number(&d.peer)?,
+        on: d.view_forum_as_messages,
+    })
+}
+
 /// До якого часу чат зі списку мовчить.
 pub(super) fn dialog_hush(dialog: &enums::Dialog) -> Option<Change> {
     let enums::Dialog::Dialog(d) = dialog else {

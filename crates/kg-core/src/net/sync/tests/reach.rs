@@ -161,6 +161,33 @@ fn a_place_says_who_is_waiting() {
         told,
         Told::Reach(told) if matches!(**told, ReachTold::Pressed(_, Outcome::Failed))
     )));
+
+    // Відповідь на перший раз загубилась, а місце вже в чаті: людині кажемо, що все гаразд.
+    sync.add(Work::Reach(say(Asker::Number(4))));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Err(refused(500, "RANDOM_ID_DUPLICATE", None)));
+    assert!(sync.told().iter().any(|told| matches!(
+        told,
+        Told::Duty(told) if matches!(**told, DutyTold::Posted { number: 4, why: None })
+    )));
+}
+
+#[test]
+fn a_group_already_shown_as_one_chat_comes_so() {
+    let enums::Dialog::Dialog(group) = dialog(CHANNEL, 5) else {
+        panic!();
+    };
+    let flat = |on| {
+        let dialog = types::Dialog {
+            view_forum_as_messages: on,
+            ..group.clone()
+        };
+        parse::dialog_flat(&dialog.into())
+    };
+    for on in [true, false] {
+        assert!(flat(on) == Some(Change::Flat { chat: CHANNEL, on }));
+    }
+    assert!(parse::dialog_flat(&dialog(PERSON, 5)).is_none());
 }
 
 fn invitation() -> types::ChatInvite {
