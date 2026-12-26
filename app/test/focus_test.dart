@@ -1,9 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/content/reactions.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/parts/service_pill.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/motion/lift.dart';
@@ -123,7 +126,13 @@ Future<void> _emit(WidgetTester tester, _Core core, CoreEvent event) async {
   await tester.pump();
 }
 
-ChatInfo _info(int chat, {ChatKind? kind, int readIn = 1000}) => ChatInfo(
+ChatInfo _info(
+  int chat, {
+  ChatKind? kind,
+  int readIn = 1000,
+  bool isProtected = false,
+}) => ChatInfo(
+  protected: isProtected,
   chat: chat,
   kind: kind ?? (chat < 0 ? ChatKind.group : ChatKind.person),
   title: 'Chat $chat',
@@ -144,6 +153,7 @@ Future<_Core> _open(
   ChatKind? kind,
   List<Message>? messages,
   int readIn = 1000,
+  bool isProtected = false,
   Size size = _window,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -183,7 +193,9 @@ Future<_Core> _open(
   await _emit(
     tester,
     core,
-    ChatChanged(_info(chat, kind: kind, readIn: readIn)),
+    ChatChanged(
+      _info(chat, kind: kind, readIn: readIn, isProtected: isProtected),
+    ),
   );
   await _emit(
     tester,
@@ -340,6 +352,26 @@ void main() {
     expect(FocusManager.instance.primaryFocus, isNot(list));
     await _escape(tester);
     expect(FocusManager.instance.primaryFocus, list);
+
+    // Дія, що ставить питання, клавіш не віддає.
+    await tester.longPress(_words('text 4'));
+    await _settle(tester);
+    await _choose(tester, _l10n.messageDelete);
+    await _settle(tester);
+    expect(FocusManager.instance.primaryFocus, isNot(list));
+    await _escape(tester);
+
+    // І вибір кількох теж: далі Delete і Ctrl+C — про вибране.
+    list!.requestFocus();
+    await tester.pump();
+    await tester.longPress(_words('text 4'));
+    await _settle(tester);
+    await _choose(tester, _l10n.actSelect);
+    await _settle(tester);
+    expect(find.text(_l10n.actPicked(1)), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus, isNot(list));
+    await _escape(tester);
+    expect(find.text(_l10n.actPicked(1)), findsNothing);
 
     // А дія, якій потрібне поле, веде туди.
     await tester.longPress(_words('text 4'));
@@ -528,6 +560,68 @@ void main() {
     expect(_layer, findsNothing);
   });
 
+  testWidgets('a message edited meanwhile gets its new place', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester, size: const Size(1000, 480));
+    await _hold(tester, _words('text 3'));
+    final double before = tester.getSize(_lifted).height;
+    await _emit(
+      tester,
+      core,
+      MessagesChanged(_ann, <Message>[
+        _message(3, text: 'text 3\nand\nmore\nof\nit\nall'),
+      ]),
+    );
+    await _settle(tester);
+    expect(tester.getSize(_lifted).height, greaterThan(before + 60));
+    // Клац у нове внизу — все ще в повідомлення.
+    final Rect bubble = tester.getRect(
+      find.descendant(of: _layer, matching: _text('and')),
+    );
+    final Rect view = tester.getRect(
+      find
+          .ancestor(of: _lifted, matching: find.byType(SingleChildScrollView))
+          .first,
+    );
+    expect(view.height, greaterThan(before + 20));
+    await tester.tapAt(
+      Offset(bubble.left + 4, math.min(bubble.bottom, view.bottom) - 4),
+    );
+    await _settle(tester);
+    expect(_layer, findsOneWidget);
+    await _escape(tester);
+    expect(_layer, findsNothing);
+  });
+
+  testWidgets('the lifted copy takes no keys', (WidgetTester tester) async {
+    await _open(
+      tester,
+      isProtected: true,
+      messages: const <Message>[
+        Message(id: 1, date: 1000001, content: Content.guardAsked),
+      ],
+    );
+    final Finder allow = find.descendant(
+      of: _at(1),
+      matching: find.widgetWithText(TextButton, _l10n.dutyGuardAllow),
+    );
+    await _hold(
+      tester,
+      find.descendant(of: _at(1), matching: find.byType(ServicePill)),
+    );
+    // У бульбашці є кнопки, але її копію лише видно.
+    expect(allow, findsOneWidget);
+    expect(_layer, findsOneWidget);
+    for (int n = 0; n < 12; n++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      final BuildContext at = FocusManager.instance.primaryFocus!.context!;
+      expect(at.findAncestorWidgetOfExactType<MessageBubble>(), isNull);
+    }
+    await _escape(tester);
+  });
+
   testWidgets('choosing several messages leaves holding alone', (
     WidgetTester tester,
   ) async {
@@ -690,6 +784,11 @@ void main() {
     await tester.pump();
     expect(tester.widget<MessageBubble>(_lifted).album, hasLength(2));
     expect(_isShown(tester, 2), isFalse);
+    // Реакція на альбом тепер стоїть на другому.
+    expect(core.duty.take(), <String>['askReactions($_ann, 2)']);
+    await _emit(tester, core, DutyChanged(_choice(2, <String>['👍'])));
+    await _settle(tester);
+    expect(_marks, findsOneWidget);
     await _choose(tester, _l10n.messageDelete);
     await _settle(tester);
     expect(_layer, findsNothing);

@@ -86,8 +86,8 @@ class _Lifted {
   int id;
 
   /// На якому повідомленні ставити реакцію; 0 — тут не можна.
-  final int reacts;
-  final LiftHome home;
+  int reacts;
+  LiftHome home;
 
   /// Де людина була до затискання.
   final FocusNode? before;
@@ -211,10 +211,21 @@ class MessageFocusState extends State<MessageFocus>
       now.id = message.id;
       // Дійшле чи альбом без першого фото — уже інший рядок, і стане він туди лише з кадром.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (identical(_now, now)) {
+        if (identical(_now, now) && !now.leaves) {
           _hide(now);
+          _measure(now);
         }
       });
+      // Альбом утратив перше фото: реакція стоїть уже на іншому.
+      final int reacts = reactsTo(now.chat, message) ?? 0;
+      if (!now.leaves &&
+          now.reacts != 0 &&
+          reacts != 0 &&
+          reacts != now.reacts) {
+        now.reacts = reacts;
+        now.chat.duties.open(LiftSheet(reacts));
+        return;
+      }
       if (now.leaves) {
         return;
       }
@@ -223,6 +234,26 @@ class MessageFocusState extends State<MessageFocus>
       }
     }
     setState(() {});
+  }
+
+  /// Змінене повідомлення дістає інше місце, але починається там само.
+  void _measure(_Lifted now) {
+    final RenderBox? row = now.source.rowOf(now.id);
+    if (row == null) {
+      return;
+    }
+    final LiftHome old = now.home;
+    final Rect body = RenderBubbleSpot.bodyOf(row);
+    if (row.size != old.row.size || body != old.body) {
+      setState(
+        () => now.home = LiftHome(
+          row: old.row.topLeft & row.size,
+          body: body,
+          area: old.area,
+          side: old.side,
+        ),
+      );
+    }
   }
 
   static void _closeSheet(OpenChat chat) {
@@ -256,7 +287,10 @@ class MessageFocusState extends State<MessageFocus>
     final FocusNode? before = now.before;
     if (before != null && before is! FocusScopeNode) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (before.context?.mounted ?? false) {
+        // Вибрана дія могла відкрити питання чи вибір кількох: клавіші тепер їхні.
+        if ((before.context?.mounted ?? false) &&
+            !now.chat.isCovered &&
+            !now.chat.picks.isOn) {
           before.requestFocus();
         }
       });
@@ -439,13 +473,15 @@ class MessageFocusState extends State<MessageFocus>
     physics: const ClampingScrollPhysics(),
     // Тут повідомлення лише показано: робить усе меню.
     child: IgnorePointer(
-      child: DressedChat(
-        chats: widget.chats,
-        chat: now.chat,
-        child: ChatLinks(
+      child: ExcludeFocus(
+        child: DressedChat(
+          chats: widget.chats,
           chat: now.chat,
-          onChat: (_, _) {},
-          child: now.copy ?? const SizedBox.shrink(),
+          child: ChatLinks(
+            chat: now.chat,
+            onChat: (_, _) {},
+            child: now.copy ?? const SizedBox.shrink(),
+          ),
         ),
       ),
     ),
