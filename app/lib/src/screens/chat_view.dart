@@ -13,6 +13,7 @@ import '../chats/attachment.dart';
 import '../chats/chats.dart';
 import '../chats/duties.dart';
 import '../chats/forwarding.dart';
+import '../chats/hinting.dart';
 import '../chats/marks.dart';
 import '../chats/text_pick.dart';
 import '../content/file.dart';
@@ -37,10 +38,12 @@ import '../widgets/message_field.dart';
 import '../widgets/screen_body.dart';
 import 'ask_panel.dart';
 import 'attach_panel.dart';
+import 'bot_board.dart';
 import 'chat_slots.dart';
 import 'chat_status.dart';
 import 'chat_texts.dart';
 import 'forward_bar.dart';
+import 'inline_panel.dart';
 import 'link_panel.dart';
 import 'message_list.dart';
 import 'pick_bar.dart';
@@ -48,6 +51,7 @@ import 'pinned_strip.dart' show excerptOf;
 import 'quote_bar.dart';
 import 'secret_panels.dart';
 import 'send_menu.dart';
+import 'tip_panel.dart';
 import 'unseen_buttons.dart';
 
 /// Відкритий чат: шапка, повідомлення, поле.
@@ -141,13 +145,19 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
       ..onEmoji = _insertEmoji
       ..onPost = _post
       ..onDelay = _delay
-      ..onLink = copy;
+      ..onLink = copy
+      ..onChat = _goTo
+      ..onCopy = copy
+      ..onFill = _fill
+      ..onTag = widget.chats.searchTag
+      ..onCommand = _command;
     _chat.texts.addListener(_onPickText);
     widget.chats.typists.addListener(_onStatus);
     widget.chats.people.addListener(_onStatus);
     _chat.once.addListener(_onCover);
     _attachment.addListener(_onAttachment);
-    _text.addListener(_rebuild);
+    _chat.reach.addListener(_rebuild);
+    _text.addListener(_onField);
     _flood.addListener(_rebuild);
     _hadFile = _attachment.file != null;
     _records = _chat.recorder.isOpen;
@@ -168,7 +178,13 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
       ..onEmoji = null
       ..onPost = null
       ..onDelay = null
-      ..onLink = null;
+      ..onLink = null
+      ..onChat = null
+      ..onCopy = null
+      ..onFill = null
+      ..onTag = null
+      ..onCommand = null;
+    _chat.reach.removeListener(_rebuild);
     _chat.texts.removeListener(_onPickText);
     widget.chats.typists.removeListener(_onStatus);
     widget.chats.people.removeListener(_onStatus);
@@ -182,6 +198,137 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
   }
 
   void _rebuild() => setState(() {});
+
+  void _goTo(int chat, String title) =>
+      widget.chats.goToChat(chat, title: title);
+
+  /// Змінився текст, курсор чи позначки: інша може бути й підказка.
+  void _onField() {
+    setState(() {});
+    _hint();
+  }
+
+  /// Мова емодзі в підказках: до першого показу її ще не спитати.
+  String _language = 'uk';
+
+  void _hint() => _chat.hinting.type(
+    _text.text,
+    _text.caret,
+    language: _language,
+    // Бота кличуть лише новим повідомленням, а в секретний чат він не ходить.
+    isOwn:
+        _editing == null &&
+        _attachment.file == null &&
+        _chat.kind != ChatKind.secret,
+  );
+
+  /// Бере підказку. [sends] — Enter чи натиск: команду, набрану самою, одразу й надіслати.
+  void _take(Tip tip, {required bool sends}) {
+    final Token? token = _chat.hinting.token;
+    if (token == null) {
+      return;
+    }
+    if (tip is CommandTip &&
+        sends &&
+        _editing == null &&
+        _text.text.length == token.end) {
+      _text.text = '';
+      _onText();
+      _command(tip.text);
+      return;
+    }
+    final bool taken = _text.complete(
+      token.start,
+      tip.text,
+      max: messageMax,
+      person: tip is PersonTip && tip.isByNumber ? tip.hint.chat : 0,
+    );
+    if (taken) {
+      _onText();
+    }
+    _focusField();
+  }
+
+  /// Клавіші, поки над полем є підказки.
+  bool _onTipKey(KeyEvent event) {
+    final Hinting hinting = _chat.hinting;
+    final HardwareKeyboard keys = HardwareKeyboard.instance;
+    if (hinting.tips.isEmpty ||
+        keys.isControlPressed ||
+        keys.isShiftPressed ||
+        keys.isAltPressed ||
+        keys.isMetaPressed) {
+      return false;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowUp:
+        hinting.move(-1);
+      case LogicalKeyboardKey.arrowDown:
+        hinting.move(1);
+      case LogicalKeyboardKey.tab:
+        _take(hinting.tips[hinting.chosen ?? 0], sends: false);
+      case LogicalKeyboardKey.escape:
+        hinting.close();
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  /// Enter: спершу — вибрана підказка, без неї — надіслати.
+  void _submit() {
+    final Hinting hinting = _chat.hinting;
+    if (hinting.chosen case final int chosen) {
+      _take(hinting.tips[chosen], sends: true);
+    } else {
+      _send();
+    }
+  }
+
+  /// Надіслати команду боту: набране в полі лишається.
+  void _command(String command, {bool sure = false}) {
+    if (widget.chats.prefs.confirm && !sure) {
+      _askAbout(_AskSend(() => _command(command, sure: true)));
+      return;
+    }
+    if (!_chat.sendCommand(command)) {
+      _tooLong();
+    } else if (_chat.window.end) {
+      _list.currentState?.toEnd();
+    }
+    _focusField();
+  }
+
+  /// Перелік команд: той самий, що й після набраної «/».
+  void _showCommands() {
+    _text.text = '/';
+    _onText();
+    _focusField();
+  }
+
+  /// Слова, які дав бот, — у поле: кличуть його ж.
+  void _fill(String text) {
+    if (_editing != null) {
+      _stopEditing();
+    }
+    _text.text = text;
+    _onText();
+    _focusField();
+  }
+
+  void _pickInline(int index, {bool sure = false}) {
+    if (widget.chats.prefs.confirm && !sure) {
+      _askAbout(_AskSend(() => _pickInline(index, sure: true)));
+      return;
+    }
+    // Спершу надіслати: порожнє поле забуло б знайдене.
+    _chat.pickInline(index);
+    _text.text = '';
+    if (_chat.window.end) {
+      _list.currentState?.toEnd();
+    }
+    _focusField();
+  }
 
   /// Чи є що сказати під назвою: сам рядок оновлюється без решти чату.
   bool _hasStatus = false;
@@ -199,6 +346,7 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _hasStatus = _hasStatusNow;
+    _language = Localizations.localeOf(context).languageCode;
   }
 
   /// Панель запису на екрані.
@@ -593,6 +741,9 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
         _ => false,
       };
 
+  /// Місце й контакт секретний чат ще не шле.
+  bool get _canShare => _chat.canWrite && _chat.kind != ChatKind.secret;
+
   /// Відкладається лише набраний текст (AUDIT.md D127).
   bool get _canDelay =>
       _hasCard &&
@@ -908,35 +1059,36 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
           for (final ChatSlot strip in chatStrips) ?strip(context, _chat),
         ],
       ),
-      DesignNode.messages: (_) => DressedChat(
-        chats: widget.chats,
-        chat: _chat,
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            const ChatBack(),
-            ChatLinks(
-              chat: _chat,
-              onChat: (int chat, String title) =>
-                  widget.chats.goToChat(chat, title: title),
-              // Клац будь-де в розмові знімає виділене; права кнопка лишає — вона по меню.
-              child: Listener(
-                onPointerDown: (PointerDownEvent down) {
-                  if (down.buttons == kPrimaryButton) {
-                    _chat.texts.clear();
-                  }
-                },
-                child: MessageList(
-                  key: _list,
-                  chat: _chat,
-                  actions: _actions,
-                  picked: _chat.picks.ids,
+      DesignNode.messages: (_) => _withHints(
+        DressedChat(
+          chats: widget.chats,
+          chat: _chat,
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              const ChatBack(),
+              ChatLinks(
+                chat: _chat,
+                onChat: _goTo,
+                // Клац будь-де в розмові знімає виділене; права кнопка лишає — вона по меню.
+                child: Listener(
+                  onPointerDown: (PointerDownEvent down) {
+                    if (down.buttons == kPrimaryButton) {
+                      _chat.texts.clear();
+                    }
+                  },
+                  child: MessageList(
+                    key: _list,
+                    chat: _chat,
+                    actions: _actions,
+                    picked: _chat.picks.ids,
+                  ),
                 ),
               ),
-            ),
-            ?dropHint(context, _chat),
-            UnseenButtons(chat: _chat),
-          ],
+              ?dropHint(context, _chat),
+              UnseenButtons(chat: _chat),
+            ],
+          ),
         ),
       ),
       // Мале вікно чи великий шрифт: низ прокручується, а не витісняє повідомлення.
@@ -949,12 +1101,38 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
             reverse: true,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: _bottom(context, l10n, look, title),
+              children: _bottom(context, l10n, look, title, box.maxHeight / 2),
             ),
           ),
         ),
       ),
     }),
+  );
+
+  /// Підказки й знайдене ботом — поверх повідомлень, а не над полем: інакше розмова стрибала б з
+  /// кожною літерою.
+  Widget _withHints(Widget messages) => Stack(
+    fit: StackFit.expand,
+    children: <Widget>[
+      messages,
+      if (_chat.canWrite) ...<Widget>[
+        Align(
+          alignment: Alignment.bottomCenter,
+          child: TipPanel(
+            hinting: _chat.hinting,
+            onTake: (Tip tip) => _take(tip, sends: true),
+          ),
+        ),
+        Align(
+          alignment: Alignment.bottomCenter,
+          child: InlinePanel(
+            hinting: _chat.hinting,
+            library: widget.chats.library,
+            onPick: _pickInline,
+          ),
+        ),
+      ],
+    ],
   );
 
   Widget _header(AppLocalizations l10n, Look look, String title) {
@@ -1090,6 +1268,18 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
           label: l10n.dutyPollNew,
           onPressed: () => _chat.openSheet(const PollSheet()),
         ),
+      if (_canShare) ...<Widget>[
+        MenuEntry(
+          icon: AppIcon.folderTravel,
+          label: l10n.reachSpotTitle,
+          onPressed: () => _chat.openSheet(const SpotSheet()),
+        ),
+        MenuEntry(
+          icon: AppIcon.contacts,
+          label: l10n.reachContactTitle,
+          onPressed: () => _chat.openSheet(const ContactSheet()),
+        ),
+      ],
       // Решті чатів вигляд міняють не звідси: ядро однаково відмовило б.
       if (_chat.kind == ChatKind.person)
         MenuEntry(
@@ -1155,6 +1345,7 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
     AppLocalizations l10n,
     Look look,
     String title,
+    double height,
   ) {
     final ChatRefused? refusal = _refusal;
     final Message? editing = _editing;
@@ -1186,6 +1377,15 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
               textAlign: TextAlign.center,
               style: note,
             ),
+          ),
+        ),
+      if (_chat.words case final String words)
+        _bar(
+          l10n,
+          onClose: _chat.forgetRefusal,
+          child: Semantics(
+            liveRegion: true,
+            child: Text(words, textAlign: TextAlign.center, style: note),
           ),
         ),
       if (_chat.peeks)
@@ -1315,9 +1515,16 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
             onClose: () => _setReply(null),
           ),
         _composer(l10n, title),
+        // Полю над клавіатурою теж треба місце.
+        ?botBoard(context, _chat, most: height - 110),
       ],
     ];
   }
+
+  /// Що бот просить написати.
+  String get _botHint => _text.text.isEmpty && _editing == null
+      ? _chat.reach.board?.hint ?? ''
+      : '';
 
   Widget _composer(AppLocalizations l10n, String title) => ConstrainedBox(
     // Інакше рядок над полем, зникаючи, забирав би його стан собі.
@@ -1329,23 +1536,35 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
       screen: DesignScreen.composer,
       pieces: PartPieces(
         <DesignNode, WidgetBuilder>{
-          DesignNode.messageField: (_) => MessageField(
-            controller: _text,
-            focusNode: _field,
-            onLink: () => _askAbout(_AskLink(_text.chosen)),
-            label: switch (_chat.kind) {
-              _ when _chat.topic != 0 => l10n.talkToTopic(title, _chat.title),
-              ChatKind.group => l10n.composerToGroup(title),
-              ChatKind.channel => l10n.composerToChannel(title),
-              ChatKind.secret => l10n.composerToSecret(title),
-              _ => l10n.composerTo(title),
-            },
-            maxLength: messageMax,
-            onChanged: _onText,
-            onSubmitted: _send,
-            onPastePicture: _editing == null || _replacing
-                ? _attachment.paste
-                : null,
+          DesignNode.messageField: (BuildContext context) => withBotButtons(
+            context,
+            _chat,
+            isEmpty: _text.text.isEmpty && _editing == null,
+            onCommands: _showCommands,
+            field: MessageField(
+              controller: _text,
+              focusNode: _field,
+              onKey: _onTipKey,
+              onLink: () => _askAbout(_AskLink(_text.chosen)),
+              label: switch (_chat.kind) {
+                // Бот підказує, що йому написати, але кому — кажемо однаково.
+                ChatKind.bot when _botHint.isNotEmpty =>
+                  '${l10n.composerTo(title)} · $_botHint',
+                _ when _chat.hasComments || _chat.kind == ChatKind.saved =>
+                  _chat.topic == 0 ? l10n.composerTo(title) : title,
+                _ when _chat.topic != 0 => l10n.talkToTopic(title, _chat.title),
+                ChatKind.group => l10n.composerToGroup(title),
+                ChatKind.channel => l10n.composerToChannel(title),
+                ChatKind.secret => l10n.composerToSecret(title),
+                _ => l10n.composerTo(title),
+              },
+              maxLength: messageMax,
+              onChanged: _onText,
+              onSubmitted: _submit,
+              onPastePicture: _editing == null || _replacing
+                  ? _attachment.paste
+                  : null,
+            ),
           ),
           DesignNode.sendButton: (BuildContext context) =>
               (_editing == null &&

@@ -10,7 +10,9 @@ import 'duty.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `arrange`, `bare`, `flags`, `folders`, `seek`, `talk`, `topic`, `view`
+import 'reach.dart';
+
+// These functions are ignored because they are not marked as `pub`: `arrange`, `bare`, `filter`, `flags`, `folders`, `seek`, `talk`, `topic`, `view`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Яке вікно якого списку чатів видно. Відповідь — `chats`, і далі щоразу, як воно зміниться.
@@ -258,6 +260,9 @@ class ChatMore {
   /// Скільки живуть нові повідомлення, секунд; 0 — завжди.
   final int lives;
 
+  /// Група з темами, яку людина показує одним чатом.
+  final bool flat;
+
   const ChatMore({
     required this.forum,
     this.topic,
@@ -271,6 +276,7 @@ class ChatMore {
     required this.mentions,
     required this.reactions,
     required this.lives,
+    required this.flat,
   });
 
   @override
@@ -286,7 +292,8 @@ class ChatMore {
       acts.hashCode ^
       mentions.hashCode ^
       reactions.hashCode ^
-      lives.hashCode;
+      lives.hashCode ^
+      flat.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -304,7 +311,8 @@ class ChatMore {
           acts == other.acts &&
           mentions == other.mentions &&
           reactions == other.reactions &&
-          lives == other.lives;
+          lives == other.lives &&
+          flat == other.flat;
 }
 
 /// Те саме, що `kg_ipc::ChatView`: який список чатів.
@@ -1040,6 +1048,9 @@ class MessageMore {
   /// Тут є згадка чи реакція, якої людина ще не бачила: [`saw_stir`](super::scene::saw_stir).
   final bool stirs;
 
+  /// Кнопки, картка, місце, контакт, коментарі, подія; `None` — нічого з цього.
+  final MessageReach? reach;
+
   const MessageMore({
     required this.topic,
     required this.marks,
@@ -1051,6 +1062,7 @@ class MessageMore {
     required this.reactions,
     this.poll,
     required this.stirs,
+    this.reach,
   });
 
   @override
@@ -1064,7 +1076,8 @@ class MessageMore {
       rank.hashCode ^
       reactions.hashCode ^
       poll.hashCode ^
-      stirs.hashCode;
+      stirs.hashCode ^
+      reach.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1080,7 +1093,8 @@ class MessageMore {
           rank == other.rank &&
           reactions == other.reactions &&
           poll == other.poll &&
-          stirs == other.stirs;
+          stirs == other.stirs &&
+          reach == other.reach;
 }
 
 /// Те саме, що `kg_ipc::Notice`.

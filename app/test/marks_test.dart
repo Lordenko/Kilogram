@@ -121,6 +121,7 @@ void main() {
       confirms: () => false,
       following: Following(
         core.duty,
+        core.reach,
         (LinkFollowed link, {required bool starts}) {},
       ),
       acts: acts,

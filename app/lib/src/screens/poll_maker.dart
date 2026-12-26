@@ -13,9 +13,12 @@ import 'chat_texts.dart';
 
 /// Нове опитування: питання, відповіді й чи видно, хто голосує.
 class PollMaker extends StatefulWidget {
-  const PollMaker({required this.chat, super.key});
+  const PollMaker({required this.chat, this.quiz, super.key});
 
   final OpenChat chat;
+
+  /// Бот просить вікторину чи звичайне; `null` — вирішує людина.
+  final bool? quiz;
 
   @override
   State<PollMaker> createState() => _PollMakerState();
@@ -38,7 +41,7 @@ class _PollMakerState extends State<PollMaker> {
   /// У каналі голосують лише таємно.
   late bool _public = false;
   bool _multiple = false;
-  bool _quiz = false;
+  late bool _quiz = widget.quiz ?? false;
 
   /// Правильна відповідь вікторини.
   int _correct = 0;
@@ -192,7 +195,9 @@ class _PollMakerState extends State<PollMaker> {
           title: Text(l10n.dutyQuiz),
           subtitle: Text(l10n.dutyQuizHint),
           value: _quiz,
-          onChanged: (bool on) => setState(() => _quiz = on),
+          onChanged: widget.quiz == null
+              ? (bool on) => setState(() => _quiz = on)
+              : null,
         ),
         if (_quiz) ...<Widget>[
           SheetText(l10n.dutyQuizCorrect, quiet: true),

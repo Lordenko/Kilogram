@@ -262,6 +262,8 @@ void main() {
       final _Core core = await _openPerson(tester);
       expect(await _menu(tester), <String>[
         _l10n.dutyCard,
+        _l10n.reachSpotTitle,
+        _l10n.reachContactTitle,
         _l10n.dressTitle,
         _l10n.secretStart,
       ]);
@@ -281,6 +283,8 @@ void main() {
       expect(find.text(_l10n.secretStarting), findsOneWidget);
       expect(await _menu(tester), <String>[
         _l10n.dutyCard,
+        _l10n.reachSpotTitle,
+        _l10n.reachContactTitle,
         _l10n.dressTitle,
       ], reason: 'one at a time');
     });
@@ -336,6 +340,8 @@ void main() {
       expect(find.text(_l10n.secretStarting), findsNothing);
       expect(await _menu(tester), <String>[
         _l10n.dutyCard,
+        _l10n.reachSpotTitle,
+        _l10n.reachContactTitle,
         _l10n.dressTitle,
         _l10n.secretStart,
       ]);

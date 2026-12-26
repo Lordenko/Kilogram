@@ -9,11 +9,13 @@ import '../chats/stickers.dart';
 import '../chats/voices.dart';
 import '../content/contents.dart';
 import '../content/forwarded.dart';
+import '../content/keys.dart';
 import '../content/marked.dart';
 import '../content/pickable_text.dart';
 import '../content/poll.dart' show pollText;
 import '../content/reactions.dart' show reactedOf, reactionText;
 import '../content/scene.dart';
+import '../content/things.dart' show cardText, commentsText;
 import '../core/core_client.dart';
 import '../design/design_view.dart';
 import '../design/generated.dart';
@@ -222,6 +224,27 @@ class MessageBubble extends StatelessWidget {
         if (message.file case final Media media) ...mediaTexts(l10n, media),
       ],
       if (!caption.isEmpty) covered(caption.text, caption.marks),
+      if (message.more.reach case final MessageReach reach) ...<String>[
+        if (reach.via.isNotEmpty) l10n.reachVia(reach.via),
+        if (reach.card case final WebCard card) cardText(card),
+        if (reach.spot case Spot(
+          :final String title,
+          :final String address,
+        )) ...<String>[
+          if (title.isNotEmpty) title,
+          if (address.isNotEmpty) address,
+        ],
+        if (reach.contact case final ContactCard contact) ...<String>[
+          contact.name,
+          contact.phone,
+        ],
+        if (reach.comments case final Comments comments)
+          commentsText(l10n, comments),
+        if (reach.keys.isNotEmpty)
+          l10n.reachKeys(
+            reach.keys.fold(0, (int all, List<BotKey> row) => all + row.length),
+          ),
+      ],
       if (onceText(l10n, message) case final String once when once.isNotEmpty)
         once,
       if (moving case final FileMoving moving)
@@ -364,6 +387,9 @@ class MessageBubble extends StatelessWidget {
                 onTap: onQuote,
               ),
         content: _Content(
+          fills:
+              _widens(content) &&
+              (message.more.reach?.keys.isNotEmpty ?? false),
           markOf: (int at) =>
               album.isEmpty ? (message.id, at) : albumMark(album, at),
           pickable: Pickable.of(
@@ -393,9 +419,9 @@ class MessageBubble extends StatelessWidget {
       ),
     );
     if (content.bare && !headed) {
-      return inside;
+      return withKeys(context, message, widens: false, bubble: inside);
     }
-    return _Frame(
+    final Widget framed = _Frame(
       tone: tone,
       joinedUp: joinedUp,
       joinedDown: joinedDown,
@@ -408,7 +434,11 @@ class MessageBubble extends StatelessWidget {
         child: reply == null ? inside : IntrinsicWidth(child: inside),
       ),
     );
+    return withKeys(context, message, widens: _widens(content), bubble: framed);
   }
+
+  /// Чи ширшає бульбашка до своїх кнопок: у картинки й програвача ширина своя.
+  static bool _widens(BubbleContent content) => content.block == null;
 }
 
 class _BubblePieces extends Pieces {
@@ -495,6 +525,8 @@ class _Frame extends StatelessWidget {
     final Color back = look.color(ColorRole.bubbleBg, tone);
     return Stack(
       clipBehavior: Clip.none,
+      // Ширину можуть дати кнопки під бульбашкою.
+      fit: StackFit.passthrough,
       children: <Widget>[
         DecoratedBox(
           decoration: BoxDecoration(
@@ -643,7 +675,11 @@ class _Content extends StatelessWidget {
     required this.overMeta,
     required this.tone,
     required this.bleed,
+    this.fills = false,
   });
+
+  /// Бульбашка ширша за свій текст: час однаково стає в її правий кут.
+  final bool fills;
 
   /// Чия це мітка й котра вона там: за цим ядро знає, куди вона веде.
   final (int, int) Function(int at) markOf;
@@ -687,27 +723,44 @@ class _Content extends StatelessWidget {
       ColorRole.bubbleText,
       tone,
     );
-    final Widget text = ExcludeSemantics(
-      child: MetaText(
-        body: MarkedText(
-          text: content.text,
-          tone: tone,
-          pickable: pickable,
-          onMark: chat == null
-              ? null
-              : (int at) {
-                  final (int id, int own) = markOf(at);
-                  chat.following.openMark(chat.chat, id, own);
-                },
-          style: content.italic
-              ? style.copyWith(fontStyle: FontStyle.italic)
-              : style,
+    final Widget words = MarkedText(
+      text: content.text,
+      tone: tone,
+      pickable: pickable,
+      onMark: chat == null
+          ? null
+          : (int at) {
+              final (int id, int own) = markOf(at);
+              final Mark mark = content.text.marks[at];
+              chat.tapMark(
+                id,
+                own,
+                mark.kind,
+                markWords(content.text.text, mark),
+              );
+            },
+      style: content.italic
+          ? style.copyWith(fontStyle: FontStyle.italic)
+          : style,
+    );
+    if (content.under case final Widget under) {
+      return IntrinsicWidth(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 5,
+          children: <Widget>[
+            ExcludeSemantics(child: words),
+            under,
+            Align(alignment: Alignment.centerRight, child: _line(meta)),
+          ],
         ),
-        meta: meta,
-      ),
+      );
+    }
+    final Widget text = ExcludeSemantics(
+      child: MetaText(body: words, meta: meta),
     );
     if (block == null) {
-      return text;
+      return fills ? SizedBox(width: double.infinity, child: text) : text;
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

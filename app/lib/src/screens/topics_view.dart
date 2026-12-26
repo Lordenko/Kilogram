@@ -15,6 +15,7 @@ import 'ask_panel.dart';
 import 'chat_row_tile.dart';
 import 'chat_texts.dart';
 import 'name_panel.dart';
+import 'topic_face.dart';
 
 /// Теми групи — на місці списку чатів.
 class TopicsView extends StatefulWidget {
@@ -72,15 +73,21 @@ class _TopicsViewState extends State<TopicsView> {
 
   void _name(Topic? topic) => setState(() {
     _naming = (topic: topic, title: topic?.title ?? '');
+    _color = topic?.color ?? topicColors.first;
+    _icon = topic?.icon ?? 0;
     _tooLong = false;
     _deleting = null;
   });
 
+  /// Значок теми, якій дають назву.
+  int _color = 0;
+  int _icon = 0;
+
   void _named(String title) {
     final Topic? topic = _naming?.topic;
     final bool taken = topic == null
-        ? _topics.create(title)
-        : _topics.rename(topic, title);
+        ? _topics.create(title, color: _color, icon: _icon)
+        : _topics.rename(topic, title, icon: _icon);
     setState(() {
       _tooLong = !taken;
       if (taken) {
@@ -105,6 +112,14 @@ class _TopicsViewState extends State<TopicsView> {
           topic.pinned ? AppIcon.unpin : AppIcon.pin,
           topic.pinned ? l10n.talkUnpin : l10n.talkPin,
           () => _topics.pin(topic, on: !topic.pinned),
+        ),
+      if (_topics.neighbour(topic, -1) case final Topic other)
+        entry(AppIcon.pin, l10n.reachTopicUp, () => _topics.swap(topic, other)),
+      if (_topics.neighbour(topic, 1) case final Topic other)
+        entry(
+          AppIcon.down,
+          l10n.reachTopicDown,
+          () => _topics.swap(topic, other),
         ),
       if (topic.canEdit) ...<Widget>[
         entry(AppIcon.edit, l10n.talkTopicRename, () => _name(topic)),
@@ -192,6 +207,19 @@ class _TopicsViewState extends State<TopicsView> {
             padding: const EdgeInsets.all(8),
             child: NamePanel(
               key: ValueKey<int>(topic?.topic ?? 0),
+              // Значок «General» у всіх той самий.
+              under: topic?.topic == 1
+                  ? null
+                  : TopicFace(
+                      library: widget.chats.library,
+                      color: _color,
+                      icon: _icon,
+                      // Колір сервер бере лише від нової.
+                      onColor: topic == null
+                          ? (int color) => setState(() => _color = color)
+                          : null,
+                      onIcon: (int icon) => setState(() => _icon = icon),
+                    ),
               label: l10n.talkTopicName,
               action: topic == null ? l10n.talkTopicCreate : l10n.composerSave,
               text: title,

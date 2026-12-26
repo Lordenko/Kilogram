@@ -16,6 +16,7 @@ import '../motion/pop.dart';
 import 'chat_texts.dart';
 import 'delivery_icon.dart';
 import 'folder_tags.dart';
+import 'topic_face.dart';
 
 /// Рядок списку чатів.
 class ChatRowTile extends StatefulWidget {
@@ -26,6 +27,7 @@ class ChatRowTile extends StatefulWidget {
     required this.onTap,
     this.onMenu,
     this.topic,
+    this.name,
     this.about,
     this.typing = '',
     this.tags = const <RowTag>[],
@@ -40,6 +42,9 @@ class ChatRowTile extends StatefulWidget {
 
   /// Рядок — тема групи, а не чат.
   final Topic? topic;
+
+  /// Як назвати рядок, коли не чатом; `null` — назвою чату.
+  final String? name;
 
   /// Що сказати замість останнього повідомлення; `null` — нічого свого.
   final String? about;
@@ -92,7 +97,7 @@ class _ChatRowTileState extends State<ChatRowTile> {
       label: <String>[
         // Перед назвою: звичайний чат із тією самою людиною зветься так само.
         if (row.kind == ChatKind.secret) l10n.secretChat,
-        chatTitle(l10n, row.kind, row.title),
+        widget.name ?? chatTitle(l10n, row.kind, row.title),
         if (row.more.trust != Trust.none) trustText(l10n, row.more.trust),
         if (row.unread > 0) l10n.chatUnread(row.unread),
         if (row.unread == 0 && row.marked) l10n.chatMarkedUnread,
@@ -131,6 +136,7 @@ class _ChatRowTileState extends State<ChatRowTile> {
                 l10n: l10n,
                 row: row,
                 topic: topic,
+                name: widget.name,
                 tags: widget.tags,
                 preview: preview,
                 act: widget.typing.isEmpty ? null : widget.act,
@@ -276,6 +282,7 @@ class _RowPieces extends Pieces {
     required this.l10n,
     required this.row,
     required this.topic,
+    required this.name,
     required this.tags,
     required this.preview,
     required this.act,
@@ -286,6 +293,7 @@ class _RowPieces extends Pieces {
   final AppLocalizations l10n;
   final ChatRow row;
   final Topic? topic;
+  final String? name;
   final List<RowTag> tags;
   final _Preview preview;
   final TypingAct? act;
@@ -296,7 +304,7 @@ class _RowPieces extends Pieces {
 
   @override
   AvatarFace get face => topic != null
-      ? AvatarFace(letters: initials(row.title), colour: _topicColour(topic!))
+      ? topicFace(row.title, color: topic!.color, icon: topic!.icon)
       : AvatarFace.chat(
           row.chat,
           row.kind,
@@ -325,7 +333,7 @@ class _RowPieces extends Pieces {
 
   @override
   String? text(DesignField field) => switch (field) {
-    DesignField.title => chatTitle(l10n, row.kind, row.title),
+    DesignField.title => name ?? chatTitle(l10n, row.kind, row.title),
     DesignField.time when time.isNotEmpty => time,
     _ => null,
   };
@@ -426,16 +434,6 @@ class _RowPieces extends Pieces {
       _ => null,
     };
   }
-
-  /// Кольорів у тем шість (`api/forum`): кожному — найближчий колір аватара.
-  static int _topicColour(Topic topic) => switch (topic.color) {
-    0xFB6F5F => 0,
-    0xFFD67E => 1,
-    0xCB86DB => 2,
-    0x8EEE98 => 3,
-    0xFF93B2 => 6,
-    _ => 5,
-  };
 
   Widget _icon(Look look, AppIcon icon, ColorRole color) =>
       AppIconView(icon, color: look.color(color, tone));

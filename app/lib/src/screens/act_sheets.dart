@@ -13,6 +13,7 @@ import '../design/parts/avatar.dart';
 import '../design/parts/icon_action.dart';
 import '../design/parts/settings.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/date_picker.dart';
 import '../widgets/entry_field.dart';
 import '../widgets/screen_body.dart';
 import '../widgets/sheet_layer.dart';
@@ -107,7 +108,7 @@ class ActSheets extends StatelessWidget {
       ),
       DateSheet(:final Room room) => (
         l10n.actGoToDate,
-        <Widget>[_DatePicker(onDate: (int date) => acts.seekDate(room, date))],
+        <Widget>[DatePicker(onDate: (int date) => acts.seekDate(room, date))],
       ),
       WhoSheet() => (l10n.actWho, _who(l10n, acts.who)),
       ReportSheet() => (
@@ -257,44 +258,6 @@ class _Person extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Календар із кнопкою: зміна місяця чи року — ще не вибір.
-class _DatePicker extends StatefulWidget {
-  const _DatePicker({required this.onDate});
-
-  final ValueChanged<int> onDate;
-
-  @override
-  State<_DatePicker> createState() => _DatePickerState();
-}
-
-class _DatePickerState extends State<_DatePicker> {
-  /// Раніше за Telegram повідомлень не буває.
-  static final DateTime _first = DateTime(2013, 8);
-
-  final DateTime _last = DateTime.now();
-  late DateTime _day = _last;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: <Widget>[
-      CalendarDatePicker(
-        initialDate: _day,
-        firstDate: _first,
-        lastDate: _last,
-        onDateChanged: (DateTime day) => _day = day,
-      ),
-      FilledButton(
-        onPressed: () => widget.onDate(
-          DateTime(_day.year, _day.month, _day.day).millisecondsSinceEpoch ~/
-              1000,
-        ),
-        child: Text(AppLocalizations.of(context).actGo),
-      ),
-    ],
-  );
 }
 
 /// Скарга: сервер веде від питання до питання.

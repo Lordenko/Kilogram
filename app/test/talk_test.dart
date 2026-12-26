@@ -11,6 +11,7 @@ import 'package:kilogram/src/screens/chat_row_tile.dart';
 import 'package:kilogram/src/screens/folder_places.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/search_view.dart';
+import 'package:kilogram/src/screens/topic_face.dart';
 import 'package:kilogram/src/screens/topics_view.dart';
 import 'package:kilogram/src/widgets/entry_field.dart';
 import 'package:kilogram/src/widgets/message_field.dart';
@@ -594,7 +595,7 @@ void main() {
         find.widgetWithText(FilledButton, _l10n.talkTopicCreate),
       );
       expect(core.talk.take(), <String>[
-        'createTopic($_forum, New, color: 0, icon: 0)',
+        'createTopic($_forum, New, color: ${topicColors.first}, icon: 0)',
       ]);
       // Відмову видно тут, а набрана назва нікуди не зникла.
       expect(find.byType(EntryField), findsNothing);
@@ -606,7 +607,7 @@ void main() {
         find.widgetWithText(FilledButton, _l10n.talkTopicCreate),
       );
       expect(core.talk.take(), <String>[
-        'createTopic($_forum, New, color: 0, icon: 0)',
+        'createTopic($_forum, New, color: ${topicColors.first}, icon: 0)',
       ]);
       expect(find.text(_l10n.chatFailedTooMany), findsNothing);
 

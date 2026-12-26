@@ -168,11 +168,26 @@ InlineSpan _piece(
   );
 }
 
-/// Чи веде мітка кудись: посилання, @ім'я, згадка.
+/// Чи робить натиск на мітку щось: відкриває, шукає, надсилає чи копіює.
 bool leads(Mark mark) => switch (mark.kind) {
-  MarkKind.link || MarkKind.url || MarkKind.mention || MarkKind.person => true,
+  MarkKind.link ||
+  MarkKind.url ||
+  MarkKind.mention ||
+  MarkKind.person ||
+  MarkKind.hashtag ||
+  MarkKind.cashtag ||
+  MarkKind.command ||
+  MarkKind.email ||
+  MarkKind.phone ||
+  MarkKind.card => true,
   _ => false,
 };
+
+/// Слова мітки [mark] у [text].
+String markWords(String text, Mark mark) => text.substring(
+  mark.start.clamp(0, text.length),
+  mark.end.clamp(0, text.length),
+);
 
 /// Текст повідомлення: сховане відкривається натиском, одразу все.
 class MarkedText extends StatefulWidget {

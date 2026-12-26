@@ -196,6 +196,9 @@ class Library extends ChangeNotifier {
     _core.panel.showSetOf(chat, id);
   }
 
+  /// Значки, які можна дати темі групи: відповідь — [met].
+  void meetTopicIcons() => meet(0, 0);
+
   /// Спитати ще раз про те, що не прийшло.
   void again(PanelPlace place) {
     _failed.remove(place);
@@ -411,6 +414,13 @@ class Library extends ChangeNotifier {
       _tellHeld();
       // Рух могли вимкнути саме тоді, коли стікер грає. Не звідси: це кажуть посеред побудови.
       scheduleMicrotask(_move);
+    }
+  }
+
+  /// Документи, які назвало не саме [Library]: знайдене inline-ботом.
+  void learn(Iterable<StockDoc> docs) {
+    for (final StockDoc doc in docs) {
+      _known.putIfAbsent(doc.id, () => doc);
     }
   }
 

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../chats/chats.dart';
 import '../chats/duties.dart';
 import '../chats/following.dart';
+import '../content/keys.dart' show KeyRows;
 import '../content/reactions.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
@@ -24,6 +25,7 @@ import 'duty_strips.dart';
 import 'later_sheet.dart';
 import 'outfit_sheet.dart';
 import 'poll_maker.dart';
+import 'reach_sheets.dart';
 import 'stock_actions.dart';
 
 /// Ім'я так, як його пишуть усюди.
@@ -31,8 +33,9 @@ String _public(String name) => '@$name';
 
 /// Те, що розгорнуто поверх відкритого чату: картка, подробиці, реакції, відкладене, опитування.
 class ChatSheets extends StatelessWidget {
-  const ChatSheets({required this.chat, super.key});
+  const ChatSheets({required this.chats, required this.chat, super.key});
 
+  final Chats chats;
   final OpenChat chat;
 
   @override
@@ -58,7 +61,37 @@ class ChatSheets extends StatelessWidget {
       LaterSheet() => (l10n.dutyLater, <Widget>[LaterList(chat: chat)]),
       DelaySheet() => (l10n.dutyDelay, <Widget>[DelayPicker(chat: chat)]),
       KitSheet() => (l10n.stockSet, <Widget>[KitView(chat: chat)]),
-      PollSheet() => (l10n.dutyPollNew, <Widget>[PollMaker(chat: chat)]),
+      PollSheet(:final bool? quiz) => (
+        l10n.dutyPollNew,
+        <Widget>[PollMaker(chat: chat, quiz: quiz)],
+      ),
+      PressSheet(:final KeyPressed press) => pressSheet(
+        l10n,
+        chats,
+        chat,
+        press,
+      ),
+      KeysSheet(:final int id) => (
+        l10n.reachKeysTitle,
+        <Widget>[
+          ListenableBuilder(
+            listenable: chat.reach,
+            builder: (BuildContext context, _) => KeyRows(
+              keys: _keys(id),
+              id: id,
+              reach: chat.reach,
+              board: true,
+              onPressed: duties.close,
+            ),
+          ),
+        ],
+      ),
+      PhoneSheet() => (l10n.reachPhoneTitle, phoneSheet(l10n, chat, sheet)),
+      SpotSheet() => (l10n.reachSpotTitle, <Widget>[SpotSender(chat: chat)]),
+      ContactSheet() => (
+        l10n.reachContactTitle,
+        <Widget>[ContactSender(chats: chats, chat: chat)],
+      ),
       OutfitSheet() => (l10n.dressTitle, <Widget>[OutfitPicker(chat: chat)]),
       PollCloseSheet(:final int id) => (
         l10n.dutyPollClose,
@@ -102,6 +135,16 @@ class ChatSheets extends StatelessWidget {
       ],
     );
   }
+
+  /// Такі, як у розмові зараз: бот міг їх щойно замінити, а кнопку називає її номер.
+  BotKeys _keys(int id) =>
+      chat.window.messages
+          .where((Message message) => message.id == id)
+          .firstOrNull
+          ?.more
+          .reach
+          ?.keys ??
+      const <List<BotKey>>[];
 
   List<Widget> _card(AppLocalizations l10n) {
     final ChatCard card =
@@ -383,6 +426,14 @@ class FollowingSheet extends StatelessWidget {
       final AppLocalizations l10n = AppLocalizations.of(context);
       if (following.asked case final LinkFollowed link) {
         return _link(context, l10n, link);
+      }
+      if (following.invite case final JoinAsked invite) {
+        return InviteSheet(
+          // Інший крок — інший і фокус.
+          key: ValueKey<JoinStep>(invite.step),
+          following: following,
+          invite: invite,
+        );
       }
       if (following.report case final AdReported report) {
         return SheetLayer(

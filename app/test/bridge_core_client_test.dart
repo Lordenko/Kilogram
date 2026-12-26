@@ -32,6 +32,7 @@ CoreEvent _refused(RefusedWhy why, {required bool setup}) => coreEvent(
 
 const talk.ChatMore _more = talk.ChatMore(
   forum: false,
+  flat: false,
   canPin: false,
   muted: false,
   canJoin: false,

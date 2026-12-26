@@ -8,6 +8,7 @@ use flutter_rust_bridge::frb;
 
 use self::act::{ActInfo, ReplySpot};
 use self::duty::DutyInfo;
+use self::reach::ReachInfo;
 use self::scene::SceneInfo;
 use self::talk::{ChatMore, ChatPlace, ChatRowMore, MarkInfo, MessageMore, TalkInfo};
 use self::warm::WarmInfo;
@@ -16,6 +17,7 @@ use crate::frb_generated::StreamSink;
 pub mod act;
 pub mod duty;
 pub mod panel;
+pub mod reach;
 pub mod scene;
 pub mod talk;
 pub mod warm;
@@ -89,6 +91,8 @@ pub struct FromCore {
     pub duty: Option<DutyInfo>,
     /// Переходи, хто прочитав, скарга, запрошення й теги папок.
     pub act: Option<ActInfo>,
+    /// Кнопки ботів, inline-боти, підказки, «Збережене», запрошення.
+    pub reach: Option<ReachInfo>,
     /// Повернення в чат.
     pub warm: Option<WarmInfo>,
     /// Вигляд чату, люди в мережі, рух.

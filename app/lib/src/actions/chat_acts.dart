@@ -49,6 +49,21 @@ ChatTarget targetOf(OpenChat chat, {ChatRow? row}) => ChatTarget(
 /// Відкрито чат, у якому є що шукати.
 bool _hasHistory(ChatScope of) => of.open?.window.messages.isNotEmpty ?? false;
 
+bool _isForum(ChatScope of) =>
+    of.row?.more.forum ?? of.open?.info?.more.forum ?? false;
+
+/// Рядок чату, про який ідеться: у меню відкритого його шукаємо серед показаних.
+ChatRow? _rowOf(ChatScope of) =>
+    of.row ??
+    switch (of.open) {
+      null => null,
+      final OpenChat open =>
+        of.chats.list.rows
+                .where((ChatRow row) => row.chat == open.chat)
+                .firstOrNull ??
+            ChatRow(chat: open.chat, kind: open.kind, title: open.title),
+    };
+
 /// Закріплений поруч із рядком: вище ([by] −1) чи нижче.
 ChatRow? _neighbour(ChatScope of, int by) {
   final ChatRow? row = of.row;
@@ -188,6 +203,29 @@ final List<AppAction<ChatScope>> chatActs = <AppAction<ChatScope>>[
     name: (AppLocalizations l10n, _) => l10n.actSelectMessages,
     when: _hasHistory,
     run: (ChatScope of) => of.open!.picks.start(),
+  ),
+  AppAction<ChatScope>(
+    'chat.flat',
+    icon: AppIcon.group,
+    name: (AppLocalizations l10n, _) => l10n.reachFlat,
+    when: (ChatScope of) => _isForum(of) && _rowOf(of) != null,
+    run: (ChatScope of) => of.chats.showFlat(_rowOf(of)!, on: true),
+  ),
+  AppAction<ChatScope>(
+    'chat.forum',
+    icon: AppIcon.topics,
+    name: (AppLocalizations l10n, _) => l10n.reachForum,
+    when: (ChatScope of) =>
+        (of.open?.info?.more.flat ?? false) && _rowOf(of) != null,
+    run: (ChatScope of) => of.chats.showFlat(_rowOf(of)!, on: false),
+  ),
+  AppAction<ChatScope>(
+    'chat.savedParts',
+    icon: AppIcon.saved,
+    name: (AppLocalizations l10n, _) => l10n.reachSaved,
+    when: (ChatScope of) =>
+        of.only?.kind == ChatKind.saved && _rowOf(of) != null,
+    run: (ChatScope of) => of.chats.openHoard(_rowOf(of)!),
   ),
   AppAction<ChatScope>(
     'chat.lives',

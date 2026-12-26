@@ -1,5 +1,6 @@
 import '../chats/chats.dart';
 import '../chats/marks.dart';
+import '../content/deeds.dart';
 import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
@@ -89,6 +90,13 @@ String messageText(
 }) => switch (message.content) {
   Content.text => message.text,
   Content.oneTime => l10n.contentOneTime,
+  // Ядро знає про подію більше, ніж каже її вид.
+  _ when message.more.reach?.deed != null => deedText(
+    l10n,
+    message.more.reach!.deed!,
+    who: message.out ? l10n.chatYou : message.author,
+    out: message.out,
+  ),
   final Content content => contentText(
     l10n,
     content,
@@ -170,6 +178,10 @@ String topicTitle(AppLocalizations l10n, int topic, String title) =>
 /// Де ми: тема, а без тем — чат.
 String placeTitle(AppLocalizations l10n, OpenChat chat) => chat.topic == 0
     ? chatTitle(l10n, chat.kind, chat.title)
+    : chat.hasComments
+    ? l10n.reachToComments
+    : chat.kind == ChatKind.saved
+    ? l10n.reachToSaved(chat.topicTitle)
     : topicTitle(l10n, chat.topic, chat.topicTitle);
 
 /// Коли людину бачили в мережі; порожнє — невідомо.
@@ -265,6 +277,8 @@ String noteText(AppLocalizations l10n, ChatNote note) => switch (note) {
   ChatNote.nothingThere => l10n.actNothingThere,
   ChatNote.pictureCopied => l10n.actPictureCopied,
   ChatNote.pictureFailed => l10n.actPictureFailed,
+  ChatNote.textCopied => l10n.reachCopied,
+  ChatNote.botSilent => l10n.reachBotSilent,
 };
 
 /// Стан свого повідомлення.

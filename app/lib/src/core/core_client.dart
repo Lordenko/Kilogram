@@ -11,6 +11,7 @@ import 'duty.dart';
 import 'guard.dart';
 import 'media.dart';
 import 'panel.dart';
+import 'reach.dart';
 import 'scene.dart';
 import 'system.dart';
 import 'talk.dart';
@@ -24,6 +25,7 @@ export 'duty.dart';
 export 'guard.dart';
 export 'media.dart';
 export 'panel.dart';
+export 'reach.dart';
 export 'scene.dart';
 export 'system.dart';
 export 'talk.dart';
@@ -114,6 +116,9 @@ abstract interface class CoreClient {
   /// Кілька чатів чи повідомлень одразу, звук, переходи, скарга, спільні папки. Відповідь —
   /// [ActChanged].
   ActClient get acts;
+
+  /// Кнопки ботів, картки, підказки, «Збережене», запрошення. Відповідь — [ReachChanged].
+  ReachClient get reach;
 
   /// Емодзі, стікери, GIF, перетягнуте й вставлене. Відповідь — [PanelChanged].
   PanelClient get panel;
@@ -757,6 +762,13 @@ final class ActChanged extends ChatEvent {
   const ActChanged(this.news);
 
   final ActNews news;
+}
+
+/// Новина про кнопки ботів, команди, знайдене ботом, підказки, запрошення чи «Збережене».
+final class ReachChanged extends ChatEvent {
+  const ReachChanged(this.news);
+
+  final ReachNews news;
 }
 
 /// Новина панелі: набори, стікери, GIF, власні емодзі, перетягнуте.

@@ -2,7 +2,7 @@
 
 use kg_ipc::{ChatKind, ChatRefusal, Content, Delivery, Part, SecretStage};
 
-use crate::{acts, api, duty, marks, pictures, play, talk};
+use crate::{acts, api, duty, marks, pictures, play, reach, talk};
 
 pub(crate) const fn refused(from: ChatRefusal) -> api::ChatRefusedWhy {
     match from {
@@ -146,6 +146,7 @@ pub(crate) fn info(info: kg_ipc::ChatInfo) -> api::ChatInfo {
             mentions: info.mentions,
             reactions: info.reactions,
             lives: info.lives,
+            flat: info.flat,
         },
     }
 }
@@ -234,6 +235,7 @@ pub(crate) fn message(message: kg_ipc::Message) -> api::MessageInfo {
             reactions: duty::reactions(message.extra.reactions),
             poll: message.extra.poll.map(duty::poll),
             stirs: message.stirs,
+            reach: message.extra.reach.map(|reach| reach::of(*reach)),
         },
     }
 }

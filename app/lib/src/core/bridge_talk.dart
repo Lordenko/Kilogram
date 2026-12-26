@@ -1,9 +1,11 @@
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import '../rust/api/reach.dart' as rust show MessageReach;
 import '../rust/api/talk.dart' as rust;
 import 'bridge_act.dart';
 import 'bridge_core_client.dart';
 import 'bridge_duty.dart';
+import 'bridge_reach.dart';
 import 'talk.dart';
 
 /// Команди розмов справжньому ядру.
@@ -139,14 +141,7 @@ class BridgeTalk implements TalkClient {
     number: search,
     chat: chat,
     topic: topic,
-    filter: switch (filter) {
-      SearchFilter.all => rust.SearchFilter.all,
-      SearchFilter.media => rust.SearchFilter.media,
-      SearchFilter.files => rust.SearchFilter.files,
-      SearchFilter.links => rust.SearchFilter.links,
-      SearchFilter.voice => rust.SearchFilter.voice,
-      SearchFilter.music => rust.SearchFilter.music,
-    },
+    filter: filterTo(filter),
     query: query,
   );
 
@@ -250,6 +245,15 @@ TalkNews? talkNews(rust.TalkInfo info) {
   return null;
 }
 
+rust.SearchFilter filterTo(SearchFilter filter) => switch (filter) {
+  SearchFilter.all => rust.SearchFilter.all,
+  SearchFilter.media => rust.SearchFilter.media,
+  SearchFilter.files => rust.SearchFilter.files,
+  SearchFilter.links => rust.SearchFilter.links,
+  SearchFilter.voice => rust.SearchFilter.voice,
+  SearchFilter.music => rust.SearchFilter.music,
+};
+
 ChatPlace placeFrom(rust.ChatPlace place) => ChatPlace(switch (place.kind) {
   rust.ChatPlaceKind.all => ChatPlaceKind.all,
   rust.ChatPlaceKind.main => ChatPlaceKind.main,
@@ -295,6 +299,7 @@ ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
   mentions: more.mentions,
   reactions: more.reactions,
   lives: more.lives,
+  flat: more.flat,
 );
 
 MessageMore messageMoreFrom(rust.MessageMore more) => MessageMore(
@@ -314,6 +319,10 @@ MessageMore messageMoreFrom(rust.MessageMore more) => MessageMore(
   reactions: reactionsFrom(more.reactions),
   poll: pollFrom(more.poll),
   stirs: more.stirs,
+  reach: switch (more.reach) {
+    final rust.MessageReach reach => messageReachFrom(reach),
+    null => null,
+  },
 );
 
 List<Mark> marksFrom(List<rust.MarkInfo> marks) => <Mark>[

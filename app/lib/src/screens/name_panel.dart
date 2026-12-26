@@ -13,6 +13,7 @@ class NamePanel extends StatefulWidget {
     required this.tooLong,
     required this.onDone,
     required this.onCancel,
+    this.under,
     super.key,
   });
 
@@ -24,6 +25,9 @@ class NamePanel extends StatefulWidget {
   final bool tooLong;
   final ValueChanged<String> onDone;
   final VoidCallback onCancel;
+
+  /// Що ще вибрати, крім назви.
+  final Widget? under;
 
   @override
   State<NamePanel> createState() => _NamePanelState();
@@ -75,6 +79,7 @@ class _NamePanelState extends State<NamePanel> {
           onSubmitted: _done,
         ),
         if (widget.tooLong) ErrorNote(l10n.talkNameTooLong),
+        ?widget.under,
         Wrap(
           alignment: WrapAlignment.center,
           spacing: 8,

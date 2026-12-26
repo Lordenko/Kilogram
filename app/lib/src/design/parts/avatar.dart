@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 
 import '../../chats/faces.dart';
+import '../../content/emoji.dart';
 import '../../core/chats.dart';
 import '../generated.dart';
 import '../look.dart';
@@ -21,6 +22,7 @@ class AvatarFace {
     this.tapped = false,
     this.old = false,
     this.dot,
+    this.emoji = 0,
   }) : icon = null;
 
   const AvatarFace.saved()
@@ -31,6 +33,7 @@ class AvatarFace {
       tapped = false,
       old = false,
       dot = null,
+      emoji = 0,
       icon = AppIcon.savedAvatar;
 
   /// Чат: у збереженого свій значок.
@@ -69,6 +72,9 @@ class AvatarFace {
 
   /// Номер — з минулого: фото відтоді могли змінити.
   final bool old;
+
+  /// Емодзі замість кола: так позначають тему; 0 — немає.
+  final int emoji;
 
   /// На якому тлі показувати крапку «у мережі»; `null` — не показувати.
   final Tone? dot;
@@ -164,7 +170,21 @@ class _AvatarState extends State<Avatar> {
   @override
   Widget build(BuildContext context) {
     final Look look = Look.of(context);
-    final AvatarFace(:int photo, :int chat, :Tone? dot) = widget.face;
+    final AvatarFace(:int photo, :int chat, :Tone? dot, :int emoji) =
+        widget.face;
+    if (emoji != 0) {
+      return SizedBox.square(
+        dimension: widget.size,
+        child: Center(
+          child: EmojiFace(
+            emoji,
+            text: '',
+            style: look.text(TextRole.title),
+            side: widget.size * 0.8,
+          ),
+        ),
+      );
+    }
     final Widget face = switch (_photo?.of(photo)) {
       final ui.Image image => CustomPaint(
         size: Size.square(widget.size),

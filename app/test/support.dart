@@ -51,6 +51,14 @@ class HeardDuty extends Heard implements DutyClient {}
 
 class HeardAct extends Heard implements ActClient {}
 
+class HeardReach extends Heard implements ReachClient {
+  /// Що ядро прочитає з набраного.
+  Spot? spot;
+
+  @override
+  Spot? readSpot(String text) => spot;
+}
+
 class HeardScene extends Heard implements SceneClient {
   @override
   List<int> dressColors(List<int> colors, {Coat? paint, Wall? wall}) => colors;

@@ -40,6 +40,8 @@ class KeptChat {
     this.draft,
     this.dress,
     this.card,
+    this.board,
+    this.commands,
   }) : asked = asked ?? topic;
 
   final int chat;
@@ -58,12 +60,17 @@ class KeptChat {
   final Draft? draft;
   final DressChanged? dress;
   final ChatCard? card;
+  BoardChanged? board;
+  final CommandsChanged? commands;
 
   void _gone(List<int> ids) {
     window.remove(ids);
     pictures.forgetAll(ids);
     if (pins?.messages.any((Message m) => ids.contains(m.id)) ?? false) {
       pins = null;
+    }
+    if (ids.contains(board?.id)) {
+      board = null;
     }
   }
 }
