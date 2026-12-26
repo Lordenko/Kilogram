@@ -34,8 +34,23 @@ class PickedFile {
   /// Правка, якої міст ще не зробив.
   (PhotoEdit?,)? _making;
 
+  /// Що лишилось від відео; `null` — різати його й не брались.
+  FilmPart? _part;
+  FilmPart? get part => _part;
+
+  /// Відрізок, про який ядро ще не відповіло, і той, який просять за ним.
+  bool _trimming = false;
+  ({int from, int to})? _wanted;
+
+  /// Скільки триває те, що піде, мілісекунд, і скільки важить.
+  int get length => switch (_part) {
+    final FilmPart part => part.to - part.from,
+    null => file.length * Duration.millisecondsPerSecond,
+  };
+  int get size => _part?.size ?? file.size;
+
   /// Чи можна відкрити його в редакторі.
-  bool get canEdit => _preview != null && !isVideo;
+  bool get canEdit => _preview != null;
 
   /// Фото й відео, у яких камера пише місце зйомки. Де ядро впізнало їх саме, воно каже про це, а
   /// тут — решта: назва — лише здогад, але вмісту інших видів ядро не розбирає.
@@ -75,16 +90,20 @@ class Attachment extends ChangeNotifier {
   /// Фото, відкрите в редакторі, і воно саме, без правок і великим.
   PickedFile? _editing;
   ui.Image? _origin;
-  bool _editFailed = false;
+
+  /// Кого змінити не вийшло: він лишився попереднім.
+  PickedFile? _failed;
 
   PickedFile? get editing => _editing;
   ui.Image? get origin => _origin;
 
-  /// Останню правку зробити не вийшло: фото лишилось попереднім.
-  bool get editFailed => _editFailed;
+  /// Останню правку фото чи відео зробити не вийшло.
+  bool get editFailed => _failed != null && !_failed!.isVideo;
+  bool get trimFailed => _failed != null && _failed!.isVideo;
 
-  /// Котресь фото правлене: файлом воно б пішло таким, яким було, — з тим, що людина прибрала.
-  bool get hasEdits => _files.any((PickedFile file) => file._edit != null);
+  /// Щось із вибраного змінено: файлом воно б пішло таким, яким було, — з тим, що людина прибрала.
+  bool get hasEdits =>
+      _files.any((PickedFile file) => file._edit != null || file._part != null);
 
   List<PickedFile> get files => _files;
 
@@ -106,8 +125,7 @@ class Attachment extends ChangeNotifier {
   FileMoving? get moving => _moving;
 
   /// Разом, байтів.
-  int get size =>
-      _files.fold(0, (int sum, PickedFile file) => sum + file.file.size);
+  int get size => _files.fold(0, (int sum, PickedFile file) => sum + file.size);
 
   /// Поки не ясно, чи це фото, не надсилаємо: файлом пішли б і координати, яких людина не бачить.
   bool get isReady => _complete && !isChecking && !_sending;
@@ -193,14 +211,61 @@ class Attachment extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Відкрити фото в редакторі.
+  /// Відкрити фото чи відео в редакторі.
   void openEditor(PickedFile file) {
     if (file.canEdit && isReady) {
       _closeEditor();
       _editing = file;
-      _editFailed = false;
-      _core.studio.showOrigin(file.file.place);
+      _failed = null;
+      if (!file.isVideo) {
+        _core.studio.showOrigin(file.file.place);
+      }
       notifyListeners();
+    }
+  }
+
+  /// Лишити від відео [file] мілісекунди від [from] до [to]. Ядро ріже по одному разу: доки воно
+  /// робить попереднє, чекає лише останнє бажане.
+  void trim(PickedFile file, {required int from, required int to}) {
+    if (!_files.contains(file) || !file.isVideo || _sending) {
+      return;
+    }
+    if (file._checking) {
+      file._wanted = (from: from, to: to);
+      return;
+    }
+    file
+      .._checking = true
+      .._trimming = true;
+    _failed = null;
+    _core.studio.trimPicked(file.file.place, from: from, to: to);
+    notifyListeners();
+  }
+
+  /// Відповідь на [trim]. Далі ще прийде нова обкладинка, а не вийшло — лишається стара.
+  void trimmed(PickedTrimmed news) {
+    final PickedFile? file = _files.elementAtOrNull(news.place);
+    if (file == null || !file._trimming) {
+      return;
+    }
+    if (news.part case final FilmPart part) {
+      file._part = part.whole ? null : part;
+      _asPhoto = _asPhoto || hasEdits;
+    } else {
+      _failed = file;
+      _settle(file);
+    }
+    notifyListeners();
+  }
+
+  /// Ядро з відео [file] впоралось: час для того, що просили тим часом.
+  void _settle(PickedFile file) {
+    file
+      .._checking = false
+      .._trimming = false;
+    if (file._wanted case (:final int from, :final int to)) {
+      file._wanted = null;
+      trim(file, from: from, to: to);
     }
   }
 
@@ -256,7 +321,7 @@ class Attachment extends ChangeNotifier {
     file
       .._making = null
       .._checking = false;
-    _editFailed = image == null;
+    _failed = image == null ? file : null;
     if (image != null) {
       file._preview?.dispose();
       file
@@ -365,9 +430,10 @@ class Attachment extends ChangeNotifier {
       image?.dispose();
       return;
     }
-    file
-      .._preview = image
-      .._checking = false;
+    // Відео без нової обкладинки надіслати однаково не вийде, тож і стара тут ні до чого.
+    file._preview?.dispose();
+    file._preview = image;
+    _settle(file);
     notifyListeners();
   }
 
@@ -384,7 +450,7 @@ class Attachment extends ChangeNotifier {
     }
     if (image == null) {
       _closeEditor();
-      _editFailed = true;
+      _failed = file;
     } else {
       _origin?.dispose();
       _origin = image;
@@ -451,7 +517,7 @@ class Attachment extends ChangeNotifier {
   void _clear() {
     _asking = false;
     _closeEditor();
-    _editFailed = false;
+    _failed = null;
     for (final PickedFile file in _files) {
       file._preview?.dispose();
     }

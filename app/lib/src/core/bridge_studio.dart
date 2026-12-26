@@ -34,6 +34,10 @@ class BridgeStudio implements StudioClient {
             ink: change.ink,
           ),
   );
+
+  @override
+  void trimPicked(int place, {required int from, required int to}) =>
+      rust.trimPicked(place: place, from: from, to: to);
 }
 
 rust.LoadsUpTo _upTo(LoadLimit limit) => switch (limit) {
@@ -62,6 +66,17 @@ StudioNews? studioNews(rust.StudioInfo info) {
         channels: _limit(loads.channels),
       ),
     );
+  }
+  if (info.trimmed case final rust.TrimmedInfo trimmed) {
+    return PickedTrimmed(trimmed.place, switch (trimmed.kept) {
+      final rust.PartInfo part => (
+        from: part.from,
+        to: part.to,
+        size: part.size,
+        whole: part.whole,
+      ),
+      null => null,
+    });
   }
   return null;
 }

@@ -2,7 +2,7 @@
 //! усе, що після нього, як файл; непарний — справжнє відео з латками.
 #![no_main]
 
-use kg_movie::{Finder, Movie, Next};
+use kg_movie::{Finder, Movie, Next, Outgoing};
 use libfuzzer_sys::fuzz_target;
 
 const SEEDS: [&[u8]; 2] = [
@@ -43,6 +43,17 @@ fn check(file: &[u8]) {
     let Some(out) = movie.outgoing() else {
         return;
     };
+    rebuilt(file, &out);
+    for part in [0..length / 2, length / 3..length, length / 2..u32::MAX] {
+        if let Some((cut, shown)) = movie.outgoing_part(&part) {
+            assert!(shown.start <= shown.end);
+            assert!(cut.size() <= out.size().map(|size| size + 4096));
+            rebuilt(file, &cut);
+        }
+    }
+}
+
+fn rebuilt(file: &[u8], out: &Outgoing) {
     assert!(out.feed.ranges.is_sorted_by(|one, next| one.end < next.start));
     let mut sent = out.feed.head.clone();
     for range in &out.feed.ranges {

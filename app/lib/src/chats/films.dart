@@ -26,6 +26,9 @@ enum FilmUse {
   /// Маленьким поверх чатів: грає далі, коли людина пішла в інший чат.
   small,
 
+  /// Вибране, яке ще не надіслано: людина обирає, що від нього лишити.
+  trim,
+
   /// Одноразове: останній кадр треба ще й замалювати (інваріант 15).
   once,
 }
@@ -170,14 +173,15 @@ class Films extends ChangeNotifier {
           ? _core.filmAt(film._take) ?? film._at
           : film._at);
 
-  /// Показати зі звуком, у місці з довшою стороною [side]; [loops] — це анімація. `null` — місця не
-  /// знайшлось.
+  /// Показати зі звуком від [from], у місці з довшою стороною [side]; [loops] — це анімація. `null` —
+  /// місця не знайшлось.
   Film? play(
     int chat,
     int id,
     FilmUse use, {
     required double side,
     bool loops = false,
+    int from = 0,
   }) {
     // Те саме чи інше: одне зі звуком уже було.
     _stopAll(
@@ -190,7 +194,7 @@ class Films extends ChangeNotifier {
       // Чекала на натиск, і ось він: у чаті її далі гратимуть із забраного.
       _troubles.remove((chat, id));
     }
-    return _start(chat, id, use, side, loops: loops);
+    return _start(chat, id, use, side, loops: loops, from: from);
   }
 
   Film? _start(
@@ -199,12 +203,13 @@ class Films extends ChangeNotifier {
     FilmUse use,
     double side, {
     required bool loops,
+    int from = 0,
   }) {
     final int pixels = (side * _scale).round().clamp(1, _sideMax);
     final FilmTake? take = _core.playFilm(
       chat,
       id,
-      from: 0,
+      from: from,
       loud: use != FilmUse.gif && use != FilmUse.peek,
       side: pixels,
       speed: use == FilmUse.viewer && !loops ? _speed : VoiceSpeed.usual,
@@ -213,7 +218,8 @@ class Films extends ChangeNotifier {
     if (take == null) {
       return null;
     }
-    final Film film = Film._(chat, id, use, pixels, take, loops: loops);
+    final Film film = Film._(chat, id, use, pixels, take, loops: loops)
+      .._at = from;
     _films.add(film);
     _changed();
     return film;
@@ -385,6 +391,7 @@ class Films extends ChangeNotifier {
         FilmUse.peek ||
         FilmUse.viewer ||
         FilmUse.small ||
+        FilmUse.trim ||
         FilmUse.once => false,
       },
     );
@@ -510,6 +517,7 @@ class Films extends ChangeNotifier {
           FilmUse.peek ||
           FilmUse.viewer ||
           FilmUse.small ||
+          FilmUse.trim ||
           FilmUse.once:
         film
           .._at = film._length

@@ -14,6 +14,7 @@ mod film;
 mod record;
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
@@ -594,11 +595,12 @@ impl Player {
         }
     }
 
-    /// Робить обкладинку вибраного відео для роботи `job`. Відповідь — [`Act::Covered`].
-    pub(crate) fn cover(&mut self, job: u32, place: u8, size: u64) {
+    /// Робить обкладинку вибраного відео чи його відрізка `part` для роботи `job`. Відповідь —
+    /// [`Act::Covered`].
+    pub(crate) fn cover(&mut self, job: u32, place: u8, size: u64, part: Option<Range<u32>>) {
         self.uncover();
         self.last_film = self.last_film.wrapping_add(1);
-        match Cover::new(self.last_film, job, place, size) {
+        match Cover::new(self.last_film, job, place, size, part) {
             Some(cover) => self.cover = Some(cover),
             None => self.todo.push_back(Act::Covered { job, shot: None }),
         }

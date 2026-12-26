@@ -27,4 +27,21 @@ class FakeStudio implements StudioClient {
       place: place,
     ),
   );
+
+  @override
+  void trimPicked(int place, {required int from, required int to}) {
+    // Як справжнє: початок — з опорного кадру, а він щосекунди.
+    final int start = from - from % 1000;
+    _tell(
+      StudioChanged(
+        PickedTrimmed(place, (
+          from: start,
+          to: to,
+          size: (to - start) * 500,
+          whole: from == 0 && to >= 65000,
+        )),
+      ),
+    );
+    _tell(PickedPicture(FakeChats.pixels(place + 3, 200), place: place));
+  }
 }

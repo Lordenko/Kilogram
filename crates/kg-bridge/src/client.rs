@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use kg_ipc::{
     BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, LookNews, Part,
-    PlayNews, Receiver, Refusal, Status, Step, ToCore, ToUi,
+    PlayNews, Receiver, Refusal, Status, Step, StudioNews, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
@@ -282,7 +282,17 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Scene(news) => event.scene = scene::info(news),
         ToUi::Duty(news) => event.duty = Some(duty::info(news)),
         ToUi::Panel(news) => event.panel = Some(panel::info(news)),
-        ToUi::Studio(news) => event.studio = Some(studio::info(news)),
+        ToUi::Studio(news) => {
+            #[cfg(target_os = "linux")]
+            if let StudioNews::Trimmed {
+                place,
+                part: Some(_),
+            } = &news
+            {
+                crate::pictures::uncover(*place);
+            }
+            event.studio = Some(studio::info(news));
+        }
         ToUi::Gone { chat, ids } => {
             moving::gone(chat, &ids);
             event.gone = Some(GoneInfo { chat, ids });

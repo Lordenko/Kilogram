@@ -289,6 +289,10 @@ impl Bench {
                 self.cover = Some(job);
             }
             Do::NoCover => self.say("no cover"),
+            Do::Trimmed { place, part } => {
+                let part = part.map(|part| (part.from, part.to, part.size, part.whole));
+                self.say(format!("trimmed {place} {part:?}"));
+            }
             Do::VoiceSent(why) => self.say(format!("voice {why:?}")),
             Do::Dialog(wish) => self.say(format!("dialog {wish:?}")),
             Do::CloseDialog => self.say("no dialog"),
@@ -1721,7 +1725,19 @@ fn shot() -> Shot {
             length: 61_400,
             sound: true,
         },
+        part: None,
     }
+}
+
+/// Його відрізок.
+fn cut_shot() -> Shot {
+    let mut shot = shot();
+    shot.cover = bytes(50);
+    shot.film.feed.ranges.remove(0);
+    shot.film.feed.ranges[0].end = 5000;
+    shot.film.length = 20_000;
+    shot.part = Some(9_000..29_000);
+    shot
 }
 
 fn film_sent(source: &[u8]) -> Vec<u8> {
@@ -1781,6 +1797,93 @@ fn a_picked_video_is_built_anew_and_goes_after_its_cover() {
 }
 
 #[test]
+fn only_the_chosen_part_of_a_video_goes() {
+    let mut bench = Bench {
+        source: film_file(),
+        ..Bench::default()
+    };
+    // Різати ще чи вже нема чого.
+    bench.files.trim(0, 0, 5);
+    assert_eq!(bench.run(), ["trimmed 0 None"]);
+    bench.pick_film(Some(shot()));
+    for (place, from, to) in [(1, 0, 5), (0, 5, 5)] {
+        bench.files.trim(place, from, to);
+        assert_eq!(bench.run(), [format!("trimmed {place} None")]);
+    }
+    let trim = |bench: &mut Bench, shot: Option<Shot>| {
+        bench.files.trim(0, 10_000, 29_500);
+        assert_eq!(bench.run(), ["cover 0"]);
+        // Доки відрізок не готовий, ні надіслати, ні різати далі.
+        bench.files.trim(0, 0, 9);
+        assert_eq!(bench.run(), ["trimmed 0 None"]);
+        let envelope = Envelope {
+            chat: CHAT,
+            topic: 0,
+            reply: 0,
+            text: String::new(),
+            once: None,
+            quiet: false,
+            later: 0,
+            marks: Vec::new(),
+        };
+        assert_eq!(bench.files.send_picked(envelope), Err(FileTrouble::Busy));
+        bench.files.covered(bench.cover.unwrap(), shot);
+        bench.run()
+    };
+    let done = [
+        "trimmed 0 Some((9000, 29000, 4400, false))",
+        "picture Picked",
+    ];
+    assert_eq!(trim(&mut bench, Some(cut_shot())), done);
+    assert!(bench.picture == bytes(50));
+    // Без обкладинки воно пішло б файлом, тобто цілим.
+    let log = bench.ask(send(None));
+    assert_eq!(log, ["close", "moved 0 Some(Forbidden)"]);
+
+    // Не вийшло — лишається те, що було, разом з обкладинкою.
+    bench.pick_film(Some(shot()));
+    assert_eq!(trim(&mut bench, Some(cut_shot())), done);
+    give(&mut bench, 0, &bytes(20));
+    assert_eq!(trim(&mut bench, None), ["trimmed 0 None"]);
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    let letter = bench.letters.pop().unwrap();
+    assert_eq!((letter.length, letter.size), (20, 4400));
+    let sent = [&[7; 100], &bench.source[700..5000]].concat();
+    assert!(bench.media[&900] == sent);
+
+    // Знову ціле: можна й файлом.
+    bench.pick_film(Some(shot()));
+    trim(&mut bench, Some(cut_shot()));
+    let log = trim(&mut bench, Some(shot()));
+    let whole = log[0].starts_with("trimmed 0 Some((0, 61400, ") && log[0].ends_with(" true))");
+    assert!(whole, "{log:?}");
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    assert!(bench.media[&900] == bench.source);
+}
+
+/// Вибране видно й до надсилання: просто з файла людини.
+#[test]
+fn a_picked_video_plays_from_its_file() {
+    let mut bench = Bench {
+        source: film_file(),
+        ..Bench::default()
+    };
+    bench.files.film(PICKED, 0, Need::Tapped);
+    assert_eq!(bench.run(), ["not filmed 0 Gone"]);
+    bench.pick_film(Some(shot()));
+    bench.files.film(PICKED, 0, Need::Tapped);
+    assert_eq!(bench.run(), ["film 0 Video outside"]);
+    bench.files.read(5, Tape::Outside(0), 0, PART);
+    assert_eq!(bench.run(), ["part 5 0"]);
+    assert!(bench.parts.pop().unwrap().is_ok());
+    // Вибраного більше немає, а програвач чекає: відповідь мусить бути.
+    bench.files.read(5, Tape::Outside(0), 0, PART);
+    let log = bench.ask(FileAsk::Unpick);
+    assert_eq!(log, ["part 5 0", "close"]);
+    assert_eq!(bench.parts.pop(), Some(Err(FileTrouble::Cancelled)));
+}
+
+#[test]
 fn a_video_that_cannot_be_built_is_a_file() {
     let mut bench = Bench {
         source: film_file(),
@@ -1827,7 +1930,8 @@ fn a_video_that_cannot_be_built_is_a_file() {
     bench
         .files
         .outcome(number, Outcome::Failed(Trouble::Changed));
-    assert_eq!(bench.run(), ["no cover", "close", "not picked Changed"]);
+    let log = bench.run();
+    assert_eq!(log, ["part 1 0", "no cover", "close", "not picked Changed"]);
 }
 
 #[test]

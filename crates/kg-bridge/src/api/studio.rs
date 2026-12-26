@@ -11,6 +11,30 @@ use super::send;
 pub struct StudioInfo {
     /// Що забирається без натиску.
     pub loads: Option<LoadsInfo>,
+    /// Відповідь на `trim_picked`.
+    pub trimmed: Option<TrimmedInfo>,
+}
+
+/// Що від вибраного відео піде далі.
+#[derive(Clone, Copy)]
+pub struct TrimmedInfo {
+    /// Котрий із вибраних.
+    pub place: u8,
+    /// `None` — не вийшло, і відео лишилось попереднім.
+    pub kept: Option<PartInfo>,
+}
+
+/// Відрізок відео.
+#[derive(Clone, Copy)]
+pub struct PartInfo {
+    /// Від якої мілісекунди.
+    pub from: u32,
+    /// До якої.
+    pub to: u32,
+    /// Скільки це байтів.
+    pub size: i64,
+    /// Це все відео: відрізаного немає.
+    pub whole: bool,
 }
 
 /// Те саме, що `kg_ipc::LoadRules`.
@@ -109,6 +133,13 @@ pub fn edit_picked(place: u8, edit: Option<PhotoEdit>) {
     crate::pictures::edit(place, edit);
     #[cfg(not(target_os = "linux"))]
     let _ = (place, edit);
+}
+
+/// Лишити від вибраного відео `place` мілісекунди від `from` до `to`; від 0 до кінця — усе. Файла
+/// людини це не міняє. Відповідь — `trimmed`, а за нею нова обкладинка: `picture` виду `Picked`.
+#[frb(sync)]
+pub fn trim_picked(place: u8, from: u32, to: u32) {
+    studio(StudioAsk::Trim { place, from, to });
 }
 
 fn studio(ask: StudioAsk) {

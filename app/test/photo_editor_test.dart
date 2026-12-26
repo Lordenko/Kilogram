@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/chats/attachment.dart';
+import 'package:kilogram/src/chats/films.dart';
 import 'package:kilogram/src/chats/photo_edit.dart';
 import 'package:kilogram/src/chats/pictures.dart';
 import 'package:kilogram/src/content/ink.dart';
@@ -116,7 +117,13 @@ Future<void> _later(WidgetTester tester) async {
   }
 }
 
-Future<void> _show(WidgetTester tester, Attachment attachment) async {
+Future<void> _show(
+  WidgetTester tester,
+  _Core core,
+  Attachment attachment,
+) async {
+  final Films films = Films(core, (_, _) {});
+  addTearDown(films.dispose);
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1000, 700);
   addTearDown(tester.view.reset);
@@ -143,7 +150,9 @@ Future<void> _show(WidgetTester tester, Attachment attachment) async {
                       ),
               ),
             ),
-            Positioned.fill(child: PhotoEditor(attachment: attachment)),
+            Positioned.fill(
+              child: PhotoEditor(attachment: attachment, films: films),
+            ),
           ],
         ),
       ),
@@ -308,7 +317,7 @@ void main() {
     WidgetTester tester,
   ) async {
     final (_Core core, Attachment attachment) = await _picked(tester);
-    await _show(tester, attachment);
+    await _show(tester, core, attachment);
     // Файлом: тоді пішло б фото з усім, що записала камера.
     attachment.asPhoto = false;
     await tester.pump();
@@ -373,7 +382,7 @@ void main() {
     WidgetTester tester,
   ) async {
     final (_Core core, Attachment attachment) = await _picked(tester);
-    await _show(tester, attachment);
+    await _show(tester, core, attachment);
     attachment.openEditor(attachment.files.single);
     await _feed(tester, attachment, OriginShown(0, _quarters(600, 400)));
     await tester.tap(find.byTooltip(_l10n.photoFlip));
@@ -392,7 +401,7 @@ void main() {
     WidgetTester tester,
   ) async {
     final (_Core core, Attachment attachment) = await _picked(tester);
-    await _show(tester, attachment);
+    await _show(tester, core, attachment);
     attachment.openEditor(attachment.files.single);
     await _feed(tester, attachment, OriginShown(0, _quarters(600, 400)));
     core.studio.take();

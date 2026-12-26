@@ -345,8 +345,10 @@ impl Film {
         let left = show.length.saturating_sub(self.asked.from);
         let left = lasts(Duration::from_millis(left.into()), self.asked.tempo);
         // Анімація йде по колу без кінця, навіть на все вікно.
+        // Вибраний файл перед надсиланням — не те, що дивляться: винятку для нього немає.
         self.asked.loud
             && print.kind != MediaKind::Gif
+            && !matches!(print.tape, Tape::Outside(_))
             && show.since.is_some_and(|since| goes(since.elapsed(), left))
     }
 

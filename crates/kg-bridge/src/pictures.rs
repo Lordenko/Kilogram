@@ -82,6 +82,8 @@ enum Job {
     },
     CloseOnce,
     Unpick,
+    /// Обкладинка вибраного відео вже не та: іде інша.
+    Uncover(u8),
     /// Вибране фото великим — для редактора.
     Origin(u8),
     Edit {
@@ -315,6 +317,12 @@ pub(crate) fn unpick() {
     *unpicked = unpicked.wrapping_add(1);
     send(&ToCore::File(FileAsk::Unpick));
     job(Job::Unpick);
+}
+
+/// Від вибраного відео лишився інший відрізок: на старій обкладинці — кадр, якого людина, можливо,
+/// саме й позбулась. Доки нової немає, надіслати його не вийде.
+pub(crate) fn uncover(place: u8) {
+    job(Job::Uncover(place));
 }
 
 /// Просить вибране фото без правок і великим: його показує редактор.
@@ -584,6 +592,9 @@ impl Worker {
                 }
             }
             Job::Unpick => self.picked.clear(),
+            Job::Uncover(place) => {
+                self.picked.remove(&place);
+            }
             Job::Origin(place) => self.origin(place),
             Job::Edit { place, edit } => self.edit(place, edit),
             Job::Face { chat, photo, bytes } => {

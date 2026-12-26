@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `limit`, `studio`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`
 
 /// Що забирати без натиску в чатах кожного виду. Вимикач `set_autoload` сильніший. Відповідь —
 /// `loads`.
@@ -25,6 +25,15 @@ void showOrigin({required int place}) =>
 /// `trouble` — не вийшло, і фото лишилось попереднім.
 void editPicked({required int place, PhotoEdit? edit}) =>
     RustLib.instance.api.crateApiStudioEditPicked(place: place, edit: edit);
+
+/// Лишити від вибраного відео `place` мілісекунди від `from` до `to`; від 0 до кінця — усе. Файла
+/// людини це не міняє. Відповідь — `trimmed`, а за нею нова обкладинка: `picture` виду `Picked`.
+void trimPicked({required int place, required int from, required int to}) =>
+    RustLib.instance.api.crateApiStudioTrimPicked(
+      place: place,
+      from: from,
+      to: to,
+    );
 
 /// Рамка на картинці, пікселів.
 class FrameInfo {
@@ -110,6 +119,42 @@ enum LoadsUpTo {
   any,
 }
 
+/// Відрізок відео.
+class PartInfo {
+  /// Від якої мілісекунди.
+  final int from;
+
+  /// До якої.
+  final int to;
+
+  /// Скільки це байтів.
+  final PlatformInt64 size;
+
+  /// Це все відео: відрізаного немає.
+  final bool whole;
+
+  const PartInfo({
+    required this.from,
+    required this.to,
+    required this.size,
+    required this.whole,
+  });
+
+  @override
+  int get hashCode =>
+      from.hashCode ^ to.hashCode ^ size.hashCode ^ whole.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PartInfo &&
+          runtimeType == other.runtimeType &&
+          from == other.from &&
+          to == other.to &&
+          size == other.size &&
+          whole == other.whole;
+}
+
 /// Що зробила з вибраним фото людина. Міряється в пікселях того, що дало [`show_origin`], уже
 /// віддзеркаленого й повернутого — саме в такому порядку.
 class PhotoEdit {
@@ -153,15 +198,41 @@ class StudioInfo {
   /// Що забирається без натиску.
   final LoadsInfo? loads;
 
-  const StudioInfo({this.loads});
+  /// Відповідь на `trim_picked`.
+  final TrimmedInfo? trimmed;
+
+  const StudioInfo({this.loads, this.trimmed});
 
   @override
-  int get hashCode => loads.hashCode;
+  int get hashCode => loads.hashCode ^ trimmed.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is StudioInfo &&
           runtimeType == other.runtimeType &&
-          loads == other.loads;
+          loads == other.loads &&
+          trimmed == other.trimmed;
+}
+
+/// Що від вибраного відео піде далі.
+class TrimmedInfo {
+  /// Котрий із вибраних.
+  final int place;
+
+  /// `None` — не вийшло, і відео лишилось попереднім.
+  final PartInfo? kept;
+
+  const TrimmedInfo({required this.place, this.kept});
+
+  @override
+  int get hashCode => place.hashCode ^ kept.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TrimmedInfo &&
+          runtimeType == other.runtimeType &&
+          place == other.place &&
+          kept == other.kept;
 }

@@ -147,6 +147,7 @@ impl Reel {
     fn index(&self, data: u64) -> Vec<u8> {
         let mut header = vec![0; 100];
         header[4..12].copy_from_slice(&WHEN.repeat(2));
+        header[12..16].copy_from_slice(&1000_u32.to_be_bytes());
         header[72..72 + SECRET.len()].copy_from_slice(SECRET);
         let boxes = [
             put(b"mvhd", &header),
@@ -501,9 +502,147 @@ fn a_spoiled_file_is_refused_and_never_leads_outside() {
                     assert!(range.start < range.end && range.end <= file.len() as u64);
                 }
             }
-            for range in movie.outgoing().into_iter().flat_map(|out| out.feed.ranges) {
-                assert!(range.start < range.end && range.end <= file.len() as u64);
+            let trimmed = movie.outgoing_part(&(1700..4000)).map(|(out, _)| out);
+            for out in movie.outgoing().into_iter().chain(trimmed) {
+                for range in out.feed.ranges {
+                    assert!(range.start < range.end && range.end <= file.len() as u64);
+                }
             }
         }
+    }
+}
+
+/// Доріжка надісланого: коли показати кожен семпл, мілісекунд, і чи він ключовий.
+fn shown(sent: &[u8], video: bool) -> Vec<(i64, bool)> {
+    crate::trim::shown(one_index(sent), video).unwrap()
+}
+
+/// Обрізане — це лише показуване: ні решти даних, ні рядка про неї в таблицях.
+#[test]
+fn a_trimmed_video_has_nothing_of_the_rest() {
+    let has = |bytes: &[u8], word: &str| {
+        let mut words = bytes.windows(word.len());
+        words.any(|part| part == word.as_bytes())
+    };
+    for (late, wide) in [(false, false), (true, false), (true, true)] {
+        // Двадцять секунд, ключовий кадр — щосекунди, шматок — пів.
+        let reel = Reel {
+            chunks: 40,
+            late,
+            wide,
+        };
+        let file = reel.file();
+        let movie = find(&file).unwrap();
+        let (out, part) = movie.outgoing_part(&(5700..9200)).unwrap();
+        // Кінець — рівно там, де просили, а початок — на ключовому.
+        assert_eq!(part, 5000..9200);
+        assert_eq!((out.sides, out.sound), ((360, 640), true));
+        assert_eq!(out.length, 4242);
+        let sent = fed(&file, &out.feed);
+        assert_eq!(out.size(), Some(sent.len() as u64));
+        for (word, is_there) in [
+            ("v0009", false),
+            ("v0010", true),
+            ("v0018", true),
+            ("v0019", false),
+            ("s0008", false),
+            ("s0010", true),
+            ("s0019", false),
+        ] {
+            assert_eq!(has(&sent, word), is_there, "{word}");
+        }
+        assert!(!sent.windows(SECRET.len()).any(|part| part == SECRET));
+        let frames = shown(&sent, true);
+        let expected = (0..42).map(|n| (n * 100, n % 10 == 0));
+        assert_eq!(frames, expected.collect::<Vec<_>>());
+        // Звук — із тим самим запізненням щодо кадрів, що й був: перший цілий семпл — о 5050.
+        let sound = shown(&sent, false);
+        assert_eq!((sound.first(), sound.len()), (Some(&(50, true)), 42));
+        // Обрізане — звичайне відео, і різати його можна далі.
+        let again = find(&sent).unwrap();
+        let (_, whole) = again.outgoing_part(&(0..u32::MAX)).unwrap();
+        assert_eq!(whole, 0..4200);
+        let (out, part) = again.outgoing_part(&(1000..1001)).unwrap();
+        assert_eq!((part, out.sound), (1000..1100, true));
+        assert_eq!(shown(&fed(&sent, &out.feed), true), [(0, true)]);
+        // Далі кінця — останній ключовий, а навпаки чи нічого — відмова.
+        let (_, end) = again.outgoing_part(&(90_000..95_000)).unwrap();
+        assert_eq!(end, 4000..4200);
+        assert_eq!(again.outgoing_part(&(5..5)), None);
+    }
+}
+
+/// Індекс відео з кадрами по 100 мс у порядку розкодування `order`. Щоб жоден зсув не був
+/// від'ємним, показ починається на два кадри пізніше; `negative` — навпаки.
+fn ordered(order: &[i32], keys: &[u32], negative: bool) -> Vec<u8> {
+    let count = order.len() as u32;
+    let late = if negative { 0 } else { 200 };
+    let shifts = (0..)
+        .zip(order)
+        .map(|(row, place)| (place - row) * 100 + late);
+    let shifts: Vec<u32> = shifts
+        .flat_map(|shift| [1, shift.cast_unsigned()])
+        .collect();
+    let sizes: Vec<u32> = [count].into_iter().chain(vec![10; order.len()]).collect();
+    let samples = [
+        put(
+            b"stsd",
+            &[&[0, 0, 0, 0, 0, 0, 0, 1], film_entry().as_slice()].concat(),
+        ),
+        table(b"stsz", 0, &sizes),
+        table(b"stts", 1, &[count, 100]),
+        table(b"ctts", count, &shifts),
+        table(b"stsc", 1, &[1, count, 1]),
+        table(b"stco", 1, &[1000]),
+        table(b"stss", keys.len() as u32, keys),
+    ];
+    let mut clock = vec![0; 24];
+    clock[12..16].copy_from_slice(&1000_u32.to_be_bytes());
+    let media = [
+        put(b"mdhd", &clock),
+        put(b"hdlr", b"\0\0\0\0\0\0\0\0vide\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+        put(b"minf", &put(b"stbl", &samples.concat())),
+    ];
+    let mut header = vec![0; 84];
+    // Матриця без повороту, 256 на 256.
+    header[40..44].copy_from_slice(&0x1_0000_u32.to_be_bytes());
+    header[76..84].copy_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);
+    let track = [
+        put(b"tkhd", &header),
+        put(
+            b"edts",
+            &table(b"elst", 1, &[0, late.cast_unsigned(), 0x1_0000]),
+        ),
+        put(b"mdia", &media.concat()),
+    ];
+    let mut header = vec![0; 100];
+    header[12..16].copy_from_slice(&1000_u32.to_be_bytes());
+    put(
+        b"moov",
+        &[put(b"mvhd", &header), put(b"trak", &track.concat())].concat(),
+    )
+}
+
+/// Кадри, які чекають на пізніший, ідуть разом із ним, а ті, що чекали на викинутий, — теж.
+#[test]
+fn frames_out_of_order_stay_whole() {
+    // Порядок розкодування: ключовий, далі за показом — 3 1 2, 6 4 5, ключовий 9 із 7 8 перед ним.
+    let order = [0_i32, 3, 1, 2, 6, 4, 5, 9, 7, 8, 12, 10, 11];
+    for negative in [false, true] {
+        let movie = Movie::read(ordered(&order, &[1, 8], negative), 1 << 20).unwrap();
+        let cut = |part: Range<u32>| {
+            let (out, part) = movie.outgoing_part(&part).unwrap();
+            let shown = shown(&out.feed.head, true);
+            (
+                part,
+                shown.iter().map(|(at, _)| at / 100).collect::<Vec<_>>(),
+            )
+        };
+        // Шостий — уже за межею, тож четвертого й п'ятого без нього немає.
+        assert_eq!(cut(0..550), (0..400, vec![0, 3, 1, 2]));
+        assert_eq!(cut(0..700), (0..700, vec![0, 3, 1, 2, 6, 4, 5]));
+        // Сьомий і восьмий показані раніше за ключовий: їм бракувало б шостого.
+        assert_eq!(cut(900..5000), (900..1300, vec![0, 3, 1, 2]));
+        assert_eq!(cut(800..5000).0, 0..1300);
     }
 }

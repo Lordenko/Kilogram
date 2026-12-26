@@ -265,6 +265,8 @@ class _KilogramAppState extends State<KilogramApp> {
         _system?.loadsChanged(news);
         // Того, що тепер можна, більше ніхто не попросить.
         _chats?.loadAgain();
+      case PickedTrimmed():
+        _chats?.open?.attachment.trimmed(news);
     }
   }
 

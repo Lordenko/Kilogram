@@ -286,7 +286,10 @@ class _ChatsViewState extends State<ChatsView> {
         if (open != null)
           Positioned.fill(
             key: ObjectKey(open.attachment),
-            child: PhotoEditor(attachment: open.attachment),
+            child: PhotoEditor(
+              attachment: open.attachment,
+              films: widget.chats.films,
+            ),
           ),
         if (open != null)
           Positioned.fill(

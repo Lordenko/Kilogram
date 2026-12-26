@@ -304,6 +304,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PanelInfo dco_decode_box_autoadd_panel_info(dynamic raw);
 
   @protected
+  PartInfo dco_decode_box_autoadd_part_info(dynamic raw);
+
+  @protected
   PhotoEdit dco_decode_box_autoadd_photo_edit(dynamic raw);
 
   @protected
@@ -410,6 +413,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TopicListInfo dco_decode_box_autoadd_topic_list_info(dynamic raw);
+
+  @protected
+  TrimmedInfo dco_decode_box_autoadd_trimmed_info(dynamic raw);
 
   @protected
   TwoFactorInfo dco_decode_box_autoadd_two_factor_info(dynamic raw);
@@ -1091,6 +1097,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PanelInfo? dco_decode_opt_box_autoadd_panel_info(dynamic raw);
 
   @protected
+  PartInfo? dco_decode_opt_box_autoadd_part_info(dynamic raw);
+
+  @protected
   PhotoEdit? dco_decode_opt_box_autoadd_photo_edit(dynamic raw);
 
   @protected
@@ -1197,6 +1206,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TopicListInfo? dco_decode_opt_box_autoadd_topic_list_info(dynamic raw);
 
   @protected
+  TrimmedInfo? dco_decode_opt_box_autoadd_trimmed_info(dynamic raw);
+
+  @protected
   TwoFactorInfo? dco_decode_opt_box_autoadd_two_factor_info(dynamic raw);
 
   @protected
@@ -1264,6 +1276,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PanelTab dco_decode_panel_tab(dynamic raw);
+
+  @protected
+  PartInfo dco_decode_part_info(dynamic raw);
 
   @protected
   PhotoEdit dco_decode_photo_edit(dynamic raw);
@@ -1402,6 +1417,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TopicRowInfo dco_decode_topic_row_info(dynamic raw);
+
+  @protected
+  TrimmedInfo dco_decode_trimmed_info(dynamic raw);
 
   @protected
   TrustKind dco_decode_trust_kind(dynamic raw);
@@ -1786,6 +1804,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PanelInfo sse_decode_box_autoadd_panel_info(SseDeserializer deserializer);
 
   @protected
+  PartInfo sse_decode_box_autoadd_part_info(SseDeserializer deserializer);
+
+  @protected
   PhotoEdit sse_decode_box_autoadd_photo_edit(SseDeserializer deserializer);
 
   @protected
@@ -1912,6 +1933,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TopicListInfo sse_decode_box_autoadd_topic_list_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  TrimmedInfo sse_decode_box_autoadd_trimmed_info(SseDeserializer deserializer);
 
   @protected
   TwoFactorInfo sse_decode_box_autoadd_two_factor_info(
@@ -2727,6 +2751,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PartInfo? sse_decode_opt_box_autoadd_part_info(SseDeserializer deserializer);
+
+  @protected
   PhotoEdit? sse_decode_opt_box_autoadd_photo_edit(
     SseDeserializer deserializer,
   );
@@ -2887,6 +2914,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  TrimmedInfo? sse_decode_opt_box_autoadd_trimmed_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TwoFactorInfo? sse_decode_opt_box_autoadd_two_factor_info(
     SseDeserializer deserializer,
   );
@@ -2974,6 +3006,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PanelTab sse_decode_panel_tab(SseDeserializer deserializer);
+
+  @protected
+  PartInfo sse_decode_part_info(SseDeserializer deserializer);
 
   @protected
   PhotoEdit sse_decode_photo_edit(SseDeserializer deserializer);
@@ -3116,6 +3151,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TopicRowInfo sse_decode_topic_row_info(SseDeserializer deserializer);
+
+  @protected
+  TrimmedInfo sse_decode_trimmed_info(SseDeserializer deserializer);
 
   @protected
   TrustKind sse_decode_trust_kind(SseDeserializer deserializer);
@@ -3664,6 +3702,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_part_info(
+    PartInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_photo_edit(
     PhotoEdit self,
     SseSerializer serializer,
@@ -3873,6 +3917,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_topic_list_info(
     TopicListInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_trimmed_info(
+    TrimmedInfo self,
     SseSerializer serializer,
   );
 
@@ -4915,6 +4965,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_part_info(
+    PartInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_photo_edit(
     PhotoEdit? self,
     SseSerializer serializer,
@@ -5119,6 +5175,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_trimmed_info(
+    TrimmedInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_two_factor_info(
     TwoFactorInfo? self,
     SseSerializer serializer,
@@ -5231,6 +5293,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_panel_tab(PanelTab self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_part_info(PartInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_photo_edit(PhotoEdit self, SseSerializer serializer);
@@ -5387,6 +5452,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_topic_row_info(TopicRowInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_trimmed_info(TrimmedInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_trust_kind(TrustKind self, SseSerializer serializer);

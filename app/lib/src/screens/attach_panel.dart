@@ -155,9 +155,12 @@ class _AttachPanelState extends State<AttachPanel> {
             if (_edited case final PickedFile file when idle)
               IconAction(
                 icon: AppIcon.edit,
-                tip: _many
-                    ? l10n.attachEditOf(file.file.place + 1)
-                    : l10n.attachEdit,
+                tip: switch ((file.isVideo, _many)) {
+                  (false, false) => l10n.attachEdit,
+                  (false, true) => l10n.attachEditOf(file.file.place + 1),
+                  (true, false) => l10n.attachTrim,
+                  (true, true) => l10n.attachTrimOf(file.file.place + 1),
+                },
                 onPressed: _attachment.isReady
                     ? () => _attachment.openEditor(file)
                     : null,
@@ -198,6 +201,7 @@ class _AttachPanelState extends State<AttachPanel> {
             style: small,
           ),
         if (_attachment.editFailed) ErrorNote(l10n.attachEditFailed),
+        if (_attachment.trimFailed) ErrorNote(l10n.attachTrimFailed),
         if (widget.tooLong)
           ErrorNote(l10n.attachCaptionTooLong(captionMax))
         else if (widget.noPlace)
@@ -206,7 +210,7 @@ class _AttachPanelState extends State<AttachPanel> {
     );
   }
 
-  /// Котре фото відкриє редактор; `null` — жодне.
+  /// Котре фото чи відео відкриє редактор; `null` — жодне.
   PickedFile? get _edited {
     final PickedFile? file = _many ? _chosen : _attachment.files.firstOrNull;
     return file != null && file.canEdit ? file : null;
@@ -216,7 +220,7 @@ class _AttachPanelState extends State<AttachPanel> {
   String _what(AppLocalizations l10n) {
     final String size = sizeText(l10n, _attachment.size);
     return !_many && _attachment.files.first.isVideo
-        ? '${durationText(widget.file.length)} · $size'
+        ? '${durationText((_attachment.files.first.length / 1000).round())} · $size'
         : size;
   }
 

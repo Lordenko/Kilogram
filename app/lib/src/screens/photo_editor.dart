@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/attachment.dart';
+import '../chats/films.dart';
 import '../chats/photo_edit.dart';
 import '../content/ink.dart';
 import '../design/generated.dart';
@@ -14,12 +15,14 @@ import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/entry_field.dart';
 import '../widgets/window_layer.dart';
+import 'film_trimmer.dart';
 
-/// Редактор вибраного фото на все вікно; поки жодного не відкрито — нічого.
+/// Редактор вибраного фото чи відео на все вікно; поки жодного не відкрито — нічого.
 class PhotoEditor extends StatelessWidget {
-  const PhotoEditor({required this.attachment, super.key});
+  const PhotoEditor({required this.attachment, required this.films, super.key});
 
   final Attachment attachment;
+  final Films films;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -29,6 +32,14 @@ class PhotoEditor extends StatelessWidget {
       final ui.Image? origin = attachment.origin;
       if (file == null) {
         return const SizedBox.shrink();
+      }
+      if (file.isVideo) {
+        return FilmTrimmer(
+          key: ObjectKey(file),
+          attachment: attachment,
+          file: file,
+          films: films,
+        );
       }
       return origin == null
           ? WindowLayer(

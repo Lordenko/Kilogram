@@ -20,6 +20,7 @@
 mod boxes;
 mod find;
 mod send;
+mod trim;
 
 #[cfg(test)]
 #[expect(

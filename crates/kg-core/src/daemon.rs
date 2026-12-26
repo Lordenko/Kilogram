@@ -23,8 +23,8 @@ use kg_ipc::{
     BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
     DESIGN_MAX, DutyNews, FileAsk, FileNews, FileTrouble, GuardAsk, LOCK_LOOK_LEN, LinkInfo,
     LinkStep, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Motion, PlayAsk, Posted,
-    Refusal, SceneAsk, SceneNews, Status, StudioAsk, SystemAsk, SystemNews, TalkNews, ThemeChoice,
-    ToCore, ToUi, WarmAsk, WarmNews, lock_ground,
+    Refusal, SceneAsk, SceneNews, Status, StudioAsk, StudioNews, SystemAsk, SystemNews, TalkNews,
+    ThemeChoice, ToCore, ToUi, WarmAsk, WarmNews, lock_ground,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, Color, DataDir, Notice, Signals};
@@ -1445,6 +1445,7 @@ impl Daemon {
             // Номери чатів у різних акаунтів однакові: чуже програвач узяв би за своє.
             Do::Cover { .. }
             | Do::NoCover
+            | Do::Trimmed { .. }
             | Do::Play(_)
             | Do::NotPlayed { .. }
             | Do::Film(_)
@@ -1479,9 +1480,17 @@ impl Daemon {
                 self.player.part(film, from, part, fresh);
                 self.act()
             }
-            Do::Cover { job, place, size } => {
-                self.player.cover(job, place, size);
+            Do::Cover {
+                job,
+                place,
+                size,
+                part,
+            } => {
+                self.player.cover(job, place, size, part);
                 self.act()
+            }
+            Do::Trimmed { place, part } => {
+                self.tell(&ToUi::Studio(StudioNews::Trimmed { place, part }))
             }
             Do::NoCover => {
                 self.player.uncover();
@@ -1622,6 +1631,10 @@ impl Daemon {
             ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
             ToCore::Panel(ask) => return self.panel(ask),
             ToCore::Studio(StudioAsk::Loads(rules)) => return self.set_loads(rules),
+            ToCore::Studio(StudioAsk::Trim { place, from, to }) => {
+                self.me.files.trim(place, from, to);
+                return Ok(());
+            }
             ToCore::File(FileAsk::SetCache(limit)) => return self.cache(Some(limit), &[]),
             ToCore::File(FileAsk::ClearCache(kind)) => {
                 let kinds = match &kind {
