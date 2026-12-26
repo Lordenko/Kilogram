@@ -59,7 +59,8 @@ pub fn trimming(world: &mut World, core: &Core, session: &mut Stub) {
     picture(session);
     trim(session, 0, 1000);
     picture(session);
-    let whole = trim(session, 0, 4000);
+    // Кінця не чіпали: точної довжини, а звук трохи довший за кадри, вікно ще може й не знати.
+    let whole = trim(session, 0, u32::MAX);
     assert!(whole.starts_with("trimmed 0 whole 0 "), "{whole}");
     picture(session);
     session.say("unpick");

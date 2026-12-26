@@ -2106,7 +2106,7 @@ def studio(app, desktop, server, sound, bus, report):
     server.say("online 5 300")
     server.expect("in-time 5 ")
     pause(1)
-    app.keys("escape")
+    app.keys("esc")
     pause(0.5)
     print("відкладене: фото пішло, щойно людина з'явилась у мережі")
 
