@@ -674,9 +674,8 @@ def looks(app, server, report):
     other = sum(a != b for a, b in zip(before, app.history(), strict=True))
     assert other == 0, f"після видаленого лишився слід: інших рядків пікселів — {other}"
     print("видалене: сліду на екрані немає")
-    # До каналу, а тим часом Оля пише, згадує й реагує.
-    app.focus("tab", "tab", mods="SHIFT")
-    app.focus(*["tab"] * 6, mods="SHIFT")
+    # До каналу, а тим часом Оля пише й згадує. Чат у кінці, тож кнопки «вниз» дорогою до списку немає.
+    app.focus(*["tab"] * 7, mods="SHIFT")
     app.focus("up")
     app.keys("enter")
     pause(1)
@@ -694,6 +693,10 @@ def looks(app, server, report):
     app.next_screen()
     app.shot("l8-locked")
     report("ядро після блокування", app.leaks())
+    # Паніка блокує суворо, і з закритим вікном вийшло б і ядро: далі перевіряємо те, що лишається.
+    app.unlock()
+    pause(1)
+    app.shot("l9-again")
 
 
 def returned(app):
@@ -856,8 +859,8 @@ def secret(app, server, report):
     time.sleep(2)
     # Дорогою ще кнопка вкладення.
     menu("tab")
-    # Перша — картка чату.
-    app.focus("down")
+    # Перші — картка чату і його вигляд.
+    app.focus("down", "down")
     app.shot("s1-menu")
     app.keys("enter")
     time.sleep(0.5)
