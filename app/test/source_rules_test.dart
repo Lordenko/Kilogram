@@ -38,17 +38,22 @@ const List<_Rule> _rules = <_Rule>[
     r'\b(toByteData|toImage(Sync)?|toPicture)\b',
     'намальоване назад у Dart не беремо: там могло бути й одноразове (інваріант 15)',
     // Не намальоване, а саме фото з мосту, яке людина копіює: одноразове туди не приходить.
-    except: <String>{'lib/src/core/binding.dart'},
+    except: <String>{
+      'lib/src/core/binding.dart',
+      // Лише лінії й написи людини, без самого фото: його складає Rust.
+      'lib/src/content/ink.dart',
+    },
   ),
   _Rule(
     r'\b(Texture|TextureLayer|TextureBox)\(',
-    'пікселі поза купою Dart малюють лише одноразове фото (інваріант 15), дзвінок, рухомий '
-        'стікер і відео: кадрів забагато для купи',
+    'пікселі поза купою Dart малюють лише одноразове фото (інваріант 15), дзвінок, камера '
+        'кружечка, рухомий стікер і відео: кадрів забагато для купи',
     except: <String>{
       'lib/src/content/film.dart',
       'lib/src/content/sticker.dart',
       'lib/src/screens/once_view.dart',
       'lib/src/screens/call_view.dart',
+      'lib/src/screens/round_lens.dart',
     },
   ),
   _Rule(
@@ -91,6 +96,8 @@ const List<_Rule> _rules = <_Rule>[
     except: <String>{
       'lib/src/design/look.dart',
       'lib/src/design/parts/avatar.dart',
+      // Чорнило людини — вміст фото, а не вигляд застосунку.
+      'lib/src/content/ink.dart',
       // QR і відбиток ключа звіряють очима й камерою: кольори в них спільні для всіх.
       'lib/src/widgets/qr_image.dart',
       'lib/src/screens/secret_key_view.dart',

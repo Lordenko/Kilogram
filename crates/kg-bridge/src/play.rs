@@ -20,6 +20,7 @@ pub(crate) const fn kind(from: kg_ipc::MediaKind) -> MediaKind {
         kg_ipc::MediaKind::Video => MediaKind::Video,
         kg_ipc::MediaKind::Round => MediaKind::Round,
         kg_ipc::MediaKind::Gif => MediaKind::Gif,
+        kg_ipc::MediaKind::Music => MediaKind::Music,
     }
 }
 
@@ -44,10 +45,11 @@ const fn speed(from: Speed) -> VoiceSpeed {
     }
 }
 
-const fn trouble(from: PlayTrouble) -> PlayTroubleWhy {
+pub(crate) const fn trouble(from: PlayTrouble) -> PlayTroubleWhy {
     match from {
         PlayTrouble::NoDecoder => PlayTroubleWhy::NoDecoder,
         PlayTrouble::NoDevice => PlayTroubleWhy::NoDevice,
+        PlayTrouble::NoCamera => PlayTroubleWhy::NoCamera,
         PlayTrouble::TooShort => PlayTroubleWhy::TooShort,
         PlayTrouble::File(why) => match why {
             FileTrouble::Gone => PlayTroubleWhy::Gone,

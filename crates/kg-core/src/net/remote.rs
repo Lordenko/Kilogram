@@ -31,6 +31,8 @@ pub(crate) const PICTURE_MAX: u64 = 20 * 1024 * 1024;
 const STICKER_MAX: u64 = 1024 * 1024;
 const STICKER_SIDE: u32 = 512;
 const VOICE_MAX: u64 = 32 * 1024 * 1024;
+/// Музику декодер бере цілою з пам'яті: година MP3 найкращої якості — удвічі менше.
+const MUSIC_MAX: u64 = 64 * 1024 * 1024;
 /// Анімація, більша за стільки, — уже відео: сама вона не грає.
 const GIF_MAX: u64 = PICTURE_MAX;
 /// Те саме про кадр: більшого декодер не візьме (`PIXELS_ALONE` у `kg-platform-linux`).
@@ -47,6 +49,7 @@ pub(crate) const ONCE_MAX: u64 = 64 * 1024 * 1024;
 pub(crate) const fn played_max(kind: MediaKind) -> u64 {
     match kind {
         MediaKind::Voice => VOICE_MAX,
+        MediaKind::Music => MUSIC_MAX,
         MediaKind::Video | MediaKind::Round | MediaKind::Gif => ONCE_MAX,
         MediaKind::Picture => PICTURE_MAX,
         _ => STICKER_MAX,
@@ -260,6 +263,8 @@ struct Look<'a> {
     sides: (u32, u32),
     sticker: bool,
     voice: bool,
+    /// Звук, але не голосове.
+    music: bool,
     animated: bool,
     /// Відео чи кружечок, якщо він назвав сторони.
     film: Option<MediaKind>,
@@ -277,6 +282,10 @@ impl Look<'_> {
         let film = self.film.filter(|_| area > 0 && long <= FILM_SIDE);
         match self.mime {
             "audio/ogg" if self.voice && size <= VOICE_MAX => MediaKind::Voice,
+            // Що це за файл насправді, скажуть його перші байти (`kg_movie::song`).
+            mime if self.music && size <= MUSIC_MAX && mime.starts_with("audio/") => {
+                MediaKind::Music
+            }
             _ if self.sticker && (size > STICKER_MAX || long > STICKER_SIDE) => MediaKind::File,
             "image/webp" if self.sticker => MediaKind::Sticker,
             "application/x-tgsticker" if self.sticker => MediaKind::Vector,
@@ -531,6 +540,7 @@ impl Remote {
             sides,
             sticker: note.kind == Kind::Sticker,
             voice: note.kind == Kind::Voice,
+            music: note.kind == Kind::Audio,
             animated: note.kind == Kind::Animation,
             film: match note.kind {
                 Kind::Video | Kind::Animation => Some(MediaKind::Video),
@@ -600,7 +610,7 @@ impl Remote {
         };
         let size = u64::try_from(document.size).ok()?;
         let (mut sides, mut name) = ((0, 0), String::new());
-        let (mut sticker, mut voice) = (false, false);
+        let (mut sticker, mut voice, mut music) = (false, false, false);
         let mut kit = None;
         let mut film = None;
         let mut animated = false;
@@ -618,6 +628,7 @@ impl Remote {
                     wave = a.waveform.clone().unwrap_or_default();
                     wave.truncate(WAVE_MAX);
                 }
+                enums::DocumentAttribute::Audio(a) => (music, seconds) = (true, side(a.duration)),
                 enums::DocumentAttribute::ImageSize(a) => sides = (side(a.w), side(a.h)),
                 enums::DocumentAttribute::Video(a) => {
                     sides = (side(a.w), side(a.h));
@@ -641,6 +652,7 @@ impl Remote {
             sides,
             sticker,
             voice,
+            music,
             animated,
             film,
         };
@@ -1195,6 +1207,35 @@ pub(super) mod tests {
                 with(mime, size, voice(Vec::new())).unwrap().kind,
                 MediaKind::File
             );
+        }
+    }
+
+    #[test]
+    fn music_is_what_the_server_calls_so() {
+        let song = |mime, size, voice| {
+            let audio = types::DocumentAttributeAudio {
+                voice,
+                duration: 200,
+                title: Some("Пісня".to_owned()),
+                performer: Some("Гурт".to_owned()),
+                waveform: None,
+            };
+            with(mime, size, vec![audio.into()]).unwrap()
+        };
+        let remote = song("audio/mpeg", 9000, false);
+        assert_eq!((remote.kind, remote.seconds), (MediaKind::Music, 200));
+        let bytes = remote.encode().unwrap();
+        assert!(Remote::decode(601, &bytes).unwrap() == remote);
+        let most = i64::try_from(MUSIC_MAX).unwrap();
+        assert_eq!(song("audio/flac", most, false).kind, MediaKind::Music);
+        // Завелике, чуже чи голосове, якого не програти, — просто файл.
+        for odd in [
+            song("audio/mpeg", most + 1, false),
+            song("video/mp4", 9000, false),
+            song("audio/mpeg", 9000, true),
+            with("audio/mpeg", 9000, Vec::new()).unwrap(),
+        ] {
+            assert_eq!(odd.kind, MediaKind::File);
         }
     }
 

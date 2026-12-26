@@ -72,6 +72,8 @@ mod ipc;
 #[cfg(target_os = "linux")]
 mod logind;
 #[cfg(target_os = "linux")]
+mod media_keys;
+#[cfg(target_os = "linux")]
 mod notify;
 #[cfg(target_os = "linux")]
 mod panic;
@@ -96,6 +98,8 @@ mod signals;
 #[allow(unsafe_code)]
 mod spawn;
 #[cfg(target_os = "linux")]
+mod tape;
+#[cfg(target_os = "linux")]
 mod tpm;
 #[cfg(target_os = "linux")]
 mod window;
@@ -111,7 +115,10 @@ pub use container::{NewContainer, Overwrite};
 #[cfg(target_os = "linux")]
 pub use datadir::{Ancestors, DataDir, DataDirError, Replaced, SmallFile};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use decoder::{Decode, channel, decode, feed, has_bytes, microphone, offer, speaker, take};
+pub use decoder::{
+    Decode, ROUND_SIDE, SongSort, channel, decode, feed, has_bytes, microphone, offer, speaker,
+    stereo, take,
+};
 #[cfg(target_os = "linux")]
 pub use exec::reexec;
 #[cfg(target_os = "linux")]
@@ -122,6 +129,8 @@ pub use install::{InstallStatus, bundle_install_status, install_status, path_ins
 pub use ipc::{GivenReader, ipc_pair, send_with};
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
+#[cfg(target_os = "linux")]
+pub use media_keys::{MEDIA_NAME, MediaKey, MediaKeys, MediaKeysError, MediaState};
 #[cfg(target_os = "linux")]
 pub use notify::{Note, NoteEvent, Notifier, NotifyError, safe_title};
 #[cfg(target_os = "linux")]
@@ -150,6 +159,8 @@ pub use spawn::{
     Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, WAYLAND_FD_ENV,
     ui_environment,
 };
+#[cfg(target_os = "linux")]
+pub use tape::{TAPE_RATE, TAPE_SOUND, tape_frame, tape_head, tape_sound};
 #[cfg(target_os = "linux")]
 pub use tpm::key::{TpmKey, handles, hmac_data, permanent, primary_handle};
 #[cfg(target_os = "linux")]

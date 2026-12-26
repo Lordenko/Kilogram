@@ -7,6 +7,7 @@
 
 mod accounts;
 mod guard;
+mod music;
 mod notes;
 mod parcels;
 mod places;
@@ -23,8 +24,8 @@ use kg_ipc::{
     ActAsk, BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
     DESIGN_MAX, DutyNews, FileAsk, FileNews, FileTrouble, GuardAsk, LOCK_LOOK_LEN, LinkInfo,
     LinkStep, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Motion, PlayAsk, Posted,
-    Refusal, SceneAsk, SceneNews, Status, SystemAsk, SystemNews, TalkNews, ThemeChoice, ToCore,
-    ToUi, WarmAsk, WarmNews, lock_ground,
+    Refusal, SceneAsk, SceneNews, Status, StudioAsk, StudioNews, SystemAsk, SystemNews, TalkNews,
+    ThemeChoice, ToCore, ToUi, WarmAsk, WarmNews, lock_ground,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, Color, DataDir, Notice, Signals};
@@ -39,11 +40,12 @@ use rustix::io::Errno;
 
 use self::accounts::Tenant;
 use self::guard::Safety;
+use self::music::Keyboard;
 use self::notes::Notes;
 use self::places::Places;
 use self::system::System;
 use crate::call::Talk;
-use crate::chats::{Answer, Ask, Dressing};
+use crate::chats::{Answer, Ask, Dressing, Songs};
 use crate::designs::Designs;
 use crate::dialog::{Choice, Dialog, Want};
 use crate::files::{DIALOG_REST, Do, Shelved, Wish, trouble};
@@ -344,6 +346,7 @@ pub(crate) struct Daemon {
     talk: Talk,
     /// Голосові, запис і відеостікери.
     player: Player,
+    keyboard: Keyboard,
     /// Коли заблокувати, якщо вікно, від якого фокус забрав діалог, його не поверне.
     blur_by: Option<Instant>,
     /// Серверні дії останнього відкриття.
@@ -472,6 +475,7 @@ impl Daemon {
             parcel: None,
             talk: Talk::new(engine),
             player: Player::new(),
+            keyboard: Keyboard::default(),
             blur_by: None,
             server: ServerActions::NONE,
             silences: 0,
@@ -584,6 +588,7 @@ impl Daemon {
         self.serve_call()?;
         // Перед файлами: програвачу потрібні саме вони.
         self.serve_player()?;
+        self.serve_keys()?;
         self.serve_parcel();
         self.serve_files()?;
         self.serve_link()?;
@@ -657,6 +662,9 @@ impl Daemon {
         }
         if let Some(bell) = self.notes.bell() {
             fds.push(PollFd::from_borrowed_fd(bell.ready(), PollFlags::IN));
+        }
+        if let Some(keys) = self.keyboard.keys() {
+            fds.push(PollFd::from_borrowed_fd(keys.ready(), PollFlags::IN));
         }
         if let Some(scheme) = &self.scheme {
             fds.push(PollFd::from_borrowed_fd(scheme.socket(), PollFlags::IN));
@@ -1256,6 +1264,11 @@ impl Daemon {
         if let Some(link) = answer.open.filter(|_| self.me.seat == self.shown) {
             self.open_link(link)?;
         }
+        if let Some(Songs { chat, id, list }) = answer.songs
+            && self.me.seat == self.shown
+        {
+            self.player.songs(chat, id, list);
+        }
         let mut tell = answer.tell;
         if self.me.seat != self.shown {
             let notice = |told: &mut ToUi| matches!(told, ToUi::Talk(TalkNews::Notice(_)));
@@ -1344,6 +1357,15 @@ impl Daemon {
                         self.ui_lost()?;
                     }
                 }
+                player::Act::Lens(ring) => {
+                    let news = ToUi::Studio(StudioNews::Lens);
+                    let failed = |ui: &mut Ui| ui.give(&news, vec![ring]).is_err();
+                    if self.ui.as_mut().is_some_and(failed) {
+                        self.ui_lost()?;
+                    }
+                }
+                player::Act::Studio(news) => self.tell(&ToUi::Studio(news))?,
+                player::Act::Songs { chat, id } => self.ask(Ask::Songs { chat, id })?,
                 player::Act::Heard { chat, id } => self.ask(Ask::Heard { chat, id })?,
                 player::Act::Film { chat, id, need } => self.me.files.film(chat, id, need),
                 player::Act::Unfilm { chat, id } => self.me.files.unfilm(chat, id),
@@ -1411,7 +1433,7 @@ impl Daemon {
             // Шматок картинки — лише коли UI прочитав попередній: інакше черга росла б, скільки
             // важить картинка.
             let free = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
-            self.me.files.turn(free, self.system.autoload_wanted());
+            self.me.files.turn(free, self.system.loads_wanted());
             let mut idle = true;
             while let Some(what) = self.me.files.next() {
                 idle = false;
@@ -1447,6 +1469,7 @@ impl Daemon {
             // Номери чатів у різних акаунтів однакові: чуже програвач узяв би за своє.
             Do::Cover { .. }
             | Do::NoCover
+            | Do::Trimmed { .. }
             | Do::Play(_)
             | Do::NotPlayed { .. }
             | Do::Film(_)
@@ -1481,9 +1504,17 @@ impl Daemon {
                 self.player.part(film, from, part, fresh);
                 self.act()
             }
-            Do::Cover { job, place, size } => {
-                self.player.cover(job, place, size);
+            Do::Cover {
+                job,
+                place,
+                size,
+                part,
+            } => {
+                self.player.cover(job, place, size, part);
                 self.act()
+            }
+            Do::Trimmed { place, part } => {
+                self.tell(&ToUi::Studio(StudioNews::Trimmed { place, part }))
             }
             Do::NoCover => {
                 self.player.uncover();
@@ -1535,6 +1566,9 @@ impl Daemon {
         }
         if let Some(missed) = ask.missed() {
             self.tell(&missed)?;
+        }
+        if let Ask::Songs { chat, id } = ask {
+            self.player.no_songs(chat, id);
         }
         let edit = ask.edit();
         ask.chat()
@@ -1642,6 +1676,19 @@ impl Daemon {
             },
             ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
             ToCore::Panel(ask) => return self.panel(ask),
+            ToCore::Studio(StudioAsk::Loads(rules)) => return self.set_loads(rules),
+            ToCore::Studio(StudioAsk::Trim { place, from, to }) => {
+                self.me.files.trim(place, from, to);
+                return Ok(());
+            }
+            ToCore::Studio(StudioAsk::Round) => {
+                self.player.round(self.me.seat, self.talk.is_on());
+                return self.act();
+            }
+            ToCore::Studio(StudioAsk::Music(ask)) => {
+                self.player.music(ask);
+                return self.act();
+            }
             ToCore::File(FileAsk::SetCache(limit)) => return self.cache(Some(limit), &[]),
             ToCore::File(FileAsk::ClearCache(kind)) => {
                 let kinds = match &kind {
@@ -2162,6 +2209,12 @@ impl Daemon {
             // Дзвонити нема звідки, доки акаунта немає.
             CallAsk::Dial { chat, .. } if self.me.desk.epoch.is_none() || chat <= 0 => Ok(()),
             ask => {
+                if matches!(ask, CallAsk::Dial { .. } | CallAsk::Answer { .. }) {
+                    // Камера одна, а музику в розмові чув би й співрозмовник.
+                    self.player.drop_round();
+                    self.player.pause_music();
+                    self.act()?;
+                }
                 self.talk.ask(ask);
                 // Одразу: дзвонять із того акаунта, що на екрані зараз, а не після перемикання.
                 for line in self.talk.take_lines() {
@@ -2683,6 +2736,7 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
                     | SystemAsk::Notify(_)
                     | SystemAsk::FreeChip { .. }
             )
+            | ToCore::Studio(StudioAsk::Loads(_))
             | ToCore::Guard(
                 GuardAsk::ChangePassword { .. }
                     | GuardAsk::AddDuress { .. }
@@ -2804,6 +2858,7 @@ fn outdate(asks: &mut VecDeque<Ask>, new: &Ask) {
         Ask::Reach(new) => {
             asks.retain(|old| !matches!(old, Ask::Reach(old) if new.replaces(old)));
         }
+        Ask::Songs { .. } => asks.retain(|old| !matches!(old, Ask::Songs { .. })),
         _ => {}
     }
 }

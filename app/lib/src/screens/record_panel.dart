@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../calls/call_show.dart';
@@ -7,6 +8,7 @@ import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/icon_action.dart';
+import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../motion/activity.dart';
 import '../motion/motion.dart';
@@ -15,15 +17,72 @@ import '../widgets/screen_body.dart';
 import 'ask_panel.dart';
 import 'chat_slots.dart';
 import 'chat_texts.dart';
+import 'round_lens.dart';
 
-/// Мікрофон на місці «надіслати», поки надсилати нічого.
-Widget? recordButton(BuildContext context, OpenChat chat) => IconAction(
-  icon: AppIcon.recordVoice,
-  tip: AppLocalizations.of(context).recordStart,
-  color: ColorRole.composerIcon,
-  size: const Size(44, 46),
-  onPressed: chat.recorder.isOpen ? null : chat.startRecording,
-);
+/// Мікрофон або камера на місці «надіслати», поки надсилати нічого.
+Widget? recordButton(BuildContext context, OpenChat chat) =>
+    _RecordButton(chat: chat);
+
+/// Пише те, що писали востаннє; решту — з меню, як і в «надіслати».
+class _RecordButton extends StatefulWidget {
+  const _RecordButton({required this.chat});
+
+  final OpenChat chat;
+
+  @override
+  State<_RecordButton> createState() => _RecordButtonState();
+}
+
+class _RecordButtonState extends State<_RecordButton> {
+  final MenuController _menu = MenuController();
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final OpenChat chat = widget.chat;
+    final bool round = chat.recordMode.round;
+    final VoidCallback? open = chat.recorder.isOpen ? null : _menu.open;
+    VoidCallback records({required bool round}) =>
+        () => chat.startRecording(round: round);
+    return MenuAnchor(
+      controller: _menu,
+      consumeOutsideTap: true,
+      animated: Motion.of(context).chat,
+      semanticLabel: l10n.recordMenu,
+      menuChildren: <Widget>[
+        MenuEntry(
+          icon: AppIcon.recordVoice,
+          label: l10n.recordStart,
+          onPressed: records(round: false),
+        ),
+        MenuEntry(
+          icon: AppIcon.recordRound,
+          label: l10n.recordRound,
+          onPressed: records(round: true),
+        ),
+      ],
+      // Клавіатурою до меню — так само, як і в списках.
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.contextMenu): ?open,
+          const SingleActivator(LogicalKeyboardKey.f10, shift: true): ?open,
+        },
+        child: GestureDetector(
+          excludeFromSemantics: true,
+          onSecondaryTap: open,
+          onLongPress: open,
+          child: IconAction(
+            icon: round ? AppIcon.recordRound : AppIcon.recordVoice,
+            tip: round ? l10n.recordRoundTip : l10n.recordVoiceTip,
+            color: ColorRole.composerIcon,
+            size: const Size(44, 46),
+            onPressed: open == null ? null : records(round: round),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// Панель над полем, поки записують.
 Widget? recordPanel(BuildContext context, OpenChat chat) =>
@@ -60,7 +119,7 @@ class RecordBar extends StatelessWidget {
                   bottom: false,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: RecordPanel(chat: chat),
+                    child: RecordPanel(chat: chat, small: true),
                   ),
                 ),
               )
@@ -107,9 +166,12 @@ Iterable<MessageAction> voiceActions(
 }
 
 class RecordPanel extends StatelessWidget {
-  const RecordPanel({required this.chat, super.key});
+  const RecordPanel({required this.chat, this.small = false, super.key});
 
   final OpenChat chat;
+
+  /// Поверх чужого екрана: камеру видно тут, а не посеред розмови ([roundHint]).
+  final bool small;
 
   @override
   Widget build(BuildContext context) {
@@ -120,9 +182,14 @@ class RecordPanel extends StatelessWidget {
       listenable: recorder,
       builder: (BuildContext context, _) {
         final bool listening = recorder.stage == RecordStage.listening;
-        final String time = durationText(
+        final bool round = recorder.isRound;
+        final String past = durationText(
           recorder.at ~/ Duration.millisecondsPerSecond,
         );
+        // Кружечок має кінець, і краще знати про нього наперед.
+        final String time = round && recorder.stage != RecordStage.stopped
+            ? '$past / ${durationText(Recorder.roundSeconds)}'
+            : past;
         final Widget row = Row(
           spacing: 8,
           children: <Widget>[
@@ -150,7 +217,11 @@ class RecordPanel extends StatelessWidget {
               child: Semantics(
                 liveRegion: recorder.stage == RecordStage.stopped,
                 child: Text(switch (recorder.stage) {
+                  RecordStage.stopped when round => l10n.recordRoundStopped(
+                    time,
+                  ),
                   RecordStage.stopped => l10n.recordStopped(time),
+                  RecordStage.sending when round => l10n.recordRoundSending,
                   RecordStage.sending => l10n.recordSending,
                   _ => l10n.recordOn(time),
                 }, style: look.text(TextRole.body, ColorRole.windowFg)),
@@ -178,7 +249,7 @@ class RecordPanel extends StatelessWidget {
             ),
             IconAction(
               icon: AppIcon.send,
-              tip: l10n.recordSend,
+              tip: round ? l10n.recordRoundSend : l10n.recordSend,
               color: ColorRole.composerSend,
               onPressed: recorder.canSend && !recorder.isAsked
                   ? chat.sendRecording
@@ -188,7 +259,8 @@ class RecordPanel extends StatelessWidget {
         );
         // Одноразове — лише людині, як і фото.
         final bool canOnce = chat.kind == ChatKind.person;
-        if (!canOnce && !recorder.isAsked) {
+        final bool shows = round && small;
+        if (!canOnce && !recorder.isAsked && !shows) {
           return row;
         }
         return Column(
@@ -196,6 +268,10 @@ class RecordPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 4,
           children: <Widget>[
+            if (shows)
+              Center(
+                child: RoundLens(recorder: recorder, side: RoundLens.small),
+              ),
             row,
             if (canOnce)
               FilterChip(

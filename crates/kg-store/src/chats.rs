@@ -34,6 +34,7 @@ mod places;
 mod reach;
 mod read;
 pub(crate) mod secret;
+mod songs;
 mod stirs;
 mod topics;
 mod write;
@@ -51,7 +52,7 @@ pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
 pub(crate) use places::MIGRATION_13;
 pub use places::{PLACES_MAX, Place, Places};
-pub(crate) use reach::MIGRATION_18;
+pub(crate) use reach::MIGRATION_19;
 pub use reach::{Board, Reach, Talk, Who};
 pub use read::{Attached, ChatRow, Header, Named, Quoted, Shown, Stretch, Unread};
 pub use secret::{
@@ -59,9 +60,17 @@ pub use secret::{
     Unsent, secret_id, secret_number,
 };
 pub(crate) use secret::{MIGRATION_5, MIGRATION_10};
+pub use songs::Song;
 pub(crate) use stirs::MIGRATION as MIGRATION_15;
 pub use stirs::Stirs;
 pub use topics::{Topic, TopicRow, topic_flags};
+
+/// Міграція 18: коли надіслати (0 — щойно файл буде на сервері) і музика чату: чергу програвач питає
+/// на кожну пісню, а її в чаті — рядок на тисячі.
+pub(crate) const MIGRATION_18: &str = "\
+ALTER TABLE tg_outbox ADD COLUMN later INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX tg_message_music ON tg_message (space, chat, id) WHERE content = 5;
+";
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
 /// завантажувати історію знову. Меж на довжину тексту тут немає: провал перевірки на даних
@@ -631,6 +640,9 @@ pub struct Outgoing {
     pub forward: Option<Forward>,
     /// Без звуку в тих, хто одержить.
     pub quiet: bool,
+    /// Коли надіслати, Unix; 0 — одразу. Відкладене в історії не стоїть: у нього свій список
+    /// ([`Chats::outbox_later`]), а далі його тримає сервер.
+    pub later: i32,
 }
 
 /// Повідомлення, яке пересилається. Текст і вид вмісту в черзі — лише щоб показати, що чекає.
@@ -1094,6 +1106,8 @@ pub struct Touched {
     pub gone: BTreeSet<(i64, i64)>,
     /// Чати, про які треба перепитати сервер.
     pub unsure: BTreeSet<i64>,
+    /// Чати, у яких змінилось відкладене, що ще в черзі.
+    pub later: BTreeSet<i64>,
     /// Чати, чию історію забуто; `None` — усі, крім каналів.
     pub forgotten: BTreeSet<Option<i64>>,
     /// Групи, у яких змінився список тем.

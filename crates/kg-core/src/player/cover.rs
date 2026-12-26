@@ -5,6 +5,7 @@
 //! FFmpeg не встановлено, коли він не впорався чи коли диск людини мовчить довше за [`LIFE`].
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,8 @@ const PNG_END: &[u8] = b"IEND\xae\x42\x60\x82";
 
 struct Drawing {
     film: kg_movie::Outgoing,
+    /// Котрі мілісекунди відео тут, якщо не всі.
+    part: Option<Range<u32>>,
     decoder: Child,
     pipe: Pipe,
     from: OwnedFd,
@@ -46,19 +49,27 @@ pub(super) struct Cover {
     pub(super) until: Option<Instant>,
     place: u8,
     size: u64,
+    part: Option<Range<u32>>,
     parts: Parts,
     stage: Stage,
 }
 
 impl Cover {
     /// `None` — це не відео.
-    pub(super) fn new(number: u32, job: u32, place: u8, size: u64) -> Option<Self> {
+    pub(super) fn new(
+        number: u32,
+        job: u32,
+        place: u8,
+        size: u64,
+        part: Option<Range<u32>>,
+    ) -> Option<Self> {
         Some(Self {
             number,
             job,
             until: Instant::now().checked_add(LIFE),
             place,
             size,
+            part,
             parts: Parts::new(size),
             stage: Stage::Finding(Search::new(size).ok()?),
         })
@@ -75,7 +86,11 @@ impl Cover {
         if let Stage::Finding(search) = &mut self.stage
             && let Some(index) = search.go(&mut self.parts, &mut wants)?
         {
-            self.stage = Stage::Drawing(Box::new(Drawing::start(index, self.size)?));
+            self.stage = Stage::Drawing(Box::new(Drawing::start(
+                index,
+                self.size,
+                self.part.take(),
+            )?));
         }
         let mut shot = None;
         if let Stage::Drawing(drawing) = &mut self.stage {
@@ -114,16 +129,30 @@ impl Cover {
 }
 
 impl Drawing {
-    fn start(index: Vec<u8>, size: u64) -> Result<Self, PlayTrouble> {
+    fn start(index: Vec<u8>, size: u64, part: Option<Range<u32>>) -> Result<Self, PlayTrouble> {
         let movie = Movie::read(index, size).map_err(|_| UNREADABLE)?;
-        let film = movie.outgoing().ok_or(UNREADABLE)?;
+        // Від початку до кінця — це не відрізок: так людина вертає відео цілим.
+        let part = part.filter(|part| part.start > 0 || part.end < movie.length());
+        let (film, part) = match part {
+            Some(part) => movie
+                .outgoing_part(&part)
+                .map(|(film, part)| (film, Some(part))),
+            None => movie.outgoing().map(|film| (film, None)),
+        }
+        .ok_or(UNREADABLE)?;
         let (width, height) = (film.sides.0.into(), film.sides.1.into());
         let (width, height) = fit((width, height), COVER_SIDE);
-        let (pipe, input) = Pipe::new(movie.from(0).map_err(|_| UNREADABLE)?)?;
+        let feed = match part {
+            // Перший кадр — того, що піде, а не всього відео.
+            Some(_) => film.feed.clone(),
+            None => movie.from(0).map_err(|_| UNREADABLE)?,
+        };
+        let (pipe, input) = Pipe::new(feed)?;
         let (from, to) = channel().map_err(|_| FAILED)?;
         let what = Decode::Cover { width, height };
         Ok(Self {
             film,
+            part,
             decoder: decode(what, input, to).map_err(no_decoder)?,
             pipe,
             from,
@@ -140,6 +169,7 @@ impl Drawing {
                     .then(|| Shot {
                         cover: std::mem::take(&mut self.png),
                         film: self.film.clone(),
+                        part: self.part.clone(),
                     })
                     .ok_or(UNREADABLE)
                     .map(Some);

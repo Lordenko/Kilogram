@@ -34,6 +34,7 @@ mod scene;
 mod schema;
 mod search;
 mod spot;
+mod studio;
 mod system;
 mod talk;
 mod warm;
@@ -102,6 +103,10 @@ pub use schema::{
 };
 pub use search::{ChatPrefs, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk, SearchFilter};
 pub use spot::read_spot;
+pub use studio::{
+    LoadLimit, LoadRules, Music, MusicAsk, MusicStage, PICKED, REPLAY, SONG_TITLE_MAX, SONGS_EACH,
+    SONGS_MAX, Song, StudioAsk, StudioNews, Trimmed,
+};
 pub use system::{
     LastSeen, Notify, PROXY_LINK_MAX, Privacy, PrivacyRefusal, ProxyInfo, ProxyRefusal, SystemAsk,
     SystemNews,
@@ -156,6 +161,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("system.rs"));
     hash = fnv(hash, include_bytes!("play.rs"));
     hash = fnv(hash, include_bytes!("panel.rs"));
+    hash = fnv(hash, include_bytes!("studio.rs"));
     hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("warm.rs"));
     hash = fnv(hash, include_bytes!("actions.rs"));

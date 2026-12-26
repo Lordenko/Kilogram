@@ -167,19 +167,7 @@ impl Phone {
     /// Камера. Вимкнена — процесу немає.
     pub(crate) fn camera(&mut self, on: bool) -> Result<(), Lost> {
         if on && self.camera.is_none() {
-            let sandbox = Sandbox::camera().map_err(|_| Lost);
-            let started = sandbox.and_then(|sandbox| {
-                Helper::start(
-                    camera::ARGUMENT,
-                    sandbox,
-                    camera::permission(),
-                    [
-                        (CAMERA_FD, &self.rings.camera),
-                        (MIRROR_FD, &self.rings.mirror),
-                    ],
-                )
-            });
-            self.camera = Some(started?);
+            self.camera = Some(film(&self.rings.camera, &self.rings.mirror)?);
         } else if !on {
             self.drop_camera();
         }
@@ -425,8 +413,19 @@ impl Engine {
     }
 }
 
+/// Вмикає камеру: її кадри йдуть в обидва кільця. Лише з головного потоку.
+pub(crate) fn film(frames: &OwnedFd, mirror: &OwnedFd) -> Result<Helper, Lost> {
+    let sandbox = Sandbox::camera().map_err(|_| Lost)?;
+    Helper::start(
+        camera::ARGUMENT,
+        sandbox,
+        camera::permission(),
+        [(CAMERA_FD, frames), (MIRROR_FD, mirror)],
+    )
+}
+
 /// Посередник: цей самий бінарник, але свіжий образ без ключів, як у процесу діалогу файлів.
-struct Helper {
+pub(crate) struct Helper {
     child: Child,
     socket: UnixStream,
 }
@@ -452,8 +451,12 @@ impl Helper {
         Ok(Self { child, socket })
     }
 
+    pub(crate) fn ready(&self) -> BorrowedFd<'_> {
+        self.socket.as_fd()
+    }
+
     /// Наступний байт; `None` — поки немає, [`Lost`] — процес зник.
-    fn next(&mut self) -> Option<Result<u8, Lost>> {
+    pub(crate) fn next(&mut self) -> Option<Result<u8, Lost>> {
         let mut code = [0];
         match self.socket.read(&mut code) {
             Ok(1) => Some(Ok(code[0])),
@@ -462,7 +465,7 @@ impl Helper {
         }
     }
 
-    fn kill(self) -> Child {
+    pub(crate) fn kill(self) -> Child {
         let _ = self.child.signal_kill();
         self.child
     }

@@ -7,6 +7,7 @@ mod walls;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use kg_ipc::LoadLimit;
 use kg_store::chats::Load;
 
 use super::*;
@@ -64,6 +65,9 @@ struct Bench {
     busy: bool,
     /// Автозавантаження вимкнено.
     manual: bool,
+    /// А ввімкнене — за цими правилами.
+    rules: LoadRules,
+    crowd: Option<Crowd>,
     log: Vec<String>,
     picture: Vec<u8>,
     envelopes: Vec<Envelope>,
@@ -96,7 +100,8 @@ impl Bench {
 
     fn run(&mut self) -> Vec<String> {
         loop {
-            self.files.turn(!self.busy, !self.manual);
+            let auto = (!self.manual).then_some(self.rules);
+            self.files.turn(!self.busy, auto);
             let mut idle = true;
             while let Some(what) = self.files.next() {
                 idle = false;
@@ -284,6 +289,10 @@ impl Bench {
                 self.cover = Some(job);
             }
             Do::NoCover => self.say("no cover"),
+            Do::Trimmed { place, part } => {
+                let part = part.map(|part| (part.from, part.to, part.size, part.whole));
+                self.say(format!("trimmed {place} {part:?}"));
+            }
             Do::VoiceSent(why) => self.say(format!("voice {why:?}")),
             Do::Dialog(wish) => self.say(format!("dialog {wish:?}")),
             Do::CloseDialog => self.say("no dialog"),
@@ -325,6 +334,7 @@ impl Bench {
                         }),
                         bytes: self.small.get(&file).cloned().unwrap_or_default(),
                         keys,
+                        crowd: self.crowd,
                         spot: Some(Spot {
                             id: 1,
                             channel: None,
@@ -539,6 +549,7 @@ fn out(random: i64, num: i64, media: Option<i64>, size: usize) -> Outgoing {
         }),
         album: None,
         quiet: false,
+        later: 0,
     }
 }
 
@@ -560,6 +571,7 @@ fn send(once: Option<OnceFor>) -> FileAsk<'static> {
         reply: 4_i64.into(),
         once,
         quiet: false,
+        later: 0,
         marks: &[],
         text: "підпис",
     }
@@ -824,6 +836,7 @@ fn a_recorded_voice_is_queued() {
         bytes: bytes(PART + 5),
         ms,
         wave: vec![9; 63],
+        round: None,
     };
     let envelope = Envelope {
         chat: CHAT,
@@ -833,6 +846,7 @@ fn a_recorded_voice_is_queued() {
         text: String::new(),
         once: None,
         quiet: false,
+        later: 0,
         marks: Vec::new(),
     };
     let mut bench = Bench {
@@ -875,6 +889,47 @@ fn a_recorded_voice_is_queued() {
     assert_eq!(bench.run(), ["drop", "voice Some(NoSpace)"]);
 }
 
+/// Кружечок іде тією ж дорогою, що й голосове, лише зі сторонами й обкладинкою. За хвилею його
+/// впізнають і одноразовим: про вид такого черга не знає.
+#[test]
+fn a_recorded_round_is_queued() {
+    let recorded = Recorded {
+        bytes: bytes(PART + 5),
+        ms: 2600,
+        wave: vec![9; 63],
+        round: Some(bytes(40)),
+    };
+    let envelope = Envelope {
+        chat: CHAT,
+        topic: 0,
+        reply: 4_i64.into(),
+        edit: 0,
+        text: String::new(),
+        once: None,
+        quiet: false,
+        later: 0,
+        marks: Vec::new(),
+    };
+    let mut bench = Bench::default();
+    for once in [None, Some(OnceFor::View)] {
+        let envelope = Envelope {
+            once,
+            ..envelope.clone()
+        };
+        assert!(bench.files.send_voice(envelope, recorded.clone()).is_ok());
+        assert_eq!(bench.run(), ["voice None"]);
+        let letter = bench.letters.pop().unwrap();
+        let content = match once {
+            None => Content::VideoNote,
+            Some(_) => Content::OneTime,
+        };
+        assert!(letter.content == content && letter.cover == bytes(40));
+        assert_eq!((letter.sides, letter.length), ((384, 384), 3));
+        assert_eq!(letter.wave.len(), 63);
+        assert_eq!(bench.once.pop().is_some(), once.is_some());
+    }
+}
+
 /// Дорога у сховище одна, але вибране через це не губиться.
 #[test]
 fn picked_files_wait_for_a_voice() {
@@ -890,6 +945,7 @@ fn picked_files_wait_for_a_voice() {
             bytes: bytes(9),
             ms: 900,
             wave: Vec::new(),
+            round: None,
         };
         let envelope = Envelope {
             chat: CHAT,
@@ -899,6 +955,7 @@ fn picked_files_wait_for_a_voice() {
             text: String::new(),
             once: None,
             quiet: false,
+            later: 0,
             marks: Vec::new(),
         };
         let post = |bench: &mut Bench| bench.files.send_voice(envelope.clone(), voice.clone());
@@ -942,7 +999,7 @@ fn a_slow_window_gets_one_piece_at_a_time() {
     for piece in 1..=3 {
         bench.ask(show(5));
         assert_eq!(bench.picture.len(), piece * PART);
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
     }
     // Зайвих прохань — не більше за чергу, а останнє — першим.
     bench.busy = false;
@@ -1076,11 +1133,11 @@ fn a_picture_is_on_the_screen_before_it_is_on_the_disk() {
     }
     // Знайшли, а тоді сховище зайняте.
     bench.files.ask(show(1), 0);
-    bench.files.turn(true, true);
+    bench.files.turn(true, Some(LoadRules::default()));
     for _ in 0..2 {
         let what = bench.files.next().unwrap();
         bench.perform(what);
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
     }
     bench.stuck = Some(Vec::new());
     assert_eq!(bench.run(), ["get 0", "picture Message"]);
@@ -1280,6 +1337,79 @@ fn what_is_half_way_stops_without_a_tap() {
         bench.manual = false;
         bench.run();
     }
+}
+
+/// Без натиску йде лише те, що дозволяє правило цього виду чатів; натиснуте й уже забране — завжди.
+#[test]
+fn a_rule_weighs_what_was_not_asked_for() {
+    let rules = LoadRules {
+        people: LoadLimit::Any,
+        groups: LoadLimit::Mib1,
+        channels: LoadLimit::Nothing,
+    };
+    let small = [Crowd::People, Crowd::Groups, Crowd::Channels];
+    let big = (1 << 20) + 9;
+    for (crowd, size, goes) in small
+        .into_iter()
+        .zip([true, true, false])
+        .map(|(crowd, goes)| (Some(crowd), 9, goes))
+        .chain([
+            (Some(Crowd::People), big, true),
+            (Some(Crowd::Groups), big, false),
+            // Стікер із панелі нічийний: його тримає лише загальний вимикач.
+            (None, big, true),
+        ])
+    {
+        let mut bench = Bench {
+            server: bytes(size),
+            rules,
+            crowd,
+            ..Bench::default()
+        };
+        bench.shelf.insert(1, (true, false, false, None));
+        let shown = |log: Vec<String>| log.last().unwrap() == "picture Message";
+        assert_eq!(shown(bench.ask(show(1))), goes, "{size}");
+        assert!(shown(bench.ask(want(1, Need::Tapped))), "{size}");
+        // Тепер воно тут, і показати його можна й так.
+        bench.offline = true;
+        assert!(shown(bench.ask(show(1))), "{size}");
+        // А загальний вимикач сильніший за будь-яке правило (F450).
+        bench.shelf.insert(2, (true, false, false, None));
+        (bench.manual, bench.offline) = (true, false);
+        assert_eq!(bench.ask(show(2)), ["no picture Message Off"]);
+    }
+}
+
+/// Правило змінили, коли файли вже в дорозі: те, чого воно більше не дозволяє, далі не йде.
+#[test]
+fn a_new_rule_stops_what_is_on_its_way() {
+    let mut bench = Bench {
+        server: bytes(PART + 9),
+        offline: true,
+        crowd: Some(Crowd::Groups),
+        ..Bench::default()
+    };
+    for id in 1..=6 {
+        bench.shelf.insert(id, (true, false, false, None));
+    }
+    for id in 1..=5 {
+        bench.ask(show(id));
+    }
+    bench.ask(want(6, Need::Tapped));
+    // Інших чатів зміна не чіпає.
+    bench.rules.channels = LoadLimit::Nothing;
+    assert!(bench.run().is_empty());
+    bench.rules.groups = LoadLimit::Nothing;
+    let mut log = bench.run();
+    log.retain(|line| line != "ask");
+    assert_eq!(log, ["no picture Message Off"; 5]);
+    // Натиснуте доходить до кінця.
+    log.clear();
+    while !bench.asked.is_empty() {
+        log.extend(bench.answer());
+    }
+    let shown = log.iter().filter(|line| *line == "picture Message");
+    assert_eq!(shown.count(), 1, "{log:?}");
 }
 
 /// «Очистити», поки копія ще пишеться: показане лишається на екрані, а копії вже не буде.
@@ -1524,7 +1654,7 @@ fn several_files_are_sent_together_or_not_at_all() {
     pick(&mut bench, 2);
     bench.files.ask(send(None), 0);
     while bench.drafts.is_empty() || bench.files.batch.as_ref().unwrap().ready.is_empty() {
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
         let what = bench.files.next().unwrap();
         bench.perform(what);
     }
@@ -1643,7 +1773,19 @@ fn shot() -> Shot {
             length: 61_400,
             sound: true,
         },
+        part: None,
     }
+}
+
+/// Його відрізок.
+fn cut_shot() -> Shot {
+    let mut shot = shot();
+    shot.cover = bytes(50);
+    shot.film.feed.ranges.remove(0);
+    shot.film.feed.ranges[0].end = 5000;
+    shot.film.length = 20_000;
+    shot.part = Some(9_000..29_000);
+    shot
 }
 
 fn film_sent(source: &[u8]) -> Vec<u8> {
@@ -1686,20 +1828,108 @@ fn a_picked_video_is_built_anew_and_goes_after_its_cover() {
     let whole = [bytes(20), sent].concat();
     for _ in 0..2 {
         bench.uploaded.clear();
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
         while let Some(what) = bench.files.next() {
             if matches!(what, Do::Net(Piece::Put { part: 0, .. })) && bench.uploaded.len() == 20 {
                 bench.uploaded.clear();
                 assert!(bench.files.waiting[&2].thumb.is_some());
             }
             bench.perform(what);
-            bench.files.turn(true, true);
+            bench.files.turn(true, Some(LoadRules::default()));
         }
         assert_eq!(bench.log.pop().unwrap(), "uploaded 2 3 false");
         assert!(whole.ends_with(&bench.uploaded) && bench.uploaded.len() == whole.len() - 20);
         bench.files.again(2);
         assert!(bench.files.waiting[&2].thumb.is_none());
     }
+}
+
+#[test]
+fn only_the_chosen_part_of_a_video_goes() {
+    let mut bench = Bench {
+        source: film_file(),
+        ..Bench::default()
+    };
+    // Різати ще чи вже нема чого.
+    bench.files.trim(0, 0, 5);
+    assert_eq!(bench.run(), ["trimmed 0 None"]);
+    bench.pick_film(Some(shot()));
+    for (place, from, to) in [(1, 0, 5), (0, 5, 5)] {
+        bench.files.trim(place, from, to);
+        assert_eq!(bench.run(), [format!("trimmed {place} None")]);
+    }
+    let trim = |bench: &mut Bench, shot: Option<Shot>| {
+        bench.files.trim(0, 10_000, 29_500);
+        assert_eq!(bench.run(), ["cover 0"]);
+        // Доки відрізок не готовий, ні надіслати, ні різати далі.
+        bench.files.trim(0, 0, 9);
+        assert_eq!(bench.run(), ["trimmed 0 None"]);
+        let envelope = Envelope {
+            chat: CHAT,
+            topic: 0,
+            reply: 0.into(),
+            text: String::new(),
+            once: None,
+            quiet: false,
+            edit: 0,
+            later: 0,
+            marks: Vec::new(),
+        };
+        assert_eq!(bench.files.send_picked(envelope), Err(FileTrouble::Busy));
+        bench.files.covered(bench.cover.unwrap(), shot);
+        bench.run()
+    };
+    let done = [
+        "trimmed 0 Some((9000, 29000, 4400, false))",
+        "picture Picked",
+    ];
+    assert_eq!(trim(&mut bench, Some(cut_shot())), done);
+    assert!(bench.picture == bytes(50));
+    // Без обкладинки воно пішло б файлом, тобто цілим.
+    let log = bench.ask(send(None));
+    assert_eq!(log, ["close", "moved 0 Some(Forbidden)"]);
+
+    // Не вийшло — лишається те, що було, разом з обкладинкою.
+    bench.pick_film(Some(shot()));
+    assert_eq!(trim(&mut bench, Some(cut_shot())), done);
+    give(&mut bench, 0, &bytes(20));
+    assert_eq!(trim(&mut bench, None), ["trimmed 0 None"]);
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    let letter = bench.letters.pop().unwrap();
+    assert_eq!((letter.length, letter.size), (20, 4400));
+    let sent = [&[7; 100], &bench.source[700..5000]].concat();
+    assert!(bench.media[&900] == sent);
+
+    // Знову ціле: можна й файлом.
+    bench.pick_film(Some(shot()));
+    trim(&mut bench, Some(cut_shot()));
+    let log = trim(&mut bench, Some(shot()));
+    let whole = log[0].starts_with("trimmed 0 Some((0, 61400, ") && log[0].ends_with(" true))");
+    assert!(whole, "{log:?}");
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    assert!(bench.media[&900] == bench.source);
+}
+
+/// Вибране видно й до надсилання: просто з файла людини.
+#[test]
+fn a_picked_video_plays_from_its_file() {
+    let mut bench = Bench {
+        source: film_file(),
+        ..Bench::default()
+    };
+    bench.files.film(PICKED, 0, Need::Tapped);
+    assert_eq!(bench.run(), ["not filmed 0 Gone"]);
+    bench.pick_film(Some(shot()));
+    bench.files.film(PICKED, 0, Need::Tapped);
+    assert_eq!(bench.run(), ["film 0 Video outside"]);
+    bench.files.read(5, Tape::Outside(0), 0, PART);
+    assert_eq!(bench.run(), ["part 5 0"]);
+    assert!(bench.parts.pop().unwrap().is_ok());
+    // Вибраного більше немає, а програвач чекає: відповідь мусить бути.
+    bench.files.read(5, Tape::Outside(0), 0, PART);
+    let log = bench.ask(FileAsk::Unpick);
+    assert_eq!(log, ["part 5 0", "close"]);
+    assert_eq!(bench.parts.pop(), Some(Err(FileTrouble::Cancelled)));
 }
 
 #[test]
@@ -1749,7 +1979,8 @@ fn a_video_that_cannot_be_built_is_a_file() {
     bench
         .files
         .outcome(number, Outcome::Failed(Trouble::Changed));
-    assert_eq!(bench.run(), ["no cover", "close", "not picked Changed"]);
+    let log = bench.run();
+    assert_eq!(log, ["part 1 0", "no cover", "close", "not picked Changed"]);
 }
 
 #[test]
@@ -1805,7 +2036,7 @@ fn lies_about_the_length_are_noticed() {
     };
     bench.shelf.insert(5, (true, false, false, None));
     bench.files.ask(show(5), 0);
-    bench.files.turn(true, true);
+    bench.files.turn(true, Some(LoadRules::default()));
     // Знайшли на повний шматок, а сервер віддав половину.
     let mut half = false;
     while let Some(what) = bench.files.next() {
@@ -1814,7 +2045,7 @@ fn lies_about_the_length_are_noticed() {
             half = true;
         }
         bench.perform(what);
-        bench.files.turn(true, true);
+        bench.files.turn(true, Some(LoadRules::default()));
     }
     assert_eq!(bench.log, ["get 0", "no picture Message Changed"]);
 }

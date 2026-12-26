@@ -58,10 +58,14 @@ use std::io::{self, BufRead, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use server::Server;
 
 type Shared = Arc<Mutex<Server>>;
+
+/// Як часто дивитись, чи не настав час відкладеного.
+const TICK: Duration = Duration::from_millis(50);
 
 fn main() -> ExitCode {
     match serve() {
@@ -81,6 +85,13 @@ fn serve() -> io::Result<()> {
         for stream in listener.incoming().flatten() {
             let server = Arc::clone(&server);
             std::thread::spawn(move || wire::Connection::new(stream, server).run());
+        }
+    });
+    let clock = Arc::clone(&commands);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(TICK);
+            lock(&clock).tick();
         }
     });
     for line in io::stdin().lock().lines() {

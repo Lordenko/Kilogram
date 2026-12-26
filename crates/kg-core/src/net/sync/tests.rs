@@ -177,6 +177,7 @@ fn letter(random: i64, chat: i64) -> Outgoing {
         album: None,
         forward: None,
         quiet: false,
+        later: 0,
     }
 }
 
@@ -1174,6 +1175,43 @@ fn an_album_goes_as_one_request() {
     assert!(sync.works.is_empty());
 }
 
+/// Файл відкладено — час каже запит, і в альбому він один. Поки файл ішов, час минув — надсилаємо
+/// одразу: минулого сервер не бере.
+#[test]
+fn a_postponed_file_names_its_time() {
+    let far = i32::MAX - 5;
+    for (later, said) in [
+        (far, Some(far)),
+        (kg_ipc::WHEN_ONLINE, Some(kg_ipc::WHEN_ONLINE)),
+        (1000, None),
+        (0, None),
+    ] {
+        let mut sync = settled(known());
+        let out = Outgoing {
+            later,
+            ..parcel(1, Content::File)
+        };
+        sync.add(Work::Send(out));
+        let (random, file) = (1, FILE);
+        sync.add(Work::Uploaded { random, file });
+        let (_, body) = is_work(sync.next());
+        let request = functions::messages::SendMedia::from_bytes(&body[4..]).unwrap();
+        assert_eq!(request.schedule_date, said);
+
+        let mut sync = settled(known());
+        for random in 1..=2 {
+            sync.add(Work::Send(Outgoing {
+                later,
+                ..album_part(random)
+            }));
+        }
+        take_parts(&mut sync, &[1, 2]);
+        let (_, body) = sync.next().unwrap();
+        let request = functions::messages::SendMultiMedia::from_bytes(&body[4..]).unwrap();
+        assert_eq!(request.schedule_date, said);
+    }
+}
+
 /// Оформлення підпису йде з ним, а чернетки альбом не чіпає: поки йшли файли, могли набрати нову.
 #[test]
 fn a_caption_of_an_album_keeps_its_look() {
@@ -1337,11 +1375,16 @@ fn a_video_is_sent_as_a_video() {
 /// Що одноразове, сервер знає про кожен вид, і кожен лишається собою.
 #[test]
 fn one_time_media_keep_their_kind() {
-    for sides in [(4, 3), (0, 0)] {
+    for (content, sides, wave, round) in [
+        (Content::OneTime, (4, 3), 0, false),
+        (Content::OneTime, (0, 0), 63, false),
+        (Content::OneTime, (384, 384), 63, true),
+        (Content::VideoNote, (384, 384), 63, true),
+    ] {
         let mut sync = settled(known());
-        let mut new = parcel(1, Content::OneTime);
+        let mut new = parcel(1, content);
         let load = new.load.as_mut().unwrap();
-        (load.length, load.sides) = (7, sides);
+        (load.length, load.sides, load.wave) = (7, sides, vec![1; wave]);
         sync.add(Work::Send(new));
         let (random, file) = (1, FILE);
         sync.add(Work::Uploaded { random, file });
@@ -1349,8 +1392,15 @@ fn one_time_media_keep_their_kind() {
         let enums::InputMedia::UploadedDocument(sent) = sent_media(&body) else {
             panic!("not a document");
         };
-        assert_eq!(sent.ttl_seconds, Some(10));
-        let video = matches!(sent.attributes[0], enums::DocumentAttribute::Video(_));
+        assert_eq!(sent.ttl_seconds.is_some(), content == Content::OneTime);
+        let video = match &sent.attributes[0] {
+            enums::DocumentAttribute::Video(video) => {
+                assert_eq!(video.round_message, round);
+                assert_eq!(sent.nosound_video, !round);
+                true
+            }
+            _ => false,
+        };
         assert_eq!(video, sides.0 > 0);
         assert_eq!(sent.mime_type == "audio/ogg", !video);
     }

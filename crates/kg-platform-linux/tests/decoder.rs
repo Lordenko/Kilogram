@@ -9,7 +9,10 @@ mod linux {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use kg_platform_linux::{Child, Decode, channel, decode, feed};
+    use kg_platform_linux::{
+        Child, Decode, Picture, ROUND_SIDE, SongSort, TAPE_RATE, TAPE_SOUND, channel, decode, feed,
+        tape_frame, tape_head, tape_sound,
+    };
 
     /// Готує взірець тим самим FFmpeg, але без пісочниці.
     fn made(arguments: &str) -> Vec<u8> {
@@ -20,6 +23,24 @@ mod linux {
             .stderr(Stdio::inherit())
             .output()
             .unwrap();
+        assert!(made.status.success(), "{arguments}");
+        made.stdout
+    }
+
+    /// Те саме, але з чогось.
+    fn made_from(input: &[u8], arguments: &str) -> Vec<u8> {
+        let mut child = Command::new("/usr/bin/ffmpeg")
+            .args("-nostdin -v error".split(' '))
+            .args(arguments.split(' '))
+            .arg("pipe:1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut to, input) = (child.stdin.take().unwrap(), input.to_vec());
+        let writer = std::thread::spawn(move || to.write_all(&input));
+        let made = child.wait_with_output().unwrap();
+        writer.join().unwrap().unwrap();
         assert!(made.status.success(), "{arguments}");
         made.stdout
     }
@@ -36,6 +57,62 @@ mod linux {
         (out, child.wait().unwrap().success())
     }
 
+    /// Музика кожного виду, який граємо: стерео, з обкладинкою всередині, від початку й від
+    /// середини. Чужого контейнера декодер не бере, хоч би що в ньому було.
+    fn songs() {
+        let tone = "-f lavfi -i sine=frequency=440:duration=3:sample_rate=44100 -ac 2";
+        let left = "-f lavfi -i aevalsrc=0.5*sin(2764*t)|0:d=3:s=44100";
+        let song = |sort, from| Decode::Song {
+            sort,
+            from: Duration::from_millis(from),
+            jump: false,
+        };
+        // Стерео 16 біт 48 кГц: 192 байти на мілісекунду.
+        let ms = |sound: &[u8]| sound.len() / 192;
+        for (sort, how) in [
+            (SongSort::Mp3, "-c:a libmp3lame -id3v2_version 0 -f mp3"),
+            (SongSort::Aac, "-c:a aac -f adts"),
+            (SongSort::Flac, "-c:a flac -f flac"),
+            (SongSort::Ogg, "-c:a libopus -f ogg"),
+            (SongSort::Ogg, "-c:a libvorbis -f ogg"),
+            (SongSort::Wav, "-c:a pcm_s16le -f wav"),
+            (SongSort::Wav, "-c:a pcm_s24le -f wav"),
+        ] {
+            let file = made(&format!("{tone} {how}"));
+            let (sound, fine) = done(song(sort, 0), &file);
+            assert!(fine && loudest(&sound) > 1000, "{how}");
+            near(ms(&sound), 3000);
+            let (rest, fine) = done(song(sort, 2000), &file);
+            assert!(fine, "{how}");
+            near(ms(&rest), 1000);
+        }
+        // Канали не переплутано й не зведено в один.
+        let (sound, _) = done(
+            song(SongSort::Flac, 0),
+            &made(&format!("{left} -c:a flac -f flac")),
+        );
+        let side = |skip: usize| {
+            let samples = sound.as_chunks::<2>().0.iter().skip(skip).step_by(2);
+            let samples = samples.map(|sample| i16::from_le_bytes(*sample).unsigned_abs());
+            samples.max().unwrap()
+        };
+        assert!(side(0) > 10_000 && side(1) < 10, "{} {}", side(0), side(1));
+        println!("ok  song");
+
+        let art = "-f lavfi -i color=red:s=64x64:d=1:r=1 -map 0:a -map 1:v -c:v mjpeg \
+                   -disposition:v attached_pic";
+        let covered = made(&format!("{tone} {art} -c:a flac -f flac"));
+        let (sound, fine) = done(song(SongSort::Flac, 0), &covered);
+        assert!(fine);
+        near(ms(&sound), 3000);
+        // Чужий контейнер і чужий кодек у своєму.
+        let vorbis = made(&format!("{tone} -c:a libvorbis -f ogg"));
+        assert!(done(song(SongSort::Mp3, 0), &vorbis).0.is_empty());
+        let speex = made(&format!("{tone} -c:a adpcm_ms -f wav"));
+        assert!(done(song(SongSort::Wav, 0), &speex).0.is_empty());
+        println!("ok  song with a picture, and what is not one");
+    }
+
     /// Межа дампа, яку бачить дочірній.
     fn core_limit() -> String {
         let (input, _keep) = channel().unwrap();
@@ -48,6 +125,30 @@ mod linux {
             .find_map(|line| line.strip_prefix("Max core file size"));
         let words: Vec<_> = line.unwrap().split_whitespace().take(2).collect();
         words.join(" ")
+    }
+
+    /// Секунда з камери: зліва темно, справа світло, а посередині квадрата — межа. Далі йдуть краї,
+    /// яких у кружечку немає.
+    fn tape(frames: u32) -> Vec<u8> {
+        let picture = Picture {
+            width: 640,
+            height: 480,
+            turn: 0,
+        };
+        let line: Vec<u8> = (0..640).map(|x| if x < 320 { 40 } else { 200 }).collect();
+        let mut frame = line.repeat(480);
+        frame.resize(640 * 480 * 3 / 2, 128);
+        let mut all = tape_head(picture).unwrap();
+        for _ in 0..frames {
+            all.extend(tape_frame(frame.len()));
+            all.extend(&frame);
+            all.extend(tape_sound());
+            all.extend((0..TAPE_SOUND / 2).flat_map(|n| {
+                let loud = if n % 100 < 50 { 6000_i16 } else { -6000 };
+                loud.to_le_bytes()
+            }));
+        }
+        all
     }
 
     fn voice(from: u64, tempo: u16) -> Decode {
@@ -165,6 +266,7 @@ mod linux {
         near(length(&done(voice(0, 200), &ogg).0), 1000);
         near(length(&done(voice(0, 150), &ogg).0), 1333);
         println!("ok  voice");
+        songs();
 
         // Записане читається назад, і версії декодера, тобто системи, у ньому немає.
         let (again, to) = channel().unwrap();
@@ -178,6 +280,29 @@ mod linux {
         let version = |w: &[u8]| w.starts_with(b"Lav") && w[4].is_ascii_digit();
         assert!(!own.windows(5).any(version));
         println!("ok  record");
+
+        // Кружечок: FFmpeg читає складене ядром і про себе в ньому не пише.
+        let (flv, fine) = done(Decode::Round, &tape(TAPE_RATE));
+        assert!(fine && flv.starts_with(b"FLV") && !flv.windows(5).any(version));
+        let (still, fine) = done(Decode::Still, &tape(1));
+        assert!(fine && still.starts_with(&[0xff, 0xd8]) && still.ends_with(&[0xff, 0xd9]));
+        assert!(!still.windows(5).any(version));
+        let own = made_from(
+            &flv,
+            "-f flv -i pipe:0 -fps_mode passthrough -f rawvideo -pix_fmt gray",
+        );
+        let side = usize::from(ROUND_SIDE);
+        assert_eq!(own.len(), side * side * 25);
+        assert!(
+            own[10] < 60 && own[side - 10] > 180,
+            "{} {}",
+            own[10],
+            own[side - 10]
+        );
+        let own = made_from(&flv, "-f flv -i pipe:0 -f s16le -ac 1 -ar 48000");
+        near(length(&own), 1000);
+        assert!(loudest(&own) > 3000);
+        println!("ok  round");
 
         // Ліва половина прозора: альфа доходить, а розмір кадру — той, якого просили.
         let clear = "-f lavfi -i color=red@0.0:s=200x120:r=30:d=1,format=yuva420p";

@@ -186,6 +186,7 @@ final List<AppAction<MessageScope>> messageActs = <AppAction<MessageScope>>[
         of.chat.attachment.file == null &&
         switch (of.file?.kind) {
           MediaKind.file ||
+          MediaKind.music ||
           MediaKind.picture ||
           MediaKind.video ||
           MediaKind.gif => true,

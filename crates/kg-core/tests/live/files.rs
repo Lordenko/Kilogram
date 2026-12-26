@@ -128,6 +128,8 @@ pub fn run(base: &Path) {
     let mut session = leaving(&world, &core, session);
     sending(&mut world, &mut session);
     let mut session = albums(&mut world, &core, session);
+    postponed(&mut world, &mut session);
+    let mut session = postponed_over_a_lock(&mut world, &core, session);
     cache(&mut world, &mut session);
     once(&mut world, &core, &mut session);
     let session = secret(&mut world, &core, session);
@@ -206,6 +208,104 @@ fn saving(world: &mut World, session: &mut Stub) {
         std::thread::sleep(Duration::from_millis(5));
     }
     session.wait_online();
+}
+
+fn in_seconds(seconds: u64) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_secs() + seconds
+}
+
+/// Відкладений файл лежить на сервері до свого часу, а в розмові його доти немає.
+fn postponed(world: &mut World, session: &mut Stub) {
+    let bytes = jpeg(20, 300_000);
+    let path = world.write("потім.jpg", &bytes);
+    session.say(&format!("later {PERSON}"));
+    session.wait_for(&[&format!("later {PERSON} false 0")], LIMIT);
+    world.server.said();
+
+    world.pick_photo(session, &path);
+    let date = in_seconds(6);
+    session.say(&format!("postpone-picked {PERSON} {date} вчасно"));
+    // Доки файл іде на сервер, він уже в переліку, але під своїм номером.
+    let waiting = session.wait_for(&["postponed ", "message "], LIMIT);
+    assert!(waiting.starts_with("postponed -"), "{waiting}");
+    world.server.expect(&format!("postponed {PERSON} 1 вчасно"));
+    let held = loop {
+        let line = session.wait_for(&["postponed ", "message "], LIMIT);
+        assert!(line.starts_with("postponed "), "{line}");
+        if !line.starts_with("postponed -") {
+            break line;
+        }
+    };
+    assert_eq!(held, format!("postponed 1 {date} вчасно"));
+    world.server.expect(&format!("in-time {PERSON} "));
+    assert!(in_seconds(0) >= date, "it was sent too early");
+    // Порядок двох новин нічого не значить.
+    let gone = format!("later {PERSON} false 0");
+    let (mut left, mut came) = (false, None);
+    while !left || came.is_none() {
+        let line = session.wait_for(&[&gone, "message "], LIMIT);
+        if line == gone {
+            left = true;
+        } else {
+            came = Some(message(&line));
+        }
+    }
+    let (id, _, delivery, text) = came.unwrap();
+    assert!(id > 0 && (delivery.as_str(), text.as_str()) == ("Sent", "вчасно"));
+    show(session, id, &bytes);
+
+    // «Щойно буде в мережі».
+    world.pick_photo(session, &path);
+    let online = kg_ipc::WHEN_ONLINE;
+    session.say(&format!("postpone-picked {PERSON} {online} побачиш"));
+    session.wait_for(&[&format!("postponed 2 {online} побачиш")], LIMIT);
+    world.server.say(&format!("online {PERSON} 300"));
+    world.server.expect(&format!("in-time {PERSON} "));
+    let (id, _, _, text) = next_message(session);
+    assert!(id > 0 && text == "побачиш");
+}
+
+/// Блокування посеред вивантаження відкладеного не губить, а до чату не додає: він іде з часом.
+fn postponed_over_a_lock(world: &mut World, core: &Core, mut session: Stub) -> Stub {
+    let paths = [("п'яте.jpg", 21), ("шосте.jpg", 22)].map(|(name, seed)| {
+        let bytes = jpeg(seed, 400_000);
+        world.write(name, &bytes)
+    });
+    session.say("pick many");
+    world.choose_all("OpenFile", &[&paths[0], &paths[1]]);
+    for (place, path) in paths.iter().enumerate() {
+        session.wait_for(&[&format!("picked {place}/2 ")], LIMIT);
+        session.say(&format!("as-photo {place} {path}"));
+    }
+    world.server.said();
+    world.server.say("mute on");
+    let date = in_seconds(3600);
+    session.say(&format!("postpone-picked {PERSON} {date} альбом згодом"));
+    world.server.expect("took ");
+    let screen = lock_online(core, session);
+    core.assert_clean("a postponed album in flight");
+    core.assert_files_clean();
+    world.server.say("mute off");
+    world.server.say("drop");
+    let mut session = unlock(core, screen, 0);
+    session.say(&format!("later {PERSON}"));
+    world.server.expect("album 2");
+    // Двоє в переліку й доти, доки їх не взяв сервер, але під своїми номерами.
+    for id in [3, 4] {
+        session.wait_for(&[&format!("postponed {id} ")], LIMIT);
+    }
+    for id in [3, 4] {
+        session.say(&format!("drop-later {PERSON} {id}"));
+        world
+            .server
+            .expect(&format!("dropped-later {PERSON} [{id}]"));
+    }
+    session.wait_for(&[&format!("later {PERSON} false 0")], LIMIT);
+    session.say("later 0");
+    session.say(&format!("open {PERSON} 0"));
+    session.wait_for(&["history "], LIMIT);
+    session
 }
 
 /// Вибране доходить до сервера байт у байт: мале, велике (інший запит) і фото.

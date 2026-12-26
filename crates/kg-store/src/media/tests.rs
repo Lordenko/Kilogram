@@ -438,6 +438,7 @@ fn outgoing(random: i64, media: MediaId, size: u64) -> Outgoing {
         }),
         album: Some(-2),
         quiet: false,
+        later: 0,
     }
 }
 

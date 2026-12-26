@@ -1847,6 +1847,31 @@ Gtk.main()
 """
 
 
+def throw(app, desktop, path, name):
+    """Перетягує файл у вікно з чужої програми: діалогу вибору тут немає."""
+    shots = app.shots
+    (shots / "drag.py").write_text(DRAGGED)
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_RUNTIME_DIR") if k in os.environ}
+    env |= {"WAYLAND_DISPLAY": desktop.display, "GDK_BACKEND": "wayland", "GTK_USE_PORTAL": "0"}
+    with open(shots / "drag.log", "wb") as log:
+        source = subprocess.Popen(["python3", shots / "drag.py", f"file://{path}"], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    try:
+        wait("чуже вікно", lambda: len(json.loads(desktop.hypr("-j", "clients"))) == 2)
+        pause(1)
+        desktop.mouse.drag((1400, 500), (500, 500))
+        # Перетягування починає чужа програма, і доки вона просила, миша вже спинилась: вікно під
+        # нею чує про нього лише з рухом.
+        desktop.mouse.to(400, 500)
+        pause(0.5)
+        app.shot(name)
+        desktop.mouse.drop()
+        assert source.wait(10) == 0, "чужа програма не дочекалась кінця перетягування"
+    finally:
+        source.kill()
+    pause(1.5)
+
+
 def panel(app, desktop, server, sound, report):
     """Стікери, GIF і емодзі з панелі, картинка з буфера, файл із чужого вікна, перегляд."""
     shots = app.shots
@@ -1929,22 +1954,7 @@ def panel(app, desktop, server, sound, report):
     server.expect("covered 5 ")
     print("буфер: картинку вставлено й надіслано під спойлером")
 
-    (shots / "drag.py").write_text(DRAGGED)
-    env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_RUNTIME_DIR") if k in os.environ}
-    env |= {"WAYLAND_DISPLAY": desktop.display, "GDK_BACKEND": "wayland", "GTK_USE_PORTAL": "0"}
-    with open(shots / "drag.log", "wb") as log:
-        source = subprocess.Popen(["python3", shots / "drag.py", f"file://{dropped}"], env=env,
-                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-    try:
-        wait("чуже вікно", lambda: len(json.loads(desktop.hypr("-j", "clients"))) == 2)
-        pause(1)
-        mouse.drag((1400, 500), (400, 500))
-        app.shot("n8-over")
-        mouse.drop()
-        assert source.wait(10) == 0, "чужа програма не дочекалась кінця перетягування"
-    finally:
-        source.kill()
-    pause(1.5)
+    throw(app, desktop, dropped, "n8-over")
     app.shot("n9-dropped")
     mouse.click(1835, 993)
     server.expect("sent 5 ")
@@ -2012,6 +2022,182 @@ def panel(app, desktop, server, sound, report):
     app.shot("n16-locked")
     assert not helpers(app) and not sound.plays(), "відео грає після блокування"
     report("ядро після блокування посеред відео й вкладення", app.leaks())
+    app.unlock()
+
+
+def studio(app, desktop, server, sound, bus, report):
+    """Редактор фото, обрізання відео, відкладений файл, кружечок і музика з медіаклавішами."""
+    shots, mouse = app.shots, desktop.mouse
+
+    def camera():
+        """Процес камери, який запустило ядро."""
+        for stat in pathlib.Path("/proc").glob("[0-9]*/stat"):
+            try:
+                pid, rest = stat.read_text().split(" (", 1)
+            except OSError:
+                continue
+            name, rest = rest.rsplit(")", 1)
+            if name == "kilogram-camera" and int(rest.split()[1]) == app.core.pid:
+                return int(pid)
+        return None
+
+    def panels(*command):
+        """Те, що каже й бачить інша програма на шині сеансу."""
+        return subprocess.run(["busctl", f"--address=unix:path={bus}", *command], capture_output=True, text=True)
+
+    def played():
+        """Властивості програвача; порожньо — його на шині немає."""
+        return panels("call", "org.mpris.MediaPlayer2.kilogram", "/org/mpris/MediaPlayer2",
+                      "org.freedesktop.DBus.Properties", "GetAll", "s", "org.mpris.MediaPlayer2.Player").stdout
+
+    def press(key):
+        done = panels("call", "org.mpris.MediaPlayer2.kilogram", "/org/mpris/MediaPlayer2",
+                      "org.mpris.MediaPlayer2.Player", key)
+        assert done.returncode == 0, done.stderr
+
+    enter(app, server)
+    # Фото з буфера: обрізати кут, провести риску, написати й повернути.
+    pasted = shots / "paste.png"
+    picture(pasted, "orange", NOTE)
+    desktop.copy_file(pasted, "image/png")
+    mouse.click(1000, 993)
+    app.keys("v", mods="CTRL")
+    pause(1.5)
+    mouse.click(1726, 770)
+    pause(1)
+    app.shot("s1-editor")
+    mouse.drag((1522, 874), (1300, 700))
+    mouse.drop()
+    pause(0.5)
+    app.shot("s2-cropped")
+    mouse.click(710, 958)
+    mouse.drag((800, 400), (1100, 500))
+    mouse.drop()
+    mouse.click(854, 958)
+    mouse.click(960, 846)
+    app.keys(*NOTE)
+    pause(0.5)
+    app.shot("s3-written")
+    mouse.click(979, 958)
+    pause(0.5)
+    app.shot("s4-turned")
+    mouse.click(1380, 958)
+    pause(1.5)
+    app.shot("s5-ready")
+    server.said("")
+    mouse.click(1835, 993)
+    sent = server.expect("media ")
+    assert sent.startswith("photo "), f"пішло не фото: {sent}"
+    pause(1.5)
+    app.shot("s6-sent")
+    print("редактор: фото обрізано, підписано й надіслано")
+
+    # Те саме, але відкладене, доки людини немає в мережі.
+    desktop.copy_file(pasted, "image/png")
+    mouse.click(1000, 993)
+    app.keys("v", mods="CTRL")
+    pause(1.5)
+    app.click(*((at - 42) / 2 for at in (1835, 993)), RIGHT_BUTTON)
+    pause(0.5)
+    app.shot("s7-send-menu")
+    mouse.click(1729, 896)
+    pause(1)
+    app.shot("s8-later")
+    mouse.click(998, 404)
+    server.expect("postponed 5 ")
+    pause(1)
+    app.shot("s9-waits")
+    server.say("online 5 300")
+    server.expect("in-time 5 ")
+    pause(1)
+    app.keys("esc")
+    pause(0.5)
+    print("відкладене: фото пішло, щойно людина з'явилась у мережі")
+
+    film = shots / "film.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=8",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=8", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+use_metadata_tags", "-metadata",
+                    "comment=" + " ".join([NOTE] * 3000), film], check=True, stdin=subprocess.DEVNULL)
+    throw(app, desktop, film, "s10-over")
+    pause(1)
+    app.shot("s11-film")
+    mouse.click(1726, 770)
+    pause(2)
+    app.shot("s12-trimmer")
+    # Правий кінець — на половину: лишається менше за пів відео.
+    mouse.drag((1455, 725), (960, 725))
+    mouse.drop()
+    pause(1.5)
+    app.shot("s13-trimmed")
+    mouse.click(1262, 958)
+    pause(1)
+    server.said("")
+    mouse.click(1835, 993)
+    sent = server.expect("media ")
+    assert sent.startswith("video ") and int(sent.split()[1]) < film.stat().st_size * 2 // 3, f"не обрізано: {sent}"
+    pause(1.5)
+    app.shot("s14-film-sent")
+    print("відео: обрізано й надіслано")
+
+    # Кружечок: з меню кнопки запису; далі вона сама показує камеру.
+    app.click(*((at - 42) / 2 for at in (1835, 993)), RIGHT_BUTTON)
+    pause(0.5)
+    app.shot("s15-record-menu")
+    mouse.click(1704, 896)
+    wait("камера", camera)
+    wait("мікрофон", sound.listens)
+    pause(2)
+    assert moving(app, "s16-lens"), "камеру не видно"
+    server.said("")
+    # «Надіслати» — у рядку запису: кнопка в полі тим часом спить.
+    mouse.click(1820, 823)
+    sent = server.expect("media ")
+    assert sent.startswith("round "), f"пішов не кружечок: {sent}"
+    wait("камеру вимкнено", lambda: camera() is None)
+    pause(2)
+    app.shot("s17-round")
+    print("кружечок: записано й надіслано")
+
+    title = " ".join([NOTE] * 4)
+    for number, seconds in ((1, 4), (2, 60)):
+        song = made(shots / f"song{number}.mp3", f"-f lavfi -i sine=frequency=440:duration={seconds} -c:a libmp3lame")
+        server.say(f"special 5 2 audio/mpeg song:{title.replace(' ', '_')}_{number}:{seconds} {song}")
+        time.sleep(1)
+    pause(1)
+    app.shot("s18-songs")
+    mouse.click(762, 710)
+    wait("звук пісні", sound.plays)
+    pause(1)
+    app.shot("s19-plays")
+    # Чотири секунди минуть, і далі грає друга — сама.
+    pause(4)
+    mouse.click(1742, 82)
+    pause(0.5)
+    app.shot("s20-queue")
+    assert sound.plays(), "друга пісня сама не почалась"
+    seen = played()
+    assert "Playing" in seen and "NoTrack" in seen, f"на шині: {seen}"
+    assert NOTE not in seen and "xesam" not in seen, "назва пісні на шині"
+    press("PlayPause")
+    wait("тиша", lambda: not sound.plays())
+    assert "Paused" in played(), "шина не знає про паузу"
+    press("PlayPause")
+    wait("звук після паузи", sound.plays)
+    print("музика: черга йде сама, медіаклавіша спиняє, назви на шині немає")
+
+    # Блокування посеред кружечка: знятого й назви пісні немає ніде.
+    assert app.leaks(), "пошук не бачить назви пісні"
+    mouse.click(1835, 993)
+    wait("камера", camera)
+    pause(1.5)
+    app.shot("s21-before")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_screen()
+    app.shot("s22-locked")
+    assert camera() is None and not helpers(app) and not sound.listens(), "запис іде після блокування"
+    assert not played(), "програвач лишився на шині після блокування"
+    report("ядро після блокування посеред кружечка", app.leaks())
     app.unlock()
 
 
@@ -2171,6 +2357,7 @@ def main():
     parser.add_argument("--acts", action="store_true", help="дії над повідомленнями й чатами; збірка розробника")
     parser.add_argument("--focus", action="store_true", help="повідомлення у фокусі; збірка розробника")
     parser.add_argument("--panel", action="store_true", help="стікери, вкладення й перегляд; збірка розробника")
+    parser.add_argument("--studio", action="store_true", help="редактор, кружечок і музика; збірка розробника")
     parser.add_argument("--looks", action="store_true", help="вигляд і рух чату; збірка розробника")
     options = parser.parse_args()
     release, shots = options.release, options.shots.resolve()
@@ -2191,7 +2378,7 @@ def main():
 
     begin = time.time()
     talks = options.chats or options.accounts or options.design or options.calls or options.notes
-    heard = options.media or options.films or options.panel
+    heard = options.media or options.films or options.panel or options.studio
     talks = talks or heard or options.acts or options.focus or options.looks
     server = Server(shots / "server.txt", options.calls) if talks else None
     desktop, app, room, notices, run, sound, more = Desktop(shots), None, None, None, None, None, {}
@@ -2209,7 +2396,9 @@ def main():
     try:
         if heard:
             sound = Sound(run)
-        if options.notes:
+        if options.studio:
+            more["KG_DEV_DRAWN_CAMERA"] = "1"
+        if options.notes or options.studio:
             notices = Notices(desktop)
             more["KG_DEV_SESSION_BUS"] = str(notices.socket)
         app = App(shots, desktop, release, **more)
@@ -2260,6 +2449,8 @@ def main():
             focused(app, desktop, server, report)
         elif options.panel:
             panel(app, desktop, server, sound, report)
+        elif options.studio:
+            studio(app, desktop, server, sound, notices.socket, report)
         elif options.looks:
             looks(app, server, report)
         elif server:

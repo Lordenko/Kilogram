@@ -1037,6 +1037,7 @@ impl Book {
                     bare: bare.code(),
                 }),
                 quiet: false,
+                later: 0,
             });
         }
         let mut queue = Vec::with_capacity(picked.len().saturating_mul(rooms.len()));

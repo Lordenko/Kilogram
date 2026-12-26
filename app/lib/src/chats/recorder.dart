@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../calls/call_show.dart';
 import '../core/core_client.dart';
 
 enum RecordStage {
@@ -18,9 +19,18 @@ enum RecordStage {
   sending,
 }
 
-/// Запис голосового в цей чат. Звуку тут немає: він у ядрі, стиснутий і лише в пам'яті.
+/// Що пише кнопка запису. Як і в зразку, вибір лишається до закриття вікна.
+final class RecordMode {
+  bool round = false;
+}
+
+/// Запис голосового чи кружечка в цей чат. Звуку й знятого тут немає: вони в ядрі, стиснуті й лише в
+/// пам'яті, а себе людина бачить у `Texture`.
 class Recorder extends ChangeNotifier {
   Recorder(this._core, this._tell, {required this.onTurn});
+
+  /// Довшого кружечка не буває: `RECORD_ROUND_MS` у ядрі.
+  static const int roundSeconds = 60;
 
   /// Стільки останніх стовпчиків гучності вміщає панель.
   static const int levelsShown = 40;
@@ -32,6 +42,14 @@ class Recorder extends ChangeNotifier {
   final VoidCallback onTurn;
 
   RecordStage _stage = RecordStage.no;
+  late final CallScreen _lens = CallScreen('kilogram/round', notifyListeners);
+
+  /// Пишеться кружечок, а не голосове.
+  bool get isRound => _round;
+  bool _round = false;
+
+  /// Своя камера; `null` — кадрів ще або вже немає.
+  CallFrame? get frame => _lens.frame;
   int _at = 0;
   final List<int> _levels = <int>[];
 
@@ -67,11 +85,24 @@ class Recorder extends ChangeNotifier {
   /// Гучність, від давнішої.
   List<int> get levels => _levels;
 
-  void start() {
+  void start({bool round = false}) {
     if (!isOpen) {
       typed = false;
-      _core.recordVoice();
+      _round = round;
+      if (round) {
+        _core.studio.recordRound();
+      } else {
+        _core.recordVoice();
+      }
       _go(RecordStage.asking);
+    }
+  }
+
+  void sees(LensReady lens) {
+    final bool films =
+        _stage == RecordStage.asking || _stage == RecordStage.listening;
+    if (_round && films) {
+      _lens.sized(lens.width, lens.height);
     }
   }
 
@@ -131,6 +162,9 @@ class Recorder extends ChangeNotifier {
     final bool was = isOpen;
     _stage = stage;
     _asked &= canSend;
+    if (stage != RecordStage.asking && stage != RecordStage.listening) {
+      _lens.off();
+    }
     if (stage == RecordStage.no) {
       _at = 0;
       _once = false;
@@ -148,6 +182,7 @@ class Recorder extends ChangeNotifier {
     if (isOpen && _stage != RecordStage.sending) {
       _core.dropVoice();
     }
+    _lens.dispose();
     super.dispose();
   }
 }

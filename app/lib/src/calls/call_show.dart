@@ -18,8 +18,14 @@ class CallShow extends ChangeNotifier {
   static const Duration farewell = Duration(seconds: 4);
 
   final CoreClient _core;
-  late final CallScreen _theirs = CallScreen('theirs', notifyListeners);
-  late final CallScreen _ours = CallScreen('ours', notifyListeners);
+  late final CallScreen _theirs = CallScreen(
+    'kilogram/call/theirs',
+    notifyListeners,
+  );
+  late final CallScreen _ours = CallScreen(
+    'kilogram/call/ours',
+    notifyListeners,
+  );
 
   Call? _call;
 
@@ -161,10 +167,9 @@ class CallShow extends ChangeNotifier {
   }
 }
 
-/// Одна камера: коли кадри є, runner малює їх у `Texture`, повз купу Dart.
+/// Одна камера дзвінка чи кружечка: коли кадри є, runner малює їх у `Texture`, повз купу Dart.
 class CallScreen {
-  CallScreen(String whose, this._changed)
-    : channel = MethodChannel('kilogram/call/$whose');
+  CallScreen(String name, this._changed) : channel = MethodChannel(name);
 
   /// Відповідає runner: `linux/runner/bridge_texture.cc`.
   @visibleForTesting

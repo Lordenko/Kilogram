@@ -1,13 +1,15 @@
 //! Розкладка MP4: жодної паніки, а діапазони — лише в межах файла й не порожні. Перший байт: парний —
-//! усе, що після нього, як файл; непарний — справжнє відео з латками.
+//! усе, що після нього, як файл; непарний — справжнє відео з латками. Третє з них — FLV кружечка, яким
+//! його дає кодувальник.
 #![no_main]
 
-use kg_movie::{Finder, Movie, Next};
+use kg_movie::{Finder, Movie, Next, Outgoing};
 use libfuzzer_sys::fuzz_target;
 
-const SEEDS: [&[u8]; 2] = [
+const SEEDS: [&[u8]; 3] = [
     include_bytes!("../seeds/movies/late.mp4"),
     include_bytes!("../seeds/movies/early.mp4"),
+    include_bytes!("../seeds/movies/round.flv"),
 ];
 
 fn read(file: &[u8]) -> Option<Movie> {
@@ -25,6 +27,16 @@ fn read(file: &[u8]) -> Option<Movie> {
 }
 
 fn check(file: &[u8]) {
+    let song = kg_movie::song(file.to_vec(), 700);
+    assert!(song.is_none_or(|song| !song.bytes.is_empty()));
+    if file.starts_with(b"FLV") {
+        if let Some(round) = kg_movie::round(file, 384) {
+            // Зібране — справжнє відео, яке ми самі й покажемо.
+            let movie = read(&round).expect("a round is broken");
+            assert!(movie.has_video());
+        }
+        return;
+    }
     let Some(movie) = read(file) else {
         return;
     };
@@ -43,6 +55,17 @@ fn check(file: &[u8]) {
     let Some(out) = movie.outgoing() else {
         return;
     };
+    rebuilt(file, &out);
+    for part in [0..length / 2, length / 3..length, length / 2..u32::MAX] {
+        if let Some((cut, shown)) = movie.outgoing_part(&part) {
+            assert!(shown.start <= shown.end);
+            assert!(cut.size() <= out.size().map(|size| size + 4096));
+            rebuilt(file, &cut);
+        }
+    }
+}
+
+fn rebuilt(file: &[u8], out: &Outgoing) {
     assert!(out.feed.ranges.is_sorted_by(|one, next| one.end < next.start));
     let mut sent = out.feed.head.clone();
     for range in &out.feed.ranges {

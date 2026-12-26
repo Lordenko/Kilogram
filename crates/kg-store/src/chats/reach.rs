@@ -23,7 +23,7 @@ use super::{
 /// чатом.
 ///
 /// Збережена до неї історія кнопок і карток не має, тож перепитується частинами, як у міграції 9.
-pub(crate) const MIGRATION_18: &str = "\
+pub(crate) const MIGRATION_19: &str = "\
 CREATE TABLE tg_reach (
     space INTEGER NOT NULL,
     chat INTEGER NOT NULL,

@@ -23,6 +23,7 @@ fn out(random: i64) -> Outgoing {
         album: None,
         forward: None,
         quiet: false,
+        later: 0,
     }
 }
 

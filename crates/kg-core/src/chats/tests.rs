@@ -1174,6 +1174,7 @@ fn post(chat: i64, content: Content, text: &str) -> Ask {
         text: text.into(),
         once: None,
         quiet: false,
+        later: 0,
         marks: Vec::new(),
     };
     let parcels = vec![parcel(content, 1)];
@@ -1230,6 +1231,7 @@ fn picked_files_become_albums() {
                 text,
                 once: None,
                 quiet: false,
+                later: 0,
                 marks: bold.clone(),
             },
             parcels: parcels.collect(),
@@ -1370,7 +1372,8 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     assert_eq!(chats.snapshot().unwrap().drafts.len(), 1);
     let mut ask = post(PERSON, Content::OneTime, "підпис");
     if let Ask::Post { parcels, .. } = &mut ask {
-        parcels[0].letter.wave = vec![9; 63];
+        let letter = &mut parcels[0].letter;
+        (letter.wave, letter.cover) = (vec![9; 63], vec![8; 40]);
     }
     let answer = base.ask(ask);
     let chats = base.db.chats(1, base.ring.as_ref());
@@ -1382,10 +1385,11 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     };
     let load = out.load.as_ref().unwrap();
     assert!(empty.text.is_empty() && untold == [empty.clone()]);
-    // Серверу хвиля піде, а в базі, як і підпису, її немає.
-    assert_eq!(load.wave, [9; 63]);
+    // Серверу хвиля й кадр підуть, а в базі, як і підпису, їх немає.
+    assert!(load.wave == [9; 63] && load.cover == [8; 40]);
     assert!(kept.random == out.random && kept.text.is_empty());
-    assert!(kept.load.as_ref().unwrap().wave.is_empty());
+    let kept = kept.load.as_ref().unwrap();
+    assert!(kept.wave.is_empty() && kept.cover.is_empty());
     assert!(load.media.is_none() && load.seconds == 10);
     assert!(answer.once == Some((out.random, vec![1, 2, 3])));
     assert!(messages(&answer)[0].media.is_none());

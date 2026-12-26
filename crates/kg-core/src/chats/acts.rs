@@ -1047,6 +1047,7 @@ impl Book {
             album: None,
             forward: None,
             quiet: false,
+            later: 0,
         };
         let Some(queued) = db.enqueue(vec![out], now)? else {
             return refuse(ChatRefusal::TooMany);

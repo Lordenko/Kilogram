@@ -92,6 +92,11 @@ impl Movie {
     #[must_use]
     pub fn outgoing(&self) -> Option<Outgoing> {
         let (index, sides) = clean(&self.index)?;
+        self.assembled(index, sides)
+    }
+
+    /// Новий файл із байтів цього за вже чистим індексом.
+    pub(crate) fn assembled(&self, index: Vec<u8>, sides: (u16, u16)) -> Option<Outgoing> {
         let movie = Self::read(index, self.size).ok()?;
         let ranges = movie.spans()?;
         Some(Outgoing {
@@ -126,7 +131,7 @@ impl Movie {
 }
 
 /// Дописує коробку; її довжину видно, лише коли вміст уже є.
-fn put(
+pub(crate) fn put(
     out: &mut Vec<u8>,
     kind: &[u8; 4],
     fill: impl FnOnce(&mut Vec<u8>) -> Option<()>,
@@ -141,7 +146,7 @@ fn put(
     Some(())
 }
 
-fn copy(out: &mut Vec<u8>, kind: &[u8; 4], content: &[u8]) -> Option<()> {
+pub(crate) fn copy(out: &mut Vec<u8>, kind: &[u8; 4], content: &[u8]) -> Option<()> {
     put(out, kind, |out| {
         out.extend(content);
         Some(())
@@ -255,7 +260,7 @@ fn descriptor(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((*kind, content, rest))
 }
 
-fn described(kind: u8, content: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn described(kind: u8, content: &[u8]) -> Option<Vec<u8>> {
     let len = u32::try_from(content.len()).ok()?.to_be_bytes();
     // Довжина — по сім бітів; наші описи коротші за 128 байтів, інакше це не налаштування.
     let [0, 0, 0, len @ 0..=0x7f] = len else {
@@ -294,18 +299,18 @@ pub(crate) fn sound_setup(content: &[u8]) -> Option<Vec<u8>> {
     Some([&[0; 4], &*described(3, &stream)?].concat())
 }
 
-type Boxes = Vec<([u8; 4], Range<usize>)>;
+pub(crate) type Boxes = Vec<([u8; 4], Range<usize>)>;
 
-fn children(bytes: &[u8], boxes: &Boxes, kind: &[u8; 4]) -> Option<Boxes> {
+pub(crate) fn children(bytes: &[u8], boxes: &Boxes, kind: &[u8; 4]) -> Option<Boxes> {
     Some(inside(bytes, find(boxes, kind)?.clone()))
 }
 
-fn content<'a>(bytes: &'a [u8], boxes: &Boxes, kind: &[u8; 4]) -> Option<&'a [u8]> {
+pub(crate) fn content<'a>(bytes: &'a [u8], boxes: &Boxes, kind: &[u8; 4]) -> Option<&'a [u8]> {
     bytes.get(find(boxes, kind)?.clone())
 }
 
 /// Індекс лише з потрібного і сторони кадру.
-fn clean(index: &[u8]) -> Option<(Vec<u8>, (u16, u16))> {
+pub(crate) fn clean(index: &[u8]) -> Option<(Vec<u8>, (u16, u16))> {
     let whole = inside(index, 0..index.len());
     let all = children(index, &whole, b"moov")?;
     if find(&all, b"mvex").is_some() {

@@ -37,6 +37,7 @@ import 'main_menu.dart';
 import 'message_focus.dart';
 import 'notice_strip.dart';
 import 'once_view.dart';
+import 'photo_editor.dart';
 import 'photo_view.dart';
 import 'pick_bar.dart';
 import 'search_view.dart';
@@ -297,6 +298,14 @@ class _ChatsViewState extends State<ChatsView> {
           Positioned.fill(
             key: ValueKey<int>(open.chat),
             child: SecretKeyView(chat: open),
+          ),
+        if (open != null)
+          Positioned.fill(
+            key: ObjectKey(open.attachment),
+            child: PhotoEditor(
+              attachment: open.attachment,
+              films: widget.chats.films,
+            ),
           ),
         if (open != null)
           Positioned.fill(

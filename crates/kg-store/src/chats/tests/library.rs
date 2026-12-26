@@ -213,6 +213,7 @@ fn queued(chats: &mut Chats<'_>) {
         album: None,
         forward: None,
         quiet: true,
+        later: 0,
     };
     // Стікер іде повз поле вводу: набраного він не стирає.
     assert!(!out.is_typed());

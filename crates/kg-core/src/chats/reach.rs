@@ -747,6 +747,7 @@ impl Book {
             album: None,
             forward: None,
             quiet: false,
+            later: 0,
         };
         let mut answer = self.send(db, found.room, vec![out], stamp.now)?;
         if answer.works.is_empty() {
@@ -765,6 +766,10 @@ impl Book {
         room: Room,
         said: &[Outgoing],
     ) -> Result<Option<ToUi>, StoreError> {
+        // Відкладеного бот іще не чув.
+        if said.iter().all(|out| out.later != 0) {
+            return Ok(None);
+        }
         let Some(kept) = board_in(db, room)?.filter(|kept| !kept.used) else {
             return Ok(None);
         };

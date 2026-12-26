@@ -1,7 +1,7 @@
 //! Скільки коштує показати вже забрані фото: час від прохання до останнього байта в UI і скільки
 //! при цьому записано на диск (`AUDIT.md` D260), і чи справді вимикається автозавантаження (F450).
 
-use super::chats::{PERSON, Server, next_message, open_chat, wait_chats};
+use super::chats::{GROUP, PERSON, Server, next_message, open_chat, wait_chats};
 use super::*;
 
 /// Стільки фото вміщає екран.
@@ -96,6 +96,7 @@ pub fn run(base: &Path) {
     assert!(p95 < Duration::from_millis(300), "{p95:?}");
 
     off(&mut server, &mut session, &path);
+    rules(&mut server, &core, session, &path);
 }
 
 /// F450: без автозавантаження сервер не бачить жодного прохання, доки людина не натисне.
@@ -124,4 +125,38 @@ fn off(server: &mut Server, session: &mut Stub, path: &Path) {
     session.wait_for(&["autoload true"], LIMIT);
     session.say(&format!("show {PERSON} {id} full"));
     session.wait_for(&[&format!("picture Full {PERSON} {id} 600000")], LIMIT);
+}
+
+/// F390: у чатах із людьми — нічого без натиску, у групах — як і було. Правило переживає блокування,
+/// а загальний вимикач сильніший за нього.
+fn rules(server: &mut Server, core: &Core, mut session: Stub, path: &Path) {
+    let session_of = |session: &mut Stub, chat: i64, server: &mut Server| {
+        open_chat(session, chat, 60);
+        server.say(&format!("photo {chat} 2 2560x1920 {}", path.display()));
+        next_message(session).0
+    };
+    let refused = |session: &mut Stub, chat: i64, id: i64| {
+        session.say(&format!("show {chat} {id}"));
+        session.wait_for(&[&format!("no-picture Message {chat} {id} Off")], LIMIT);
+    };
+    session.say("loads nothing any 1");
+    let kept = "loads Nothing Any Mib1";
+    session.wait_for(&[kept], LIMIT);
+    let id = session_of(&mut session, PERSON, server);
+    refused(&mut session, PERSON, id);
+    let there = session_of(&mut session, GROUP, server);
+    session.say(&format!("show {GROUP} {there}"));
+    session.wait_for(&[&format!("picture Message {GROUP} {there} ")], LIMIT);
+
+    let screen = lock_online(core, session);
+    let mut session = unlock(core, screen, 0);
+    session.wait_for(&[kept], LIMIT);
+    open_chat(&mut session, PERSON, 60);
+    refused(&mut session, PERSON, id);
+    let next = session_of(&mut session, GROUP, server);
+    session.say("autoload off");
+    session.wait_for(&["autoload false"], LIMIT);
+    refused(&mut session, GROUP, next);
+    session.say(&format!("show {PERSON} {id} tap"));
+    session.wait_for(&[&format!("picture Message {PERSON} {id} ")], LIMIT);
 }

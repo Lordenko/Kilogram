@@ -44,7 +44,6 @@ class VoiceRow extends StatelessWidget {
     super.key,
   });
 
-  static const double _button = 44;
   static const double _wave = 200;
 
   final int chat;
@@ -62,6 +61,7 @@ class VoiceRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
     final Look look = Look.of(context);
     return ListenableBuilder(
       listenable: voices,
@@ -73,7 +73,13 @@ class VoiceRow extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           spacing: 12,
           children: <Widget>[
-            _playButton(context, look, on: on),
+            PlayButton(
+              on: on,
+              waiting: voices.isWaiting(chat, id),
+              tip: on ? l10n.voicePause : l10n.voicePlay,
+              onPressed: () => voices.toggle(chat, id),
+              tone: tone,
+            ),
             Flexible(
               child: SizedBox(
                 width: _wave,
@@ -128,40 +134,6 @@ class VoiceRow extends StatelessWidget {
     );
   }
 
-  Widget _playButton(BuildContext context, Look look, {required bool on}) {
-    final AppLocalizations l10n = AppLocalizations.of(context);
-    final Color fg = look.color(ColorRole.bubbleFileFg, tone);
-    return SizedBox.square(
-      dimension: _button,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: look.color(ColorRole.bubbleFileBg, tone),
-          shape: BoxShape.circle,
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: <Widget>[
-            if (voices.isWaiting(chat, id))
-              Positioned.fill(
-                child: ExcludeSemantics(
-                  child: Padding(
-                    padding: const EdgeInsets.all(3),
-                    child: CircularProgressIndicator(strokeWidth: 3, color: fg),
-                  ),
-                ),
-              ),
-            IconButton(
-              onPressed: () => voices.toggle(chat, id),
-              tooltip: on ? l10n.voicePause : l10n.voicePlay,
-              padding: EdgeInsets.zero,
-              icon: AppIconView(on ? AppIcon.pause : AppIcon.play, color: fg),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _speedButton(BuildContext context, Look look) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final String speed = l10n.voiceSpeed(voices.speed.times);
@@ -176,6 +148,61 @@ class VoiceRow extends StatelessWidget {
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         child: Text(speed),
+      ),
+    );
+  }
+}
+
+/// Кругла кнопка того, що звучить: «грати» чи «пауза», а доки звуку немає — ще й коло довкола.
+class PlayButton extends StatelessWidget {
+  const PlayButton({
+    required this.on,
+    required this.waiting,
+    required this.tip,
+    required this.onPressed,
+    this.tone = const Tone(),
+    super.key,
+  });
+
+  static const double _size = 44;
+
+  final bool on;
+  final bool waiting;
+  final String tip;
+  final VoidCallback onPressed;
+  final Tone tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    final Color fg = look.color(ColorRole.bubbleFileFg, tone);
+    return SizedBox.square(
+      dimension: _size,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: look.color(ColorRole.bubbleFileBg, tone),
+          shape: BoxShape.circle,
+        ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            if (waiting)
+              Positioned.fill(
+                child: ExcludeSemantics(
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: CircularProgressIndicator(strokeWidth: 3, color: fg),
+                  ),
+                ),
+              ),
+            IconButton(
+              onPressed: onPressed,
+              tooltip: tip,
+              padding: EdgeInsets.zero,
+              icon: AppIconView(on ? AppIcon.pause : AppIcon.play, color: fg),
+            ),
+          ],
+        ),
       ),
     );
   }

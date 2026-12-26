@@ -15,9 +15,10 @@ use kg_ipc::{
     ActAsk, FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX,
     PanelAsk, PictureOf, PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, SceneAsk, ToCore,
 };
-use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
+use kg_media::{Frame, Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
 use crate::api::scene::{SceneInfo, WallPhotoInfo};
+use crate::api::studio::PhotoEdit;
 use crate::api::{
     CacheInfo, CacheKind, CacheLimit, CacheShare, FaceInfo, FileTroubleWhy, FromCore, MovedInfo,
     MovingInfo, OnceInfo, PickedInfo, PickedLook, PictureInfo, PictureKind,
@@ -81,6 +82,14 @@ enum Job {
     },
     CloseOnce,
     Unpick,
+    /// Обкладинка вибраного відео вже не та: іде інша.
+    Uncover(u8),
+    /// Вибране фото великим — для редактора.
+    Origin(u8),
+    Edit {
+        place: u8,
+        edit: Option<PhotoEdit>,
+    },
     Send(Sending),
     Face {
         chat: i64,
@@ -114,6 +123,8 @@ pub(crate) struct Asked {
     pub(crate) hd: bool,
     pub(crate) quiet: bool,
     pub(crate) once: Option<OnceFor>,
+    /// Коли надіслати, Unix; 0 — одразу.
+    pub(crate) later: i32,
 }
 
 struct Label {
@@ -145,6 +156,7 @@ struct Sending {
     hd: bool,
     quiet: bool,
     once: Option<OnceFor>,
+    later: i32,
     /// [`UNPICKED`] на мить, коли людина натиснула «надіслати».
     unpicked: u64,
 }
@@ -169,6 +181,7 @@ impl Sending {
             hd: asked.hd,
             quiet: asked.quiet,
             once: asked.once,
+            later: asked.later,
             unpicked,
         }
     }
@@ -181,6 +194,7 @@ impl Sending {
                 reply,
                 once: self.once,
                 quiet: self.quiet,
+                later: self.later,
                 marks,
                 text,
             }),
@@ -217,6 +231,24 @@ struct Ready {
 impl Ready {
     fn shot(&self, hd: bool) -> &Shot {
         self.hd.as_ref().filter(|_| hd).unwrap_or(&self.usual)
+    }
+
+    /// Найбільше з того, що є, — знов пікселями.
+    fn open(&self) -> Result<Picture, MediaError> {
+        caught(|| kg_media::decode(&self.shot(true).jpeg, &Limits::RECEIVED))
+    }
+}
+
+/// Вибране фото: яким його взяли і яким воно стало в редакторі. Правиться завжди перше: інакше
+/// кожна правка стискала б фото ще раз, а «скинути» не було б до чого.
+struct Chosen {
+    origin: Ready,
+    edited: Option<Ready>,
+}
+
+impl Chosen {
+    fn into_ready(self) -> Ready {
+        self.edited.unwrap_or(self.origin)
     }
 }
 
@@ -303,6 +335,22 @@ pub(crate) fn unpick() {
     *unpicked = unpicked.wrapping_add(1);
     send(&ToCore::File(FileAsk::Unpick));
     job(Job::Unpick);
+}
+
+/// Від вибраного відео лишився інший відрізок: на старій обкладинці — кадр, якого людина, можливо,
+/// саме й позбулась. Доки нової немає, надіслати його не вийде.
+pub(crate) fn uncover(place: u8) {
+    job(Job::Uncover(place));
+}
+
+/// Просить вибране фото без правок і великим: його показує редактор.
+pub(crate) fn show_origin(place: u8) {
+    job(Job::Origin(place));
+}
+
+/// Змінює вибране фото; `None` — повертає, яким було.
+pub(crate) fn edit(place: u8, edit: Option<PhotoEdit>) {
+    job(Job::Edit { place, edit });
 }
 
 /// `false` — котрийсь підпис задовгий.
@@ -507,7 +555,7 @@ struct Worker {
     sink: StreamSink<FromCore>,
     /// Вибрані фото за місцем серед вибраного: чекають, доки їх надішлють. Стиснуті одразу: десять
     /// декодованих зайняли б чверть гігабайта.
-    picked: BTreeMap<u8, Ready>,
+    picked: BTreeMap<u8, Chosen>,
     /// Одноразове на екрані: чат, повідомлення, скільки секунд і до якого часу.
     shown: Option<Shown>,
 }
@@ -562,6 +610,11 @@ impl Worker {
                 }
             }
             Job::Unpick => self.picked.clear(),
+            Job::Uncover(place) => {
+                self.picked.remove(&place);
+            }
+            Job::Origin(place) => self.origin(place),
+            Job::Edit { place, edit } => self.edit(place, edit),
             Job::Face { chat, photo, bytes } => {
                 let face = face((chat, photo), &bytes);
                 self.tell(|event| event.face = Some(face));
@@ -578,7 +631,7 @@ impl Worker {
             Job::Send(sending) => {
                 let mut picked = std::mem::take(&mut self.picked);
                 let photos = sending.photos.iter();
-                let photos = photos.map(|place| Some((*place, picked.remove(place)?)));
+                let photos = photos.map(|place| Some((*place, picked.remove(place)?.into_ready())));
                 // Котрогось немає — не йде нічого: файлом замість фото пішли б і координати.
                 let Some(photos) = photos.collect::<Option<Vec<_>>>() else {
                     let (chat, id) = (sending.chat, 0);
@@ -685,24 +738,47 @@ impl Worker {
             }
             PictureOf::Message | PictureOf::Full => give(picture),
             PictureOf::Picked => {
-                let (long, short) = (
-                    picture.width().max(picture.height()),
-                    picture.width().min(picture.height()),
-                );
-                if long > short.saturating_mul(RATIO) {
-                    let why = FileTrouble::Unreadable;
-                    let none = no_picture(of, (chat, id), false, why);
-                    return self.tell(|event| event.picture = Some(none));
-                }
                 let place = u8::try_from(id).ok().zip(ready(&picture));
-                let Some((place, ready)) = place else {
+                let Some((place, origin)) = place else {
                     let none = no_picture(of, (chat, id), false, FileTrouble::Unreadable);
                     return self.tell(|event| event.picture = Some(none));
                 };
                 give(picture.fit(SMALL));
-                self.picked.insert(place, ready);
+                let edited = None;
+                self.picked.insert(place, Chosen { origin, edited });
             }
         }
+    }
+
+    /// Вибраного вже може й не бути: тоді немає й редактора.
+    fn origin(&self, place: u8) {
+        if let Some(chosen) = self.picked.get(&place) {
+            let mut info = match chosen.origin.open() {
+                Ok(picture) => pixels(PictureOf::Picked, (0, place.into()), true, picture),
+                Err(_) => {
+                    let why = FileTrouble::Unreadable;
+                    no_picture(PictureOf::Picked, (0, place.into()), true, why)
+                }
+            };
+            info.of = PictureKind::Origin;
+            self.tell(|event| event.picture = Some(info));
+        }
+    }
+
+    /// Не вийшло — фото лишається тим, чим було до цієї правки.
+    fn edit(&mut self, place: u8, edit: Option<PhotoEdit>) {
+        let Some(chosen) = self.picked.get_mut(&place) else {
+            return;
+        };
+        let key = (0, i64::from(place));
+        let info = match edited(&chosen.origin, edit) {
+            Some((edited, preview)) => {
+                chosen.edited = edited;
+                pixels(PictureOf::Picked, key, false, preview)
+            }
+            None => no_picture(PictureOf::Picked, key, false, FileTrouble::Unreadable),
+        };
+        self.tell(|event| event.picture = Some(info));
     }
 
     /// Час минув чи показати нічого.
@@ -761,8 +837,42 @@ const fn no_face(chat: i64, why: FileTrouble) -> FaceInfo {
     }
 }
 
-/// `None` — не стиснулось.
+/// Правлене фото й мініатюра з нього. Без правок — лише мініатюра.
+fn edited(origin: &Ready, edit: Option<PhotoEdit>) -> Option<(Option<Ready>, Picture)> {
+    let picture = origin.open().ok()?;
+    let Some(PhotoEdit {
+        flip,
+        quarters,
+        frame,
+        ink,
+    }) = edit
+    else {
+        return Some((None, picture.fit(SMALL)));
+    };
+    let frame = Frame {
+        left: frame.left,
+        top: frame.top,
+        width: frame.width,
+        height: frame.height,
+    };
+    let picture = caught(|| {
+        let mut picture = picture.turned(flip, quarters)?.cropped(frame)?;
+        match ink {
+            Some(ink) if !picture.inked(&ink) => Err(MediaError::Damaged),
+            _ => Ok(picture),
+        }
+    });
+    let picture = picture.ok()?;
+    let ready = ready(&picture)?;
+    Some((Some(ready), picture.fit(SMALL)))
+}
+
+/// `None` — не стиснулось чи надто довге для фото.
 fn ready(picture: &Picture) -> Option<Ready> {
+    let (width, height) = (picture.width(), picture.height());
+    if width.max(height) > width.min(height).saturating_mul(RATIO) {
+        return None;
+    }
     if picture.width().max(picture.height()) <= USUAL {
         let (usual, hd) = (compress(picture)?, None);
         return Some(Ready { usual, hd });
@@ -909,6 +1019,7 @@ pub(crate) const fn trouble(from: FileTrouble) -> FileTroubleWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::api::studio::FrameInfo;
 
     /// Звичайне фото — удвічі менше за HD, а маленьке не росте ні там, ні там.
     #[test]
@@ -942,6 +1053,7 @@ mod tests {
             hd: false,
             quiet: true,
             once: None,
+            later: 0,
         };
         let looks = vec![
             look(0, true, false, ""),
@@ -977,6 +1089,56 @@ mod tests {
             let info = face((5, 7), wrong);
             assert!(info.trouble.is_some() && info.rgba.is_empty());
         }
+    }
+
+    /// Правка починається з узятого, а не з попередньої правки, і лишає по собі лише те, що в рамці.
+    #[test]
+    fn an_edit_starts_from_the_photo_as_it_was() {
+        let halves = |x: usize| {
+            if x < 1000 {
+                [250, 0, 0, 255]
+            } else {
+                [0, 0, 250, 255]
+            }
+        };
+        let pixels = (0..1000 * 2000).flat_map(|n| halves(n % 2000)).collect();
+        let origin = ready(&Picture::from_frame(2000, 1000, pixels).unwrap()).unwrap();
+        let edit = |quarters, (left, top, width, height), ink| PhotoEdit {
+            flip: false,
+            quarters,
+            frame: FrameInfo {
+                left,
+                top,
+                width,
+                height,
+            },
+            ink,
+        };
+        let blue = |picture: &Picture| {
+            let pixels = picture.rgba().as_chunks::<4>().0;
+            pixels.iter().all(|[r, _, b, _]| *r < 40 && *b > 200)
+        };
+        // Після чверті за стрілкою права половина — внизу.
+        let below = edit(1, (0, 1010, 1000, 990), None);
+        let (kept, preview) = edited(&origin, Some(below)).unwrap();
+        let kept = kept.unwrap();
+        assert_eq!(kept.shot(true).sides, (1000, 990));
+        assert!(kept.hd.is_none() && blue(&preview) && blue(&kept.open().unwrap()));
+        assert_eq!(preview.width(), 960);
+        // Намальоване — розміром із рамку, інакше правки немає.
+        let ink = [0, 200, 0, 255].repeat(100 * 50);
+        let drawn = edit(0, (0, 0, 100, 50), Some(ink));
+        let (_, preview) = edited(&origin, Some(drawn)).unwrap();
+        assert_eq!(preview.rgba().first_chunk(), Some(&[0, 200, 0, 255]));
+        for wrong in [
+            edit(0, (0, 0, 100, 50), Some(vec![0; 4])),
+            edit(0, (0, 0, 2001, 50), None),
+            edit(0, (0, 0, 2000, 90), None),
+        ] {
+            assert!(edited(&origin, Some(wrong)).is_none());
+        }
+        let (none, whole) = edited(&origin, None).unwrap();
+        assert!(none.is_none() && (whole.width(), whole.height()) == (960, 480));
     }
 
     #[test]

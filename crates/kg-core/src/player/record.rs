@@ -1,8 +1,9 @@
 //! Запис голосового: мікрофон → хвиля → кодувальник → пам'ять. Ні сирий звук, ні готовий файл диска не
-//! торкаються, доки людина не натисне «надіслати»: тоді файл шифрує сховище, як і решту.
+//! торкаються, доки людина не натисне «надіслати»: тоді файл шифрує сховище, як і решту. Кружечок
+//! ([`round`](super::round)) — той самий запис, лише з камерою.
 
 use std::fs::File;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
@@ -10,15 +11,17 @@ use kg_ipc::{FileTrouble, LEVEL_MAX, PlayTrouble, WAVE_COLUMNS, pack_wave};
 use kg_platform_linux::{Child, Decode, channel, decode, microphone};
 
 use super::no_decoder;
+use super::round::Lens;
 use crate::files::Envelope;
 use crate::mailbox::{Inbox, Outbox, mailbox};
+use crate::phone::{Helper, camera};
 
 /// Семплів за мілісекунду: 48 кГц, моно.
 const PER_MS: usize = 48;
 /// Хвиля збирається з піків по стільки мілісекунд.
 const PEAK_MS: usize = 10;
 /// Байтів на пік: семпл — два.
-const PEAK: usize = PER_MS * PEAK_MS * 2;
+pub(super) const PEAK: usize = PER_MS * PEAK_MS * 2;
 /// Як часто казати, скільки записано: у піках.
 const TELL: usize = 10;
 /// Коротше — випадкове натискання.
@@ -30,17 +33,19 @@ const BYTES_MAX: u64 = 32 * 1024 * 1024;
 /// Тихіше за це хвиля не розтягується на всю висоту: інакше тиша виглядала б криком.
 const QUIET: u16 = 2500;
 
-/// Готове голосове.
+/// Готове голосове чи кружечок.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Recorded {
-    /// Ogg Opus.
+    /// Ogg Opus, а кружечок — MP4.
     pub(crate) bytes: Vec<u8>,
     pub(crate) ms: u32,
     pub(crate) wave: Vec<u8>,
+    /// Обкладинка кружечка, JPEG; порожня — без неї. `None` — це голосове.
+    pub(crate) round: Option<Vec<u8>>,
 }
 
 /// Що кажуть потоки запису.
-enum Word {
+pub(super) enum Word {
     Heard {
         at: u32,
         level: u8,
@@ -52,11 +57,15 @@ enum Word {
     },
     /// Кодувальник закрив свій кінець; `None` — сказав забагато чи не прочитався.
     Bytes(Option<Vec<u8>>),
+    /// Обкладинка кружечка.
+    Cover(Vec<u8>),
+    /// Камера ввімкнулась, а кадрів, з яких щось вийде, не дає.
+    Blind,
 }
 
 /// Чим скінчився запис.
 pub(super) enum End {
-    /// Мікрофон чи кодувальник зник сам, або минула година. Записане ще тут, і людина може його
+    /// Мікрофон, камера чи кодувальник зникли самі, або минув строк. Записане ще тут, і людина може його
     /// надіслати чи забути, але мусить знати, що її вже не чути.
     Stopped {
         at: u32,
@@ -68,6 +77,10 @@ pub(super) enum End {
 pub(super) struct Recording {
     microphone: Child,
     encoder: Child,
+    /// Кружечок.
+    lens: Option<Lens>,
+    /// Убиті, яких іще не зібрано.
+    dead: Vec<Child>,
     words: Inbox<Word>,
     wave: Option<(u32, Vec<u8>)>,
     bytes: Option<Option<Vec<u8>>>,
@@ -80,8 +93,8 @@ pub(super) struct Recording {
 impl Recording {
     /// Не вийшло — разом із причиною віддає вже запущеного: чекати на його смерть головному потоку не
     /// можна (правило 12).
-    pub(super) fn start() -> Result<Self, (PlayTrouble, Option<Child>)> {
-        let failed = |_: std::io::Error| (PlayTrouble::File(FileTrouble::Failed), None);
+    pub(super) fn start() -> Result<Self, (PlayTrouble, Vec<Child>)> {
+        let failed = |_: std::io::Error| (PlayTrouble::File(FileTrouble::Failed), Vec::new());
         let (sound, from_microphone) = channel().map_err(failed)?;
         let (raw, to_encoder) = channel().map_err(failed)?;
         let (coded, from_encoder) = channel().map_err(failed)?;
@@ -94,27 +107,44 @@ impl Recording {
             .spawn(move || listen(File::from(sound), File::from(to_encoder), &out))
             .map_err(failed)?;
         thread("kg-recorded")
-            .spawn(move || theirs.send(Word::Bytes(collect(File::from(coded)))))
+            .spawn(move || theirs.send(Word::Bytes(collect(File::from(coded), BYTES_MAX))))
             .map_err(failed)?;
         let encoder = decode(Decode::Record, raw, from_encoder);
-        let encoder = encoder.map_err(|error| (no_decoder(error), None))?;
+        let encoder = encoder.map_err(|error| (no_decoder(error), Vec::new()))?;
         let microphone = match microphone(from_microphone) {
             Ok(microphone) => microphone,
-            Err(_) => return Err((PlayTrouble::NoDevice, Some(encoder))),
+            Err(_) => return Err((PlayTrouble::NoDevice, vec![encoder])),
         };
-        Ok(Self {
+        Ok(Self::new(microphone, encoder, words, None))
+    }
+
+    pub(super) const fn new(
+        microphone: Child,
+        encoder: Child,
+        words: Inbox<Word>,
+        lens: Option<Lens>,
+    ) -> Self {
+        Self {
             microphone,
             encoder,
+            lens,
+            dead: Vec::new(),
             words,
             wave: None,
             bytes: None,
             envelope: None,
             told: false,
-        })
+        }
     }
 
-    pub(super) fn ready(&self) -> BorrowedFd<'_> {
-        self.words.as_fd()
+    pub(super) fn ready(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+        let camera = self.lens.iter().flat_map(|lens| &lens.camera);
+        camera.map(Helper::ready).chain([self.words.as_fd()])
+    }
+
+    /// Чи пишеться кружечок.
+    pub(super) const fn is_round(&self) -> bool {
+        self.lens.is_some()
     }
 
     /// Досить слухати. Файл готовий, коли кодувальник договорить.
@@ -130,13 +160,27 @@ impl Recording {
         self.envelope.is_some()
     }
 
-    fn deafen(&self) {
+    /// Мікрофон замовкає, камера гасне: далі — лише дописати вже почуте.
+    fn deafen(&mut self) {
         // Помилка тут — лише «такого pidfd немає», а він наш.
         let _ = self.microphone.signal_kill();
+        let camera = self.lens.as_mut().and_then(|lens| lens.camera.take());
+        self.dead.extend(camera.map(Helper::kill));
     }
 
-    pub(super) fn into_children(self) -> [Child; 2] {
-        [self.microphone, self.encoder]
+    /// Убиті, яких треба зібрати.
+    pub(super) fn take_dead(&mut self) -> Vec<Child> {
+        std::mem::take(&mut self.dead)
+    }
+
+    pub(super) fn into_children(self) -> Vec<Child> {
+        let mut all = self.dead;
+        all.extend([self.microphone, self.encoder]);
+        if let Some(Lens { camera, still, .. }) = self.lens {
+            all.extend(camera.map(Helper::kill));
+            all.push(still);
+        }
+        all
     }
 
     /// Останнє почуте і, якщо все скінчилось, чим саме.
@@ -148,9 +192,33 @@ impl Recording {
                 Word::Heard { at, level } => heard = Some((at, level)),
                 Word::Wave { ms, wave } => self.wave = Some((ms, wave)),
                 Word::Bytes(bytes) => self.bytes = Some(bytes),
+                Word::Blind => {
+                    if let Some(lens) = &mut self.lens {
+                        lens.blind = true;
+                    }
+                }
+                Word::Cover(cover) => {
+                    if let Some(lens) = &mut self.lens {
+                        lens.cover = Some(cover);
+                    }
+                }
             }
         }
+        self.look();
         (heard, self.end())
+    }
+
+    /// Чи камера ще знімає.
+    fn look(&mut self) {
+        let Some(lens) = &mut self.lens else {
+            return;
+        };
+        let word = lens.camera.as_mut().and_then(Helper::next);
+        if word.is_some_and(|word| word != Ok(camera::WORKS)) {
+            lens.blind = true;
+            // Без кадрів кружечка немає, а те, що вже знято, людина ще може надіслати.
+            self.deafen();
+        }
     }
 
     fn end(&mut self) -> Option<End> {
@@ -162,7 +230,12 @@ impl Recording {
         let ms = self.wave.as_ref().map(|(ms, _)| *ms)?;
         // Мікрофон нічого не дав, і ніхто його не спиняв.
         if ms == 0 && self.envelope.is_none() {
-            return Some(End::Failed(PlayTrouble::NoDevice));
+            let blind = self.lens.as_ref().is_some_and(|lens| lens.blind);
+            return Some(End::Failed(if blind {
+                PlayTrouble::NoCamera
+            } else {
+                PlayTrouble::NoDevice
+            }));
         }
         let coded = self.bytes.as_ref()?;
         if ms >= LEAST && coded.as_ref().is_none_or(Vec::is_empty) {
@@ -175,39 +248,45 @@ impl Recording {
         if ms < LEAST {
             return Some(End::Failed(PlayTrouble::TooShort));
         }
+        let round = match &mut self.lens {
+            // Обкладинку ще малюють.
+            Some(lens) => Some(lens.cover.take()?),
+            None => None,
+        };
         let (envelope, (ms, wave)) = (self.envelope.take()?, self.wave.take()?);
         let bytes = self.bytes.take()??;
-        Some(End::Ready(envelope, Recorded { bytes, ms, wave }))
+        let recorded = Recorded {
+            bytes,
+            ms,
+            wave,
+            round,
+        };
+        Some(End::Ready(envelope, recorded))
     }
 }
 
-fn collect(coded: File) -> Option<Vec<u8>> {
+/// Усе, що каже кодувальник; `None` — сказав більше за `most` чи не прочитався.
+pub(super) fn collect(coded: File, most: u64) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    let most = BYTES_MAX.saturating_add(1);
-    coded.take(most).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= BYTES_MAX).then_some(bytes)
+    coded
+        .take(most.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= most).then_some(bytes)
+}
+
+/// Читає рівно `part`: канал віддає, скільки є. `false` — звук скінчився.
+pub(super) fn filled(sound: &mut File, part: &mut [u8]) -> bool {
+    sound.read_exact(part).is_ok()
 }
 
 /// Переливає звук у кодувальник і дорогою рахує хвилю.
 fn listen(mut sound: File, mut encoder: File, words: &Outbox<Word>) {
     let mut wave = Wave::default();
     let mut part = vec![0; PEAK];
-    while wave.ms() < u32::try_from(MOST.as_millis()).unwrap_or(u32::MAX) {
-        // Повний пік або кінець: канал віддає скільки є.
-        let mut filled = 0;
-        while let Some(rest) = part.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-            match sound.read(rest) {
-                Ok(0) => break,
-                Ok(n) => filled = filled.saturating_add(n),
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-        let Some(whole) = part.get(..PEAK).filter(|_| filled == PEAK) else {
-            break;
-        };
-        wave.add(whole);
-        if encoder.write_all(whole).is_err() {
+    while Duration::from_millis(wave.ms().into()) < MOST && filled(&mut sound, &mut part) {
+        wave.add(&part);
+        if encoder.write_all(&part).is_err() {
             break;
         }
         if wave.peaks.len().is_multiple_of(TELL) {
@@ -225,29 +304,29 @@ fn listen(mut sound: File, mut encoder: File, words: &Outbox<Word>) {
 
 /// Найгучніше за кожні [`PEAK_MS`] мілісекунд.
 #[derive(Default)]
-struct Wave {
+pub(super) struct Wave {
     peaks: Vec<u16>,
 }
 
 impl Wave {
-    fn add(&mut self, sound: &[u8]) {
+    pub(super) fn add(&mut self, sound: &[u8]) {
         let samples = sound.as_chunks::<2>().0.iter();
         let peak = samples.map(|sample| i16::from_le_bytes(*sample).unsigned_abs());
         self.peaks.push(peak.max().unwrap_or(0));
     }
 
-    fn ms(&self) -> u32 {
+    pub(super) fn ms(&self) -> u32 {
         u32::try_from(self.peaks.len().saturating_mul(PEAK_MS)).unwrap_or(u32::MAX)
     }
 
     /// Стовпчик для екрана: останні [`TELL`] піків.
-    fn level(&self) -> u8 {
+    pub(super) fn level(&self) -> u8 {
         let last = self.peaks.iter().rev().take(TELL).copied().max();
         column(last.unwrap_or(0), u16::MAX / 4)
     }
 
     /// Уся хвиля, розтягнута на висоту, як це роблять офіційні клієнти.
-    fn columns(&self) -> [u8; WAVE_COLUMNS] {
+    pub(super) fn columns(&self) -> [u8; WAVE_COLUMNS] {
         let len = self.peaks.len();
         let mut columns = [0_u16; WAVE_COLUMNS];
         let place = |n: usize| n.saturating_mul(len) / WAVE_COLUMNS;
