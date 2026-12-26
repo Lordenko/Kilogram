@@ -3,22 +3,47 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../calls/call_show.dart' show CallFrame;
+import '../chats/chats.dart';
 import '../chats/recorder.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 
+/// Поверх повідомлень, поки пишеться кружечок: у панелі над полем круга на пів вікна не вмістити.
+Widget? roundHint(BuildContext context, OpenChat chat) {
+  final Recorder recorder = chat.recorder;
+  if (!recorder.isOpen || !recorder.isRound) {
+    return null;
+  }
+  return IgnorePointer(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints box) => Center(
+          child: ListenableBuilder(
+            listenable: recorder,
+            builder: (_, _) => RoundLens(
+              recorder: recorder,
+              side: math.min(RoundLens.wide, box.biggest.shortestSide),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 /// Те, що бачить камера, поки пишеться кружечок: саме те коло, яке побачить співрозмовник. Довкола —
 /// скільки часу вже минуло.
 class RoundLens extends StatelessWidget {
-  const RoundLens({required this.recorder, this.small = false, super.key});
+  const RoundLens({required this.recorder, required this.side, super.key});
 
-  static const double _side = 200;
-  static const double _smallSide = 64;
+  static const double wide = 280;
+  static const double small = 64;
 
   final Recorder recorder;
-  final bool small;
+  final double side;
 
   @override
   Widget build(BuildContext context) {
@@ -28,7 +53,7 @@ class RoundLens extends StatelessWidget {
       image: true,
       label: AppLocalizations.of(context).callOwnCamera,
       child: SizedBox.square(
-        dimension: small ? _smallSide : _side,
+        dimension: side,
         child: CustomPaint(
           foregroundPainter: _TimePainter(
             part:

@@ -170,7 +170,7 @@ class RecordPanel extends StatelessWidget {
 
   final OpenChat chat;
 
-  /// Поверх чужого екрана: камеру видно, але місця вона не забирає.
+  /// Поверх чужого екрана: камеру видно тут, а не посеред розмови ([roundHint]).
   final bool small;
 
   @override
@@ -259,7 +259,8 @@ class RecordPanel extends StatelessWidget {
         );
         // Одноразове — лише людині, як і фото.
         final bool canOnce = chat.kind == ChatKind.person;
-        if (!canOnce && !recorder.isAsked && !round) {
+        final bool shows = round && small;
+        if (!canOnce && !recorder.isAsked && !shows) {
           return row;
         }
         return Column(
@@ -267,9 +268,9 @@ class RecordPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 4,
           children: <Widget>[
-            if (round)
+            if (shows)
               Center(
-                child: RoundLens(recorder: recorder, small: small),
+                child: RoundLens(recorder: recorder, side: RoundLens.small),
               ),
             row,
             if (canOnce)

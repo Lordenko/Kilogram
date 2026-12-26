@@ -46,6 +46,7 @@ import 'message_list.dart';
 import 'pick_bar.dart';
 import 'pinned_strip.dart' show excerptOf;
 import 'quote_bar.dart';
+import 'round_lens.dart' show roundHint;
 import 'secret_panels.dart';
 import 'send_menu.dart';
 import 'unseen_buttons.dart';
@@ -964,6 +965,7 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
                 ),
               ),
             ),
+            ?roundHint(context, _chat),
             ?dropHint(context, _chat),
             UnseenButtons(chat: _chat),
           ],

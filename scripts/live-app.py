@@ -1859,7 +1859,11 @@ def throw(app, desktop, path, name):
     try:
         wait("чуже вікно", lambda: len(json.loads(desktop.hypr("-j", "clients"))) == 2)
         pause(1)
-        desktop.mouse.drag((1400, 500), (400, 500))
+        desktop.mouse.drag((1400, 500), (500, 500))
+        # Перетягування починає чужа програма, і доки вона просила, миша вже спинилась: вікно під
+        # нею чує про нього лише з рухом.
+        desktop.mouse.to(400, 500)
+        pause(0.5)
         app.shot(name)
         desktop.mouse.drop()
         assert source.wait(10) == 0, "чужа програма не дочекалась кінця перетягування"
@@ -2122,7 +2126,7 @@ def studio(app, desktop, server, sound, bus, report):
     pause(2)
     app.shot("s12-trimmer")
     # Правий кінець — на половину: лишається менше за пів відео.
-    mouse.drag((1456, 638), (960, 638))
+    mouse.drag((1455, 725), (960, 725))
     mouse.drop()
     pause(1.5)
     app.shot("s13-trimmed")
@@ -2146,7 +2150,8 @@ def studio(app, desktop, server, sound, bus, report):
     pause(2)
     assert moving(app, "s16-lens"), "камеру не видно"
     server.said("")
-    mouse.click(1835, 993)
+    # «Надіслати» — у рядку запису: кнопка в полі тим часом спить.
+    mouse.click(1820, 823)
     sent = server.expect("media ")
     assert sent.startswith("round "), f"пішов не кружечок: {sent}"
     wait("камеру вимкнено", lambda: camera() is None)

@@ -19,6 +19,7 @@ import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/music_bar.dart';
 import 'package:kilogram/src/screens/quote_bar.dart';
 import 'package:kilogram/src/screens/record_panel.dart';
+import 'package:kilogram/src/screens/round_lens.dart';
 import 'package:kilogram/src/screens/storage_view.dart';
 import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:kilogram/src/widgets/screen_body.dart';
@@ -929,6 +930,15 @@ void main() {
       await _emit(tester, core, ready);
       await _emit(tester, core, goes);
       expect(tester.widget<Texture>(camera).textureId, 7);
+      // І в низькому вікні видно весь круг, а не його половину над полем.
+      tester.view.physicalSize = const Size(900, 480);
+      await tester.pump();
+      final Rect circle = tester.getRect(find.byType(RoundLens));
+      final Rect talk = tester.getRect(find.byType(MessageList));
+      expect(talk.expandToInclude(circle), talk);
+      expect(circle.shortestSide, greaterThan(200));
+      tester.view.physicalSize = const Size(1000, 900);
+      await tester.pump();
       expect(find.text(_l10n.recordOn('0:03 / 1:00')), findsOneWidget);
       // Хвилина минула чи камеру висмикнули: кадру вже немає, а зняте є.
       await _emit(tester, core, const RecordChanged(on: true, at: 60000));
