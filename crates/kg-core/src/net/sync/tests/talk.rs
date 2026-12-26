@@ -158,7 +158,7 @@ fn a_deleted_topic_is_forgotten() {
 
 /// Куди пішов лист: на що відповідає й чи названо тему.
 fn sent_to(topic: i32, reply: i32) -> Option<(i32, Option<i32>)> {
-    reply_to(topic, reply).map(|to| match to {
+    reply_to(topic, reply, None).map(|to| match to {
         enums::InputReplyTo::Message(to) => (to.reply_to_msg_id, to.top_msg_id),
         _ => panic!(),
     })
@@ -301,6 +301,7 @@ fn a_refused_save_is_told_to_the_chat_it_came_from() {
 
 fn draft(text: &str, date: i32) -> Draft {
     Draft {
+        quote: None,
         room: PERSON.into(),
         text: text.into(),
         marks: Vec::new(),
@@ -393,6 +394,7 @@ fn a_folder_keeps_what_we_do_not_show() {
         exclude_peers: Vec::new(),
     };
     let folder = Folder {
+        color: Some(3),
         id: 4,
         title: "Робота".into(),
         emoticon: "💼".into(),
@@ -661,6 +663,7 @@ fn joining_a_channel_brings_its_dialog() {
 fn a_change_of_a_folder_waits_for_its_own_answer() {
     let mut sync = settled(known());
     let folder = |title: &str| Folder {
+        color: None,
         id: 4,
         title: title.into(),
         emoticon: String::new(),

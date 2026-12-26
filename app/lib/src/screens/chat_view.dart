@@ -1,17 +1,23 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../actions/action.dart';
+import '../actions/chat_acts.dart';
+import '../actions/message_acts.dart';
 import '../calls/call_show.dart';
+import '../chats/acts.dart';
 import '../chats/attachment.dart';
 import '../chats/chats.dart';
 import '../chats/duties.dart';
 import '../chats/forwarding.dart';
 import '../chats/marks.dart';
+import '../chats/text_pick.dart';
 import '../content/file.dart';
 import '../content/forwarded.dart';
-import '../content/scene.dart';
+import '../core/binding.dart' as clipboard;
 import '../core/core_client.dart';
 import '../design/design_view.dart';
 import '../design/dressed.dart';
@@ -35,11 +41,14 @@ import 'chat_slots.dart';
 import 'chat_status.dart';
 import 'chat_texts.dart';
 import 'forward_bar.dart';
+import 'link_panel.dart';
 import 'message_list.dart';
+import 'pick_bar.dart';
 import 'pinned_strip.dart' show excerptOf;
 import 'quote_bar.dart';
 import 'secret_panels.dart';
 import 'send_menu.dart';
+import 'unseen_buttons.dart';
 
 /// Відкритий чат: шапка, повідомлення, поле.
 class ChatView extends StatefulWidget {
@@ -70,9 +79,13 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
-class _ChatViewState extends State<ChatView> {
+class _ChatViewState extends State<ChatView> implements ChatHost {
   final MessageController _text = MessageController();
   final FocusNode _field = FocusNode();
+
+  /// Клавіші чату, коли фокус не в полі й не у списку.
+  final FocusNode _keys = FocusNode(skipTraversal: true);
+  bool _picking = false;
   final GlobalKey<MessageListState> _list = GlobalKey<MessageListState>();
   final Countdown _flood = Countdown();
   ChatRefused? _refusal;
@@ -83,6 +96,12 @@ class _ChatViewState extends State<ChatView> {
 
   Message? _editing;
 
+  /// Файл цього повідомлення замінять вибраним; саме воно тоді й [_editing].
+  bool _replacing = false;
+
+  /// Заміна пішла; чи прийнято її, скаже [_onSent].
+  bool _replaceSent = false;
+
   /// Набране до того, як узялись редагувати.
   Marked _draft = Marked.empty;
 
@@ -92,15 +111,15 @@ class _ChatViewState extends State<ChatView> {
   /// Що прибрати з пересланого.
   ForwardLook _forwardLook = ForwardLook.whole;
 
-  /// Чекає на другу згоду.
-  Message? _deleting;
+  /// Чекають на другу згоду.
+  List<Message> _deleting = const <Message>[];
 
   /// Що зараз питаємо про секретний чат.
   SecretQuestion? _question;
 
   /// Підпис і відповідь, з якими пішов вибраний файл.
   String _sentText = '';
-  Message? _sentReply;
+  ReplySpot _sentReply = ReplySpot.none;
 
   /// Файли відкладено: у розмові їх не буде, і показувати там нема чого.
   bool _sentLater = false;
@@ -113,9 +132,6 @@ class _ChatViewState extends State<ChatView> {
 
   /// Живе в чаті: на те саме відповідає й голосове, а його пише не цей екран.
   Message? get _reply => _chat.reply;
-  set _reply(Message? message) => _chat.reply = message;
-  int get _draftReply => _chat.draftReply;
-  set _draftReply(int id) => _chat.draftReply = id;
   Attachment get _attachment => _chat.attachment;
 
   @override
@@ -127,7 +143,9 @@ class _ChatViewState extends State<ChatView> {
       ..onDraft = _onDraft
       ..onEmoji = _insertEmoji
       ..onPost = _post
-      ..onDelay = _delay;
+      ..onDelay = _delay
+      ..onLink = copy;
+    _chat.texts.addListener(_onPickText);
     widget.chats.typists.addListener(_onStatus);
     widget.chats.people.addListener(_onStatus);
     _chat.once.addListener(_onCover);
@@ -152,13 +170,16 @@ class _ChatViewState extends State<ChatView> {
       ..onDraft = null
       ..onEmoji = null
       ..onPost = null
-      ..onDelay = null;
+      ..onDelay = null
+      ..onLink = null;
+    _chat.texts.removeListener(_onPickText);
     widget.chats.typists.removeListener(_onStatus);
     widget.chats.people.removeListener(_onStatus);
     _chat.once.removeListener(_onCover);
     _attachment.removeListener(_onAttachment);
     _text.dispose();
     _field.dispose();
+    _keys.dispose();
     _flood.dispose();
     super.dispose();
   }
@@ -187,6 +208,15 @@ class _ChatViewState extends State<ChatView> {
   bool _records = false;
 
   void _onChange() {
+    if (_chat.picks.isOn != _picking) {
+      _picking = _chat.picks.isOn;
+      if (_picking) {
+        // Delete тепер — про вибране, а не про літеру в полі.
+        _keys.requestFocus();
+      } else {
+        _deleting = const <Message>[];
+      }
+    }
     final ChatRefused? refusal = _chat.refusal;
     if (!identical(refusal, _refusal)) {
       _refusal = refusal;
@@ -205,9 +235,11 @@ class _ChatViewState extends State<ChatView> {
       // Співрозмовник прийняв чи закрив чат, поки людина думала: питання вже не про те.
       _question = null;
     }
-    if (_chat.window[_draftReply] case final Message message) {
-      _reply = message;
-      _draftReply = 0;
+    final ReplySpot spot = _chat.replySpot;
+    if (_reply == null && !spot.isNone) {
+      if (_chat.window[spot.id] case final Message message) {
+        _chat.answer(message, spot: spot);
+      }
     }
     setState(() => _hasStatus = _hasStatusNow);
   }
@@ -253,6 +285,10 @@ class _ChatViewState extends State<ChatView> {
       _focusField();
     }
     final bool changed = has != _hadFile || (once && !_veiled);
+    if (_replacing && !has && !_attachment.isAsking) {
+      // Файл прибрали чи так і не вибрали: далі — звичайна зміна тексту.
+      _replacing = false;
+    }
     _hadFile = has;
     _veiled |= once;
     if (changed) {
@@ -275,7 +311,7 @@ class _ChatViewState extends State<ChatView> {
       // Одноразовим вибране можуть зробити й потім, а відіслане серверу вже не повернути.
       _chat.keepDraft(
         _text.value,
-        reply: _chat.replyId,
+        reply: _chat.replySpot,
         waits: _attachment.file != null,
       );
     }
@@ -294,17 +330,15 @@ class _ChatViewState extends State<ChatView> {
     if (_text.text != text.text) {
       _text.value = text;
     }
-    setState(() {
-      _reply = _chat.window[draft.reply];
-      _draftReply = _reply == null ? draft.reply : 0;
-    });
+    _answer(draft.reply);
   }
 
-  void _setReply(Message? message) {
-    setState(() {
-      _reply = message;
-      _draftReply = 0;
-    });
+  /// Відповідь, відома лише місцем: повідомлення може ще не бути у вікні.
+  void _answer(ReplySpot spot) =>
+      setState(() => _chat.answer(_chat.window[spot.id], spot: spot));
+
+  void _setReply(Message? message, {ReplySpot? spot}) {
+    setState(() => _chat.answer(message, spot: spot));
     _keepDraft();
   }
 
@@ -353,8 +387,9 @@ class _ChatViewState extends State<ChatView> {
       ? null
       : widget.chats.forwarding;
 
-  /// Є що надіслати з підписом. Поки редагують старе, файл чекає.
-  bool get _sendsFile => _editing == null && _attachment.file != null;
+  /// Є що надіслати з підписом. Поки редагують старе, файл чекає — хіба що саме на нього й міняють.
+  bool get _sendsFile =>
+      (_editing == null || _replacing) && _attachment.file != null;
 
   bool get _captionTooLong => _text.text.length > captionMax;
 
@@ -362,7 +397,10 @@ class _ChatViewState extends State<ChatView> {
       ? _attachment.isReady &&
             !_captionTooLong &&
             !_attachment.isTooLong &&
-            !_attachment.hasNoPlace(_text.text)
+            !_attachment.hasNoPlace(_text.text) &&
+            (!_replacing || _attachment.files.length == 1)
+      : _replacing
+      ? false
       : _text.text.trim().isNotEmpty || _forwarding != null;
 
   /// Фокус під час запису — у полі: інакше голосове з клавіатури надсилали б за три Tab. Але лише
@@ -394,6 +432,13 @@ class _ChatViewState extends State<ChatView> {
       return;
     }
     final Message? editing = _editing;
+    if (editing != null && _replacing) {
+      _replaceSent = _chat.replaceFile(editing, _text.value);
+      if (!_replaceSent) {
+        _tooLong();
+      }
+      return;
+    }
     if (editing != null) {
       if (_chat.edit(editing, _text.value)) {
         _settle();
@@ -405,13 +450,13 @@ class _ChatViewState extends State<ChatView> {
     }
     if (_sendsFile) {
       _sentText = _text.text;
-      _sentReply = _reply;
+      _sentReply = _chat.replySpot;
       _sentLater = false;
       final Marked text = _text.value;
       if (!_chat.sendAttachment(
         text.text,
         marks: text.marks,
-        reply: _chat.replyId,
+        reply: _chat.replySpot,
         quiet: quiet,
       )) {
         _tooLong();
@@ -423,17 +468,14 @@ class _ChatViewState extends State<ChatView> {
       if (!_chat.send(
         text.text,
         marks: text.marks,
-        reply: _chat.replyId,
+        reply: _chat.replySpot,
         quiet: quiet,
       )) {
         _tooLong();
         return;
       }
       _text.text = '';
-      setState(() {
-        _reply = null;
-        _draftReply = 0;
-      });
+      setState(() => _chat.answer(null));
     }
     _settle();
     _forward();
@@ -454,7 +496,13 @@ class _ChatViewState extends State<ChatView> {
   /// Файл став повідомленням — і підпис із ним. Не став — набране лишається (AUDIT.md U15), як і
   /// те, що набрали вже потім.
   void _onSent(FileTrouble? trouble) {
+    final bool replaced = _replaceSent;
+    _replaceSent = false;
     if (trouble != null) {
+      return;
+    }
+    if (replaced) {
+      _stopEditing();
       return;
     }
     if (_editing != null) {
@@ -466,9 +514,8 @@ class _ChatViewState extends State<ChatView> {
       _veiled = false;
     }
     setState(() {
-      if (identical(_reply, _sentReply)) {
-        _reply = null;
-        _draftReply = 0;
+      if (_chat.replySpot == _sentReply) {
+        _chat.answer(null);
       }
     });
     _keepDraft();
@@ -488,19 +535,32 @@ class _ChatViewState extends State<ChatView> {
   /// Після кадру: поле ще може будуватись наново.
   void _focusField() => WidgetsBinding.instance.addPostFrameCallback((_) {
     if (mounted) {
-      _field.requestFocus();
+      (_chat.canWrite && !_chat.picks.isOn ? _field : _keys).requestFocus();
     }
   });
 
-  void _replyTo(Message message) {
+  @override
+  void replyTo(Message message, {ReplySpot? spot}) {
     if (_editing != null) {
       _stopEditing();
     }
-    _setReply(message);
+    _setReply(message, spot: spot);
+    if (spot != null) {
+      _chat.texts.clear();
+    }
     _focusField();
   }
 
-  void _edit(Message message) {
+  @override
+  void replaceFile(Message message) {
+    edit(message);
+    setState(() => _replacing = true);
+    _attachment.pick();
+  }
+
+  @override
+  void edit(Message message) {
+    _cancelReplacing();
     if (_editing == null) {
       _draft = _text.value;
     }
@@ -510,7 +570,7 @@ class _ChatViewState extends State<ChatView> {
         Marked(message.text, message.more.marks);
     setState(() {
       _editing = message;
-      _reply = null;
+      _chat.answer(null);
     });
     _focusField();
   }
@@ -560,17 +620,17 @@ class _ChatViewState extends State<ChatView> {
   void _askDelay() => _chat.openSheet(const DelaySheet());
 
   /// Відкладене, про яке сервер ще не сказав свого, — за номером прохання.
-  final Map<int, (Marked, int)> _delayed = <int, (Marked, int)>{};
+  final Map<int, (Marked, ReplySpot)> _delayed = <int, (Marked, ReplySpot)>{};
 
   /// Відкладене, якого сервер не взяв: у поле — щойно воно вільне.
-  final List<(Marked, int)> _returned = <(Marked, int)>[];
+  final List<(Marked, ReplySpot)> _returned = <(Marked, ReplySpot)>[];
 
   void _delay(int? date) {
     if (_sendsFile) {
       _delayFiles(date ?? whenOnline);
       return;
     }
-    final (Marked, int) what = (_text.value, _chat.replyId);
+    final (Marked, ReplySpot) what = (_text.value, _chat.replySpot);
     final int? number = _chat.duties.sendLater(
       Draft(
         chat: _chat.chat,
@@ -595,13 +655,13 @@ class _ChatViewState extends State<ChatView> {
 
   void _delayFiles(int date) {
     _sentText = _text.text;
-    _sentReply = _reply;
+    _sentReply = _chat.replySpot;
     _sentLater = true;
     final Marked text = _text.value;
     if (_chat.sendAttachment(
       text.text,
       marks: text.marks,
-      reply: _chat.replyId,
+      reply: _chat.replySpot,
       later: date,
     )) {
       _chat.openSheet(const LaterSheet());
@@ -618,7 +678,7 @@ class _ChatViewState extends State<ChatView> {
       :final int number,
       :final ChatRefusal? reason,
     )) {
-      final (Marked, int)? what = _delayed.remove(number);
+      final (Marked, ReplySpot)? what = _delayed.remove(number);
       if (what != null && reason != null) {
         _returned.add(what);
       }
@@ -626,14 +686,22 @@ class _ChatViewState extends State<ChatView> {
     if (_returned.isEmpty || _text.text.isNotEmpty || _editing != null) {
       return;
     }
-    final (Marked text, int reply) = _returned.removeAt(0);
+    final (Marked text, ReplySpot reply) = _returned.removeAt(0);
     _text.value = text;
-    _reply = _chat.window[reply];
-    _draftReply = _reply == null ? reply : 0;
+    _answer(reply);
     _keepDraft();
   }
 
+  /// Вибране на заміну іншому повідомленню ні до чого.
+  void _cancelReplacing() {
+    if (_replacing) {
+      _replacing = false;
+      _attachment.cancel();
+    }
+  }
+
   void _stopEditing() {
+    _cancelReplacing();
     _text.value = _draft;
     _draft = Marked.empty;
     setState(() => _editing = null);
@@ -656,112 +724,160 @@ class _ChatViewState extends State<ChatView> {
     }
   }
 
-  void _copy(Message message) =>
-      unawaited(Clipboard.setData(ClipboardData(text: message.text)));
+  @override
+  void copy(String text) =>
+      unawaited(Clipboard.setData(ClipboardData(text: text)));
 
-  /// Що можна зробити з повідомленням.
+  @override
+  void copyPicture(Message message) =>
+      _chat.copyPicture(message, clipboard.copyPicture);
+
+  @override
+  void goTo(int id) => _list.currentState?.goTo(id);
+
+  @override
+  void askPin(Message message) => _askAbout(_AskPin(message));
+
+  @override
+  void askDelete(List<Message> messages) =>
+      setState(() => _deleting = messages);
+
+  @override
+  void forward(List<Message> messages) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final String title = _title(l10n);
+    widget.chats.aim(
+      Forwarding(
+        messages,
+        from: _chat.chat,
+        author: <String>{
+          for (final Message one in messages) _authorOf(l10n, one, title),
+        }.join(', '),
+      ),
+    );
+  }
+
+  @override
+  String quoted(List<Message> messages) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final String title = _title(l10n);
+    if (messages case [final Message only]) {
+      return only.text;
+    }
+    return <String>[
+      for (final Message one in messages)
+        if (one.text.isNotEmpty)
+          '${_authorOf(l10n, one, title)}, [${momentText(one.date)}]\n${one.text}',
+    ].join('\n\n');
+  }
+
+  MessageScope _scope(Message message) => MessageScope(
+    chats: widget.chats,
+    chat: _chat,
+    message: message,
+    host: this,
+  );
+
+  PicksScope get _picked => PicksScope(
+    chats: widget.chats,
+    chat: _chat,
+    messages: <Message>[
+      for (final Message one in _chat.window.messages)
+        if (_chat.picks.ids?.contains(one.id) ?? false) one,
+    ],
+    host: this,
+  );
+
+  ChatScope get _here => ChatScope(widget.chats, <ChatTarget>[
+    targetOf(
+      _chat,
+      row: widget.chats.list.rows
+          .where((ChatRow row) => row.chat == _chat.chat)
+          .firstOrNull,
+    ),
+  ], open: _chat);
+
+  /// Що можна зробити з повідомленням: свої дії реєстру, між ними — пункти інших частин, а те,
+  /// чого не повернути, — останнім.
   List<MessageAction> _actions(Message message) {
     final AppLocalizations l10n = AppLocalizations.of(context);
-    final bool sent = message.id > 0;
-    final bool service = message.content.isService;
-    final bool canWrite = _chat.canWrite;
-    final bool protected =
-        message.protected ||
-        // Без шапки не знаємо, чи можна звідси копіювати.
-        (_chat.info?.protected ?? true) ||
-        message.content == Content.oneTime;
-    final int quoted = message.reply?.id ?? 0;
-    final Media? file = message.file;
-    final bool moving = _chat.movingOf(message.id) != null;
-    final MediaCommands media = _chat.commandsFor(message);
-    MessageAction action(
-      AppIcon icon,
-      String label,
-      VoidCallback run, {
-      bool danger = false,
-    }) => (icon: icon, label: label, run: run, danger: danger);
+    final List<MessageAction> all = bound(messageActs, l10n, _scope(message));
     return <MessageAction>[
-      if (file?.picture ?? false)
-        action(AppIcon.image, l10n.photoOpen, media.open),
-      if (file?.kind.isFilm ?? false)
-        action(AppIcon.play, l10n.filmPlay, media.open),
-      if (message.canOpen) action(AppIcon.image, l10n.onceOpen, media.open),
-      if (moving && !message.isLeaving)
-        action(AppIcon.remove, l10n.fileStop, media.stop),
-      if (!moving && (file?.save ?? false))
-        action(AppIcon.download, l10n.fileSave, media.save),
-      if (message.delivery == Delivery.failed)
-        action(
-          AppIcon.restart,
-          l10n.messageRetry,
-          () => _chat.retry(message.id),
-        ),
-      if (sent && canWrite && !service)
-        action(AppIcon.reply, l10n.messageReply, () => _replyTo(message)),
-      if (quoted != 0)
-        action(
-          AppIcon.showInChat,
-          l10n.messageGoToReply,
-          () => _list.currentState?.goTo(quoted),
-        ),
-      if (!protected && !service && message.text.isNotEmpty)
-        action(AppIcon.copy, l10n.messageCopy, () => _copy(message)),
-      // Довше за межу поле обрізало б, а з ним — і саме повідомлення.
-      if (sent &&
-          canWrite &&
-          message.canEdit &&
-          message.text.length <= messageMax)
-        action(AppIcon.edit, l10n.messageEdit, () => _edit(message)),
-      if (message.more.canForward) ...<MessageAction>[
-        action(
-          AppIcon.forward,
-          l10n.talkForward,
-          () => widget.chats.aim(
-            Forwarding(
-              message,
-              from: _chat.chat,
-              author: _authorOf(l10n, message, _title(l10n)),
-            ),
-          ),
-        ),
-        if (_chat.kind != ChatKind.saved)
-          action(
-            AppIcon.archive,
-            l10n.talkKeep,
-            () => widget.chats.keep(_chat, message),
-          ),
-      ],
-      if (sent && message.more.canPin)
-        message.more.pinned
-            ? action(
-                AppIcon.unpin,
-                l10n.talkUnpin,
-                () => _chat.unpinMessage(message.id),
-              )
-            : action(
-                AppIcon.pin,
-                l10n.talkPin,
-                () => _askAbout(_AskPin(message)),
-              ),
+      ...all.where((MessageAction one) => !one.danger),
       for (final MessageActions more in messageActions)
         ...more(context, _chat, message),
-      if (!sent || message.canRevoke || message.canDelete)
-        action(
-          AppIcon.delete,
-          sent ? l10n.messageDelete : l10n.messageDiscard,
-          () => setState(() => _deleting = message),
-          danger: true,
-        ),
+      ...all.where((MessageAction one) => one.danger),
     ];
   }
 
-  void _delete(Message message, {required bool forAll}) {
-    _chat.delete(message.id, forAll: forAll);
-    setState(() => _deleting = null);
-    if (_editing?.id == message.id) {
+  /// Виділення мишею забирає фокус із поля: набирати далі й Ctrl+C мусять працювати одразу.
+  void _onPickText() {
+    if (_chat.texts.now != null && !_isCovered && !_field.hasFocus) {
+      _focusField();
+    }
+    setState(() {});
+  }
+
+  bool get _isCovered => _chat.isCovered;
+
+  /// Клавіші, яких не взяло ні поле, ні список.
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (_isCovered) {
+      return KeyEventResult.ignored;
+    }
+    return _press(event) ? KeyEventResult.handled : KeyEventResult.ignored;
+  }
+
+  bool _press(KeyEvent event) {
+    final bool typing = _field.hasFocus;
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      return _escape();
+    }
+    if (_chat.picks.isOn) {
+      // У полі, яке ще має фокус, Delete стирає літеру, а Ctrl+C копіює вибране в ньому.
+      return !(typing && _text.text.isNotEmpty) &&
+          pressed(pickedActs, _picked, event);
+    }
+    // Виділене в бульбашці копіює й те поле, у якому нічого не вибрано.
+    final PickedText? picked = _chat.texts.now;
+    final Message? message = picked != null && !_text.hasChosen
+        ? picked.message
+        : typing
+        ? null
+        : _list.currentState?.selected;
+    // Delete в полі — про літеру, навіть коли поруч є виділене.
+    final bool letter = typing && event.logicalKey == LogicalKeyboardKey.delete;
+    return message != null &&
+            !letter &&
+            pressed(messageActs, _scope(message), event) ||
+        pressed(chatActs, _here, event);
+  }
+
+  /// Esc знімає по одному: спершу вибір, потім виділення.
+  bool _escape() {
+    if (_chat.picks.isOn) {
+      _chat.picks.stop();
+      _focusField();
+      return true;
+    }
+    if (_chat.texts.now != null) {
+      _chat.texts.clear();
+      return true;
+    }
+    return false;
+  }
+
+  void _delete(List<Message> messages, {required bool forAll}) {
+    final List<int> ids = <int>[for (final Message one in messages) one.id];
+    _chat
+      ..delete(ids, forAll: forAll)
+      ..picks.stop();
+    setState(() => _deleting = const <Message>[]);
+    if (ids.contains(_editing?.id)) {
       _stopEditing();
     }
-    if (_reply?.id == message.id) {
+    if (ids.contains(_reply?.id)) {
       _setReply(null);
     }
     _focusField();
@@ -774,71 +890,102 @@ class _ChatViewState extends State<ChatView> {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Look look = Look.of(context);
     final String title = _title(l10n);
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints box) => DesignView(
-        screen: DesignScreen.chat,
-        pieces: PartPieces(<DesignNode, WidgetBuilder>{
-          // Тло — тут, а не в дереві: на нього зважає перевірка контрасту.
-          DesignNode.chatHeader: (_) => Material(
-            color: look.color(ColorRole.headerBg),
-            child: SizedBox(
-              height: look.grown(context, Metric.windowHeaderHeight),
-              // Натиск на саму шапку розгортає картку; те саме — перший пункт меню чату.
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                excludeFromSemantics: true,
-                onTap: _hasCard ? _showCard : null,
-                child: _header(l10n, look, title),
-              ),
-            ),
-          ),
-          DesignNode.strips: (BuildContext context) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              for (final ChatSlot strip in chatStrips) ?strip(context, _chat),
-            ],
-          ),
-          DesignNode.messages: (_) => DressedChat(
-            chats: widget.chats,
-            chat: _chat,
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                const ChatBack(),
-                ChatLinks(
-                  chat: _chat,
-                  onChat: (int chat, String title) =>
-                      widget.chats.goToChat(chat, title: title),
-                  child: MessageList(
-                    key: _list,
-                    chat: _chat,
-                    actions: _actions,
-                  ),
-                ),
-                ?dropHint(context, _chat),
-              ],
-            ),
-          ),
-          // Мале вікно чи великий шрифт: низ прокручується, а не витісняє повідомлення.
-          DesignNode.composer: (BuildContext context) => Material(
-            color: look.color(ColorRole.composerBg),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
-              child: SingleChildScrollView(
-                // Не влізло все — видно поле й те, що найближче до нього: запис.
-                reverse: true,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: _bottom(context, l10n, look, title),
-                ),
-              ),
-            ),
-          ),
-        }),
+    return Focus(
+      focusNode: _keys,
+      onKeyEvent: _onKey,
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints box) =>
+            _screen(context, l10n, look, title, box),
       ),
     );
   }
+
+  Widget _screen(
+    BuildContext context,
+    AppLocalizations l10n,
+    Look look,
+    String title,
+    BoxConstraints box,
+  ) => DesignView(
+    screen: DesignScreen.chat,
+    pieces: PartPieces(<DesignNode, WidgetBuilder>{
+      // Тло — тут, а не в дереві: на нього зважає перевірка контрасту.
+      DesignNode.chatHeader: (_) => Material(
+        color: look.color(ColorRole.headerBg),
+        child: SizedBox(
+          height: look.grown(context, Metric.windowHeaderHeight),
+          // Натиск на саму шапку розгортає картку; те саме — перший пункт меню чату.
+          child: _chat.picks.isOn
+              ? PickBar(
+                  title: _chat.picks.reports && _picked.messages.isEmpty
+                      ? l10n.actReportPick
+                      : l10n.actPicked(_picked.messages.length),
+                  actions: bound(pickedActs, l10n, _picked),
+                  onClose: _escape,
+                )
+              : GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  onTap: _hasCard ? _showCard : null,
+                  child: _header(l10n, look, title),
+                ),
+        ),
+      ),
+      DesignNode.strips: (BuildContext context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (final ChatSlot strip in chatStrips) ?strip(context, _chat),
+        ],
+      ),
+      DesignNode.messages: (_) => DressedChat(
+        chats: widget.chats,
+        chat: _chat,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            const ChatBack(),
+            ChatLinks(
+              chat: _chat,
+              onChat: (int chat, String title) =>
+                  widget.chats.goToChat(chat, title: title),
+              // Клац будь-де в розмові знімає виділене; права кнопка лишає — вона по меню.
+              child: Listener(
+                onPointerDown: (PointerDownEvent down) {
+                  if (down.buttons == kPrimaryButton) {
+                    _chat.texts.clear();
+                  }
+                },
+                child: MessageList(
+                  key: _list,
+                  chat: _chat,
+                  actions: _actions,
+                  picked: _chat.picks.ids,
+                ),
+              ),
+            ),
+            ?dropHint(context, _chat),
+            UnseenButtons(chat: _chat),
+          ],
+        ),
+      ),
+      // Мале вікно чи великий шрифт: низ прокручується, а не витісняє повідомлення.
+      DesignNode.composer: (BuildContext context) => Material(
+        color: look.color(ColorRole.composerBg),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
+          child: SingleChildScrollView(
+            // Не влізло все — видно поле й те, що найближче до нього: запис.
+            reverse: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _bottom(context, l10n, look, title),
+            ),
+          ),
+        ),
+      ),
+    }),
+  );
 
   Widget _header(AppLocalizations l10n, Look look, String title) {
     final SecretInfo? secret = _chat.secret;
@@ -999,6 +1146,8 @@ class _ChatViewState extends State<ChatView> {
             danger: question == SecretQuestion.close,
             onPressed: () => _ask(question),
           ),
+      for (final MessageAction one in bound(chatActs, l10n, _here))
+        if (!one.danger) _entry(one),
       if ((_chat.pins?.messages.isNotEmpty ?? false) &&
           (_chat.info?.more.canPin ?? false))
         MenuEntry(
@@ -1006,15 +1155,8 @@ class _ChatViewState extends State<ChatView> {
           label: l10n.talkUnpinAll,
           onPressed: () => _askAbout(const _AskUnpin()),
         ),
-      if (_chat.info?.more.canLeave ?? false)
-        MenuEntry(
-          icon: AppIcon.leave,
-          label: _chat.kind == ChatKind.channel
-              ? l10n.talkLeaveChannel
-              : l10n.talkLeaveGroup,
-          danger: true,
-          onPressed: () => _askAbout(const _AskLeave()),
-        ),
+      for (final MessageAction one in bound(chatActs, l10n, _here))
+        if (one.danger) _entry(one),
     ];
     return items.isEmpty
         ? null
@@ -1031,6 +1173,13 @@ class _ChatViewState extends State<ChatView> {
           );
   }
 
+  static Widget _entry(MessageAction one) => MenuEntry(
+    icon: one.icon,
+    label: one.label,
+    danger: one.danger,
+    onPressed: one.run,
+  );
+
   List<Widget> _bottom(
     BuildContext context,
     AppLocalizations l10n,
@@ -1038,7 +1187,6 @@ class _ChatViewState extends State<ChatView> {
     String title,
   ) {
     final ChatRefused? refusal = _refusal;
-    final Message? deleting = _deleting;
     final Message? editing = _editing;
     final Message? reply = _reply;
     final SecretInfo? secret = _chat.secret;
@@ -1057,11 +1205,29 @@ class _ChatViewState extends State<ChatView> {
         ),
       if (FileNotice.of(_chat) case final FileNotice notice)
         _bar(l10n, onClose: _chat.forgetRefusal, child: notice),
-      if (_chat.kept)
+      if (_chat.note case final ChatNote what)
         _bar(
           l10n,
           onClose: _chat.forgetRefusal,
-          child: Text(l10n.talkKept, textAlign: TextAlign.center, style: note),
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              noteText(l10n, what),
+              textAlign: TextAlign.center,
+              style: note,
+            ),
+          ),
+        ),
+      if (_chat.peeks)
+        Row(
+          spacing: 8,
+          children: <Widget>[
+            Expanded(child: Text(l10n.actPeekNote, style: note)),
+            TextButton(
+              onPressed: _chat.stopPeeking,
+              child: Text(l10n.actPeekStop),
+            ),
+          ],
         ),
       if (secret != null && onSoftEraseClosed != null)
         _bar(
@@ -1069,7 +1235,7 @@ class _ChatViewState extends State<ChatView> {
           onClose: onSoftEraseClosed,
           child: ErrorNote(l10n.warningSoftErase),
         ),
-      if (deleting != null) ..._confirm(l10n, deleting),
+      if (_deleting.isNotEmpty) ..._confirm(l10n, _deleting),
       if (_asking case final _Ask ask)
         KeyedSubtree(
           // Нове питання — нова й відповідь: позначка попереднього лишилась би.
@@ -1101,7 +1267,7 @@ class _ChatViewState extends State<ChatView> {
       else if (_chat.info?.more.canJoin ?? false)
         Center(
           child: FilledButton(
-            onPressed: () => _chat.join(on: true),
+            onPressed: _chat.join,
             child: Text(
               _chat.kind == ChatKind.channel
                   ? l10n.talkJoinChannel
@@ -1124,13 +1290,16 @@ class _ChatViewState extends State<ChatView> {
           AttachPanel(
             attachment: _attachment,
             file: file,
-            kind: _chat.kind,
+            // Замінене одноразовим не стає, а пропонують це лише в розмові з людиною.
+            kind: _replacing ? ChatKind.group : _chat.kind,
             timer: _chat.secret?.timer ?? 0,
             tooLong: _captionTooLong || _attachment.isTooLong,
             noPlace: _attachment.hasNoPlace(_text.text),
             onChanged: _focusField,
             onSend: _send,
           ),
+        if (_replacing && _attachment.files.length > 1)
+          ErrorNote(l10n.actReplaceOne),
       ],
       for (final ChatSlot panel in composerPanels) ?panel(context, _chat),
     ];
@@ -1155,18 +1324,20 @@ class _ChatViewState extends State<ChatView> {
         if (editing != null)
           QuoteBar(
             icon: AppIcon.composerEdit,
-            title: l10n.composerEditing,
+            title: _replacing ? l10n.actReplacing : l10n.composerEditing,
             text: _excerpt(l10n, editing),
             onClose: _stopEditing,
           ),
         if (reply != null)
           QuoteBar(
             icon: AppIcon.composerReply,
-            title: l10n.messageReplyTo(_authorOf(l10n, reply, title)),
-            text: _excerpt(l10n, reply),
+            title: _chat.replyQuote == null
+                ? l10n.messageReplyTo(_authorOf(l10n, reply, title))
+                : l10n.actQuoteTo(_authorOf(l10n, reply, title)),
+            text: _chat.replyQuote ?? _excerpt(l10n, reply),
             onClose: () => _setReply(null),
           )
-        else if (_draftReply != 0)
+        else if (!_chat.replySpot.isNone)
           QuoteBar(
             icon: AppIcon.composerReply,
             title: l10n.messageReply,
@@ -1191,8 +1362,7 @@ class _ChatViewState extends State<ChatView> {
           DesignNode.messageField: (_) => MessageField(
             controller: _text,
             focusNode: _field,
-            // Секретний чат шле лише слова (AUDIT.md D122).
-            canMark: _chat.kind != ChatKind.secret,
+            onLink: () => _askAbout(_AskLink(_text.chosen)),
             label: switch (_chat.kind) {
               _ when _chat.topic != 0 => l10n.talkToTopic(title, _chat.title),
               ChatKind.group => l10n.composerToGroup(title),
@@ -1203,7 +1373,9 @@ class _ChatViewState extends State<ChatView> {
             maxLength: messageMax,
             onChanged: _onText,
             onSubmitted: _send,
-            onPastePicture: _editing == null ? _attachment.paste : null,
+            onPastePicture: _editing == null || _replacing
+                ? _attachment.paste
+                : null,
           ),
           DesignNode.sendButton: (BuildContext context) =>
               (_editing == null &&
@@ -1288,17 +1460,19 @@ class _ChatViewState extends State<ChatView> {
             ),
           ),
         ),
+        _AskLink(:final TextRange part) => LinkPanel(
+          now: linkOn(_text.value.marks, part.start, part.end),
+          onClose: _settled,
+          onDone: (String? address) => _settled(() {
+            _text.link(part, address);
+            _onText();
+          }),
+        ),
         _AskUnpin() => AskPanel(
           text: l10n.talkUnpinAllAsk,
           action: l10n.talkUnpinAll,
           onNo: _settled,
           onYes: (_) => _settled(_chat.unpinAll),
-        ),
-        _AskLeave() => AskPanel(
-          text: l10n.talkLeaveAsk(_chat.title),
-          action: l10n.talkLeave,
-          onNo: _settled,
-          onYes: (_) => _settled(() => _chat.join(on: false)),
         ),
       };
 
@@ -1318,10 +1492,18 @@ class _ChatViewState extends State<ChatView> {
   );
 
   /// Друга згода — на екрані, а не діалогом: він лишився б поверх екрана, який змінило ядро.
-  List<Widget> _confirm(AppLocalizations l10n, Message message) {
-    final bool sent = message.id > 0;
+  List<Widget> _confirm(AppLocalizations l10n, List<Message> messages) {
+    final bool sent = messages.first.id > 0;
+    final bool mine = messages.every((Message one) => one.canDelete);
+    final bool all = messages.every((Message one) => one.canRevoke);
     return <Widget>[
-      ErrorNote(sent ? l10n.messageDeleteConfirm : l10n.messageDiscardConfirm),
+      ErrorNote(
+        !sent
+            ? l10n.messageDiscardConfirm
+            : messages.length == 1
+            ? l10n.messageDeleteConfirm
+            : l10n.actDeleteMany(messages.length),
+      ),
       Wrap(
         alignment: WrapAlignment.center,
         spacing: 8,
@@ -1330,27 +1512,27 @@ class _ChatViewState extends State<ChatView> {
           CancelButton(
             label: l10n.actionCancel,
             onPressed: () {
-              setState(() => _deleting = null);
+              setState(() => _deleting = const <Message>[]);
               _focusField();
             },
           ),
           if (!sent)
             FilledButton(
-              onPressed: () => _delete(message, forAll: false),
+              onPressed: () => _delete(messages, forAll: false),
               child: Text(l10n.messageDiscard),
             ),
-          if (sent && message.canDelete)
+          if (sent && mine)
             _choice(
               l10n.messageDeleteForMe,
               // Головна кнопка — одна: та, яку вибрано в налаштуваннях (F67).
-              main: !message.canRevoke || !widget.chats.prefs.forAll,
-              onPressed: () => _delete(message, forAll: false),
+              main: !all || !widget.chats.prefs.forAll,
+              onPressed: () => _delete(messages, forAll: false),
             ),
-          if (sent && message.canRevoke)
+          if (sent && all)
             _choice(
               l10n.messageDeleteForAll,
-              main: !message.canDelete || widget.chats.prefs.forAll,
-              onPressed: () => _delete(message, forAll: true),
+              main: !mine || widget.chats.prefs.forAll,
+              onPressed: () => _delete(messages, forAll: true),
             ),
         ],
       ),
@@ -1384,10 +1566,13 @@ final class _AskPin extends _Ask {
   final Message message;
 }
 
-final class _AskUnpin extends _Ask {
-  const _AskUnpin();
+/// Яку адресу дати вибраним словам.
+final class _AskLink extends _Ask {
+  const _AskLink(this.part);
+
+  final TextRange part;
 }
 
-final class _AskLeave extends _Ask {
-  const _AskLeave();
+final class _AskUnpin extends _Ask {
+  const _AskUnpin();
 }

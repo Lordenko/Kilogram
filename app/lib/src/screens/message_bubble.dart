@@ -10,6 +10,7 @@ import '../chats/voices.dart';
 import '../content/contents.dart';
 import '../content/forwarded.dart';
 import '../content/marked.dart';
+import '../content/pickable_text.dart';
 import '../content/poll.dart' show pollText;
 import '../content/reactions.dart' show reactedOf, reactionText;
 import '../content/scene.dart';
@@ -365,6 +366,12 @@ class MessageBubble extends StatelessWidget {
         content: _Content(
           markOf: (int at) =>
               album.isEmpty ? (message.id, at) : albumMark(album, at),
+          pickable: Pickable.of(
+            ChatLinks.of(context)?.chat,
+            content.text,
+            message,
+            album,
+          ),
           content: content,
           meta: scene.meta,
           overMeta: _Meta(
@@ -630,6 +637,7 @@ class _Quote extends StatelessWidget {
 class _Content extends StatelessWidget {
   const _Content({
     required this.markOf,
+    required this.pickable,
     required this.content,
     required this.meta,
     required this.overMeta,
@@ -639,6 +647,7 @@ class _Content extends StatelessWidget {
 
   /// Чия це мітка й котра вона там: за цим ядро знає, куди вона веде.
   final (int, int) Function(int at) markOf;
+  final Pickable? pickable;
   final BubbleContent content;
   final Widget meta;
   final Widget overMeta;
@@ -683,6 +692,7 @@ class _Content extends StatelessWidget {
         body: MarkedText(
           text: content.text,
           tone: tone,
+          pickable: pickable,
           onMark: chat == null
               ? null
               : (int at) {

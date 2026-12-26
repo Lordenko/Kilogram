@@ -27,6 +27,7 @@ use kg_store::chats::{
 use kg_store::{Lock, StoreError};
 
 use crate::files::{Letter, Stash, Unloaded, fits_once};
+use crate::net::marks::{overheard, whispered};
 use crate::net::{Parcel, Remote, SecretWork, Uploaded, Work, cut, mime};
 
 /// Стільки чатів разом із закритими: у кожного свої дві комірки кільця, а частина з них завжди
@@ -61,6 +62,12 @@ mod stage {
     pub(super) const CLOSED: u8 = 5;
 }
 
+/// Текст і його оформлення, як воно лежить у базі.
+pub(crate) type Words = (String, Vec<u8>);
+
+/// Чого не зроблено: чат і чому.
+pub(crate) type Refused = Vec<(i64, ChatRefusal)>;
+
 /// Чого хоче людина.
 pub(crate) enum Wish {
     /// Почати чат із людиною.
@@ -78,7 +85,7 @@ pub(crate) enum Wish {
     Send {
         chat: i64,
         reply: i64,
-        text: String,
+        text: Words,
         random: i64,
         /// Замість цього невдалого.
         instead: Option<i32>,
@@ -105,6 +112,8 @@ pub(crate) enum Wish {
         chat: i64,
         id: i32,
     },
+    /// Стерти всю історію: в обох, як і кожне окреме повідомлення.
+    Clear(i64),
     Read {
         chat: i64,
         upto: i32,
@@ -121,6 +130,7 @@ impl Wish {
         match self {
             Self::Start(chat)
             | Self::Accept(chat)
+            | Self::Clear(chat)
             | Self::Close { chat, .. }
             | Self::Timer { chat, .. }
             | Self::Send { chat, .. }
@@ -138,7 +148,7 @@ impl Wish {
 pub(crate) struct Post {
     pub(crate) letter: Letter,
     pub(crate) stash: Stash,
-    pub(crate) text: String,
+    pub(crate) text: Words,
     pub(crate) random: i64,
 }
 
@@ -195,6 +205,7 @@ impl From<ChatError> for Fail {
         match error {
             ChatError::Memory => Self::Store(StoreError::Unexpected),
             ChatError::TooLong => Self::No(ChatRefusal::TooLong),
+            ChatError::Unhidden => Self::No(ChatRefusal::Forbidden),
             ChatError::Packet | ChatError::Old | ChatError::Broken => Self::Broken,
         }
     }
@@ -298,28 +309,32 @@ impl Whisper {
     pub(crate) fn grant(
         &mut self,
         db: &mut Chats<'_>,
-        wish: Wish,
+        wishes: Vec<Wish>,
         now: i32,
-    ) -> Result<(Touched, Outcome, Result<(), ChatRefusal>), StoreError> {
+    ) -> Result<(Touched, Outcome, Refused), StoreError> {
         let mut out = Outcome::default();
-        let (touched, done) = db.with_secrets(&mut OsEntropy, |s| {
-            let chat = wish.chat();
+        let (touched, refused) = db.with_secrets(&mut OsEntropy, |s| {
             let mut turn = Turn {
                 s,
                 out: &mut out,
                 now,
             };
-            match self.perform(&mut turn, wish) {
-                Ok(()) => Ok(Ok(())),
-                Err(Fail::No(why)) => Ok(Err(why)),
-                Err(Fail::Store(error)) => Err(error),
-                Err(Fail::Broken) => {
-                    turn.break_up(chat)?;
-                    Ok(Err(ChatRefusal::Gone))
+            let mut refused = Vec::new();
+            for wish in wishes {
+                let chat = wish.chat();
+                match self.perform(&mut turn, wish) {
+                    Ok(()) => {}
+                    Err(Fail::No(why)) => refused.push((chat, why)),
+                    Err(Fail::Store(error)) => return Err(error),
+                    Err(Fail::Broken) => {
+                        turn.break_up(chat)?;
+                        refused.push((chat, ChatRefusal::Gone));
+                    }
                 }
             }
+            Ok(refused)
         })?;
-        Ok((touched, out, done))
+        Ok((touched, out, refused))
     }
 
     /// Повідомлення, якого наші ядра самі не пишуть, а чужі застосунки — так: одноразове.
@@ -347,6 +362,7 @@ impl Whisper {
                 timer: message.ttl,
                 content: Content::File.code(),
                 text: String::new(),
+                marks: Vec::new(),
                 detail: String::new(),
                 reply: None,
                 flags: message_flags::PENDING,
@@ -587,12 +603,13 @@ impl Whisper {
                 if turn.s.count_waiting()? >= WAITING_MAX {
                     return Err(Fail::No(ChatRefusal::TooMany));
                 }
-                if let Some(id) = instead {
-                    let old = turn.s.random(chat.chat, id)?;
-                    turn.s.delete(chat.chat, old.as_slice())?;
-                }
                 let mut talk = self.open(turn, chat)?;
                 self.say(turn, &mut talk, (reply, text, random))?;
+                // Відмова записує вже зроблене: прибране раніше зникло б разом із текстом.
+                if let Some(id) = instead {
+                    let old = turn.s.random(talk.chat.chat, id)?;
+                    turn.s.delete(talk.chat.chat, old.as_slice())?;
+                }
                 self.keep(turn, &talk)
             }
             Wish::Post { chat, reply, posts } => {
@@ -606,6 +623,20 @@ impl Whisper {
                 // бачила б невдачу, а половина файлів пішла б.
                 let ready = posts.into_iter().map(|post| Ready::new(post, chat.timer));
                 let ready = ready.collect::<Step<Vec<_>>>()?;
+                // Про підпис теж спершу: інакше відмова прийшла б, коли файл уже вивантажено.
+                let talk = self.open(turn, chat)?;
+                for ready in ready.iter().filter(|ready| !ready.text.1.is_empty()) {
+                    let (text, marks) = &ready.text;
+                    talk.protocol.takes(&Message {
+                        random_id: ready.random,
+                        ttl: talk.chat.timer,
+                        spans: whispered(text, marks),
+                        text: text.clone(),
+                        media: Media::None,
+                        reply_to: None,
+                    })?;
+                }
+                let chat = talk.chat;
                 for (place, ready) in ready.into_iter().enumerate() {
                     turn.queue(&chat, reply.filter(|_| place == 0), ready)?;
                 }
@@ -639,6 +670,21 @@ impl Whisper {
                 turn.load(chat.chat, id)
             }
             Wish::Delete { chat, id } => self.delete(turn, chat, id),
+            Wish::Clear(chat) => {
+                // Номери тих, що ще в черзі, вже зайнято: під ними мусить піти порожнє.
+                for id in turn.s.all_waiting(chat)? {
+                    self.delete(turn, chat, id)?;
+                }
+                let found = turn.find(chat)?;
+                turn.stop_loads(chat)?;
+                turn.s.clear(chat)?;
+                if found.stage != stage::OPEN {
+                    return Ok(());
+                }
+                let mut talk = self.open(turn, found)?;
+                self.act(turn, &mut talk, Action::Flush)?;
+                self.keep(turn, &talk)
+            }
             Wish::Read { chat, upto } => {
                 let found = turn.find(chat)?;
                 let date = turn.s.read(chat, upto, turn.now)?;
@@ -1043,10 +1089,20 @@ impl Whisper {
         &self,
         turn: &mut Turn<'_, '_, '_>,
         talk: &mut Talk,
-        (reply, text, random): (i64, String, i64),
+        (reply, (text, marks), random): (i64, Words, i64),
     ) -> Step<()> {
         let chat = talk.chat.chat;
         let reply = turn.origin(chat, reply)?;
+        let message = Message {
+            random_id: random,
+            ttl: talk.chat.timer,
+            spans: whispered(&text, &marks),
+            text: text.clone(),
+            media: Media::None,
+            reply_to: reply,
+        };
+        // До запису: інакше невдале лишилось би в чаті, а текст повернувся б ще й у поле.
+        talk.protocol.takes(&message)?;
         let id = turn.s.add(&SecretMessage {
             chat,
             random,
@@ -1054,19 +1110,13 @@ impl Whisper {
             out: true,
             timer: talk.chat.timer,
             content: Content::Text.code(),
-            text: text.clone(),
+            text,
+            marks,
             detail: String::new(),
             reply,
             flags: message_flags::PENDING,
             file: None,
         })?;
-        let message = Message {
-            random_id: random,
-            ttl: talk.chat.timer,
-            text,
-            media: Media::None,
-            reply_to: reply,
-        };
         self.write(turn, talk, message, (id, None))
     }
 
@@ -1121,6 +1171,7 @@ impl Whisper {
         let message = Message {
             random_id: sent.random,
             ttl: sent.timer,
+            spans: whispered(&sent.text, &sent.marks),
             text: sent.text,
             media: Media::File(Box::new(note)),
             reply_to: sent.reply,
@@ -1335,6 +1386,7 @@ impl Turn<'_, '_, '_> {
             timer: 0,
             content: content.code(),
             text: String::new(),
+            marks: Vec::new(),
             detail: detail.to_owned(),
             reply: None,
             flags: message_flags::SERVICE,
@@ -1435,7 +1487,8 @@ impl Turn<'_, '_, '_> {
             out: true,
             timer: chat.timer,
             content: content.0.code(),
-            text,
+            text: text.0,
+            marks: text.1,
             detail: content.1,
             reply,
             flags: message_flags::PENDING | guard(chat.timer),
@@ -1511,6 +1564,7 @@ impl Turn<'_, '_, '_> {
         } else {
             cut(message.text, SHOWN_MESSAGE_MAX)
         };
+        let marks = overheard(&text, message.spans);
         let once = content == Content::OneTime;
         let file = match (message.media, file.and_then(server_file)) {
             (Media::File(note), Some(at)) if once => attached(note.bare(), &at, once)?,
@@ -1530,6 +1584,7 @@ impl Turn<'_, '_, '_> {
             timer,
             content: content.code(),
             text,
+            marks,
             detail,
             reply: message.reply_to,
             flags,
@@ -1575,7 +1630,7 @@ const fn guard(timer: i32) -> u32 {
 
 /// Повідомлення з файлом, готове до запису: далі відмовити може лише база.
 struct Ready {
-    text: String,
+    text: Words,
     random: i64,
     content: (Content, String),
     file: File,

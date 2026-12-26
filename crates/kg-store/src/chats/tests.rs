@@ -3,6 +3,7 @@
 use super::*;
 use crate::db::tests::{Dir, arena, canary, file_has, key};
 
+mod acts;
 mod extra;
 mod library;
 mod rooms;
@@ -60,6 +61,7 @@ fn message(chat: i64, id: i32) -> Message {
 
 fn dialog(chat: i64, top: i32, read_in: i32, unread: u32) -> Change {
     Change::Dialog(Dialog {
+        lives: 0,
         chat,
         top,
         read_in,
@@ -348,6 +350,9 @@ fn a_page_drops_what_the_server_no_longer_has() {
 #[test]
 fn a_sent_message_replaces_the_queued_one() {
     let out = |random| Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         num: 0,
         random,
         chat: PERSON,
@@ -413,9 +418,12 @@ fn a_sent_message_replaces_the_queued_one() {
                     ..out(1)
                 }
         );
-        assert!(chats.cancel(GROUP, id).unwrap().is_none(), "чужий чат");
-        let (touched, random) = chats.cancel(PERSON, id).unwrap().unwrap();
-        assert_eq!(random, 1);
+        assert!(
+            chats.cancel(GROUP, &[id]).unwrap().1.is_empty(),
+            "чужий чат"
+        );
+        let (touched, randoms) = chats.cancel(PERSON, &[id]).unwrap();
+        assert_eq!(randoms, [1]);
         assert!(touched.gone.contains(&(PERSON, id)));
         // Номер не повторюється: запізніла дія не зачепить іншого повідомлення.
         let touched = chats.enqueue(vec![out(3)], 5000).unwrap().unwrap().touched;
@@ -440,6 +448,9 @@ fn a_postponed_one_stays_out_of_the_chat() {
         marks: Vec::new(),
         forward: None,
         reply: 0,
+        quote: None,
+        excerpt: String::new(),
+        edit: 0,
         load: None,
         album: None,
         quiet: false,
@@ -480,7 +491,7 @@ fn a_postponed_one_stays_out_of_the_chat() {
 
         chats.enqueue(vec![out(2, 9000)], 5000).unwrap().unwrap();
         let id = chats.outbox_later(PERSON).unwrap()[0].id;
-        let (touched, _) = chats.cancel(PERSON, id).unwrap().unwrap();
+        let (touched, _) = chats.cancel(PERSON, &[id]).unwrap();
         assert!(touched.later.contains(&PERSON));
         assert!(chats.outbox_later(PERSON).unwrap().is_empty());
     });
@@ -490,6 +501,9 @@ fn a_postponed_one_stays_out_of_the_chat() {
 #[test]
 fn an_album_is_queued_whole() {
     let out = |random| Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         num: 0,
         random,
         chat: PERSON,
@@ -566,6 +580,9 @@ fn the_list_is_ordered_like_everywhere_else() {
         assert_eq!(order(chats), [4, 5, 2, 3, 1]);
         assert!(!chats.header(1).unwrap().unwrap().pinned);
         let waiting = Outgoing {
+            edit: 0,
+            excerpt: String::new(),
+            quote: None,
             topic: 0,
             marks: Vec::new(),
             forward: None,
@@ -737,6 +754,9 @@ fn text_is_not_on_disk_in_the_clear() {
 #[test]
 fn a_chat_that_is_gone_leaves_no_history() {
     let out = Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         topic: 0,
         marks: Vec::new(),
         forward: None,
@@ -768,7 +788,7 @@ fn a_chat_that_is_gone_leaves_no_history() {
         assert!(empty(chats));
         assert_eq!(chats.outbox(CHANNEL.into()).unwrap().len(), 1);
         assert_eq!(chats.header(CHANNEL).unwrap().unwrap().top, 0);
-        chats.cancel(CHANNEL, id).unwrap().unwrap();
+        assert_eq!(chats.cancel(CHANNEL, &[id]).unwrap().1.len(), 1);
         assert!(chats.header(CHANNEL).unwrap().is_none());
     });
     with("gone-left", |chats| {

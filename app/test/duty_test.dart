@@ -58,7 +58,7 @@ class _Core extends FakeCoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],

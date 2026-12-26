@@ -72,6 +72,7 @@ String contentText(
       out ? l10n.contentSecretInviteOut : l10n.contentSecretInvite(other),
     Content.screenshot => l10n.contentScreenshot(out ? l10n.chatYou : other),
     Content.guarded || Content.guardAsked => '',
+    Content.cleared => l10n.contentCleared,
   };
   // Одноразове — без будь-якої подробиці, навіть якби ядро її дало (інваріант 15).
   if (detail.isEmpty || content == Content.oneTime) {
@@ -252,6 +253,19 @@ String timerText(AppLocalizations l10n, int seconds) {
     _ => l10n.durationSeconds(seconds),
   };
 }
+
+/// День і година.
+String momentText(int date) => '${dateText(date)} ${clockText(date)}';
+
+/// Що сказати про зроблене.
+String noteText(AppLocalizations l10n, ChatNote note) => switch (note) {
+  ChatNote.kept => l10n.talkKept,
+  ChatNote.linkCopied => l10n.actLinkCopied,
+  ChatNote.linkFailed => l10n.actLinkFailed,
+  ChatNote.nothingThere => l10n.actNothingThere,
+  ChatNote.pictureCopied => l10n.actPictureCopied,
+  ChatNote.pictureFailed => l10n.actPictureFailed,
+};
 
 /// Стан свого повідомлення.
 String deliveryText(

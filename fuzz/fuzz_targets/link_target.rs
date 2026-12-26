@@ -60,6 +60,10 @@ fuzz_target!(|bytes: &[u8]| {
             topic,
             post,
         } => assert!(channel > 0 && topic >= 0 && post > 0),
+        Target::Folder(slug) => {
+            let known = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+            assert!((1..=128).contains(&slug.len()) && slug.chars().all(known));
+        }
         Target::Unsupported | Target::Bad => {}
     }
 });

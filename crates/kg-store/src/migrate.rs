@@ -80,9 +80,13 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_16,
     },
-    // 17 — файли на потім у черзі надсилання (фаза 5, «Медіа»).
+    // 17 — дії над чатами (фаза 5).
     Migration {
         sql: crate::chats::MIGRATION_17,
+    },
+    // 18 — файли на потім у черзі надсилання (фаза 5, «Медіа»).
+    Migration {
+        sql: crate::chats::MIGRATION_18,
     },
 ];
 
@@ -168,7 +172,9 @@ mod tests {
         "44c30619c50537d9cfd3ade3f072c43cf89bd718ad3bdb286a656dc1be47de46",
         // 16 — стікери, GIF і власні емодзі, «Стікери й вкладення» фази 5.
         "1581da896d3bbcfeca1a3f34398fdb7fedddfe663d23b4d26244393233563fb0",
-        // 17 — файли на потім у черзі, «Медіа» фази 5.
+        // 17 — дії над чатами, «Дії» фази 5.
+        "7da66f2471660cce66ca28d1a32e8674ac2da2413f4522765715edde1f44b777",
+        // 18 — файли на потім у черзі, «Медіа» фази 5.
         "02a37623e1d247540072eaec681a777c266827988b9be6edbbe21841f501a2ee",
     ];
 

@@ -1,4 +1,5 @@
 mod accounts;
+mod acts;
 #[path = "../../../kg-platform-linux/tests/support/bus.rs"]
 mod bus;
 pub mod calls;
@@ -474,10 +475,11 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 26] = [
+    let scenarios: [(&str, Scenario); 27] = [
         ("session", session),
         ("chats", chats::run),
         ("talk", talk::run),
+        ("acts", acts::run),
         ("duty", duty::run),
         ("secret", secret::run),
         ("stock", stock::run),

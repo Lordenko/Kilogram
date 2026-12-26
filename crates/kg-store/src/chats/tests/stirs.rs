@@ -272,6 +272,9 @@ fn a_scene_goes_with_its_chat() {
             reply: 0,
             load: None,
             album: None,
+            quote: None,
+            excerpt: String::new(),
+            edit: 0,
             quiet: false,
             later: 0,
         };

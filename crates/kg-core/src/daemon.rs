@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{
-    BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
+    ActAsk, BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
     DESIGN_MAX, DutyNews, FileAsk, FileNews, FileTrouble, GuardAsk, LOCK_LOOK_LEN, LinkInfo,
     LinkStep, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Motion, PlayAsk, Posted,
     Refusal, SceneAsk, SceneNews, Status, StudioAsk, StudioNews, SystemAsk, SystemNews, TalkNews,
@@ -1568,6 +1568,7 @@ impl Daemon {
             ToCore::OpenChat { chat, at } => Ask::Open {
                 room: chat.into(),
                 at,
+                peek: false,
             },
             ToCore::Warm(WarmAsk::Place(spot)) => {
                 // Запізніле: розмову вже закрито. Про невідкриту UI не каже нічого.
@@ -1606,6 +1607,21 @@ impl Daemon {
             },
             ToCore::Talk(ask) => ask.into(),
             ToCore::Duty(ask) => Ask::Duty(Box::new(ask.into())),
+            ToCore::Act(ActAsk::Replace {
+                chat,
+                id,
+                marks,
+                text,
+            }) => {
+                self.me.files.replace((chat, id), text, marks);
+                return Ok(());
+            }
+            ToCore::Act(ask) => ask.into(),
+            ToCore::Delete { chat, id, for_all } => Ask::Delete {
+                chat,
+                ids: vec![id],
+                for_all,
+            },
             ToCore::Scene(SceneAsk::Photo { wall }) => {
                 self.me.files.ask_wall(wall);
                 return Ok(());
@@ -1614,7 +1630,6 @@ impl Daemon {
                 Some(dressing) => Ask::Scene(dressing),
                 None => return Ok(()),
             },
-            ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
             ToCore::StartSecret { chat } => Ask::StartSecret(chat),
@@ -1672,7 +1687,7 @@ impl Daemon {
             _ => return Ok(()),
         };
         match &mut ask {
-            Ask::Open { room, at } => {
+            Ask::Open { room, at, .. } => {
                 self.come_to(*room, at)?;
                 self.me.files.attend(Some(room.chat));
             }
@@ -2780,6 +2795,9 @@ fn outdate(asks: &mut VecDeque<Ask>, new: &Ask) {
         Ask::Duty(new) => {
             asks.retain(|old| !matches!(old, Ask::Duty(old) if new.replaces(old)));
         }
+        Ask::Act(new) => {
+            asks.retain(|old| !matches!(old, Ask::Act(old) if new.replaces(old)));
+        }
         Ask::Stock(new) => {
             asks.retain(|old| !matches!(old, Ask::Stock(old) if new.replaces(old)));
         }
@@ -2820,7 +2838,11 @@ mod tests {
     fn what_was_read_in_a_topic_outlives_the_next_topic() {
         let open = |topic| {
             let room = Room { chat: 5, topic };
-            Ask::Open { room, at: 0 }
+            Ask::Open {
+                room,
+                at: 0,
+                peek: false,
+            }
         };
         let read = |id| Ask::Read { chat: 5, id };
         let mut asks = VecDeque::new();

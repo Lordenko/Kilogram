@@ -27,8 +27,8 @@ use kg_crypto::{Entropy, OsEntropy, wipe_call_stack};
 use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
     COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, LoadRules,
-    MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX, PICKED, PICTURE_MAX, PictureOf, SceneNews,
-    Trimmed,
+    MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX, PICKED, PICTURE_MAX, PictureOf, ReplyTo,
+    SceneNews, Trimmed,
 };
 use kg_movie::Cut;
 use kg_secmem::Held;
@@ -380,7 +380,9 @@ fn takes(auto: Option<LoadRules>, weight: Option<Weight>, need: Need) -> bool {
 pub(crate) struct Envelope {
     pub(crate) chat: i64,
     pub(crate) topic: i32,
-    pub(crate) reply: i64,
+    pub(crate) reply: ReplyTo,
+    /// Повідомлення, у якому це замінить файл; 0 — надіслати нове.
+    pub(crate) edit: i64,
     pub(crate) text: String,
     /// Одноразово.
     pub(crate) once: Option<OnceFor>,
@@ -1160,21 +1162,41 @@ impl Files {
                     chat,
                     topic,
                     reply,
+                    edit: 0,
                     text,
                     marks,
                     once,
                     quiet,
                     later,
                 };
-                if self.voice_goes() {
-                    // Друге натискання нічого не міняє.
-                    self.held.get_or_insert(envelope);
-                } else {
-                    self.send_or_unpick(envelope);
-                }
+                self.seal(envelope);
             }
             // Це — до сховища напряму: файлів у дорозі воно не торкається.
             FileAsk::SetCache(_) | FileAsk::ClearCache(_) | FileAsk::AskCache => {}
+        }
+    }
+
+    /// Замінює файл надісланого повідомлення вибраним.
+    pub(crate) fn replace(&mut self, (chat, edit): (i64, i64), text: &str, marks: &[u8]) {
+        self.seal(Envelope {
+            chat,
+            topic: 0,
+            reply: ReplyTo::default(),
+            edit,
+            text: text.to_owned(),
+            marks: marks.to_vec(),
+            once: None,
+            quiet: false,
+            later: 0,
+        });
+    }
+
+    fn seal(&mut self, envelope: Envelope) {
+        if self.voice_goes() {
+            // Друге натискання нічого не міняє.
+            self.held.get_or_insert(envelope);
+        } else {
+            self.send_or_unpick(envelope);
         }
     }
 
@@ -1291,6 +1313,10 @@ impl Files {
             .iter()
             .any(|file| file.cut && file.photo.is_none())
         {
+            return Err(FileTrouble::Forbidden);
+        }
+        // Замінити можна лише одним.
+        if envelope.edit != 0 && picks.files.len() != 1 {
             return Err(FileTrouble::Forbidden);
         }
         self.voice = false;

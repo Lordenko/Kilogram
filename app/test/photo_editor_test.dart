@@ -40,7 +40,7 @@ class _Core extends FakeCoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
@@ -374,7 +374,7 @@ void main() {
       find.widgetWithText(ChoiceChip, _l10n.contentFile),
     );
     expect(file.onSelected, isNull);
-    attachment.send(5, '', reply: 0);
+    attachment.send(5, '', reply: ReplySpot.none);
     expect(core.looks.single.photo, isTrue);
   });
 

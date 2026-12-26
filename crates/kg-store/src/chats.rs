@@ -24,6 +24,7 @@ use crate::error::StoreError;
 use crate::media::MediaId;
 use crate::ring::Ring;
 
+mod acts;
 mod extra;
 mod files;
 mod folders;
@@ -36,6 +37,8 @@ mod stirs;
 mod topics;
 mod write;
 
+pub(crate) use acts::MIGRATION_17;
+pub use acts::{Quote, Unseen};
 pub(crate) use extra::MIGRATION as MIGRATION_9;
 pub use extra::{Answer, Extra, Mark, Poll, Reaction, Votes, answer_flags, poll_flags};
 pub use files::{Face, Kept, SMALL_MAX, Stored};
@@ -57,8 +60,8 @@ pub(crate) use stirs::MIGRATION as MIGRATION_15;
 pub use stirs::Stirs;
 pub use topics::{Topic, TopicRow, topic_flags};
 
-/// Міграція 17: коли надіслати; 0 — щойно файл буде на сервері.
-pub(crate) const MIGRATION_17: &str =
+/// Міграція 18: коли надіслати; 0 — щойно файл буде на сервері.
+pub(crate) const MIGRATION_18: &str =
     "ALTER TABLE tg_outbox ADD COLUMN later INTEGER NOT NULL DEFAULT 0;";
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
@@ -281,7 +284,7 @@ pub(crate) const MIGRATION_11: &str =
 const CHANNELS_BELOW: i64 = -1_000_000_000_000;
 
 /// Скільки ненадісланих повідомлень тримає черга акаунта.
-pub const OUTBOX_MAX: u32 = 100;
+pub const OUTBOX_MAX: u32 = 500;
 
 /// Що можна в чаті: [`Peer::flags`].
 pub mod peer_flags {
@@ -314,6 +317,10 @@ pub mod peer_flags {
     /// Копіювати й пересилати заборонив хтось із двох (F301). Про це каже не сам об'єкт людини, а
     /// окрема відповідь, тож новий об'єкт прапорця не знімає. Читається разом із [`PROTECTED`].
     pub const GUARDED: u32 = 1 << 13;
+    /// Має @ім'я: таку групу знайде й той, хто не в ній.
+    pub const PUBLIC: u32 = 1 << 14;
+    /// Міняти відомості про чат, зокрема автовидалення.
+    pub const INFO: u32 = 1 << 15;
     /// Контакт. Цей і наступні чотири кажуть, у які папки чат потрапляє сам, і стоять на тих самих
     /// місцях, що й у [`folder_flags`](super::folder_flags).
     pub const CONTACT: u32 = 1 << 16;
@@ -325,6 +332,8 @@ pub mod peer_flags {
     pub const BROADCAST: u32 = 1 << 19;
     /// Бот.
     pub const BOT: u32 = 1 << 20;
+    /// Створювати посилання-запрошення.
+    pub const INVITE: u32 = 1 << 21;
 }
 
 /// Властивості повідомлення: [`Message::flags`].
@@ -505,6 +514,8 @@ pub struct Dialog {
     pub pinned: bool,
     /// В архіві.
     pub archived: bool,
+    /// Скільки живуть нові повідомлення, секунд; 0 — завжди.
+    pub lives: i32,
 }
 
 /// Набране й не надіслане.
@@ -518,6 +529,8 @@ pub struct Draft {
     pub marks: Vec<u8>,
     /// На яке повідомлення відповідь; 0 — ні на яке.
     pub reply: i32,
+    /// На який його фрагмент.
+    pub quote: Option<Quote>,
     /// Коли набрано, Unix.
     pub date: i32,
 }
@@ -602,6 +615,12 @@ pub struct Outgoing {
     pub marks: Vec<u8>,
     /// На яке повідомлення відповідь; 0 — ні на яке.
     pub reply: i32,
+    /// На який його фрагмент. Осторонь, бо буває рідко, а чергу запитів тримає вся пам'ять.
+    pub quote: Option<Box<Quote>>,
+    /// Той самий фрагмент для показу: одним рядком і зі схованим.
+    pub excerpt: String,
+    /// Повідомлення, у якому це замінить файл; 0 — це нове повідомлення.
+    pub edit: i32,
     /// Що надсилається разом із текстом.
     pub load: Option<Load>,
     /// Альбом: його частини йдуть на сервер одним запитом.
@@ -628,6 +647,19 @@ pub struct Forward {
     pub bare: u8,
 }
 
+impl Draft {
+    /// Чи там те саме, що й у `new`: час і місце не важать.
+    pub(super) fn says(&self, new: &Self) -> bool {
+        (&self.text, &self.marks, self.reply, &self.quote)
+            == (&new.text, &new.marks, new.reply, &new.quote)
+    }
+
+    /// Чи в ній нічого немає.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.reply == 0
+    }
+}
+
 impl Outgoing {
     /// Чи чернетка розмови вже зайва: це набрано в полі вводу. Файл без підпису й переслане йдуть
     /// повз поле. Одноразове стирає її, хоч його підпису тут уже й не видно: у чернетці він
@@ -639,7 +671,9 @@ impl Outgoing {
         // А стікер — із панелі.
         let once = |load: &Load| load.media.is_none() && load.doc.is_none() && !spoken(load);
         let once = self.load.as_ref().is_some_and(once);
-        self.forward.is_none() && (self.load.is_none() || once || !self.text.is_empty())
+        self.edit == 0
+            && self.forward.is_none()
+            && (self.load.is_none() || once || !self.text.is_empty())
     }
 }
 
@@ -981,6 +1015,31 @@ pub enum Change {
     FolderGone(i32),
     /// Порядок папок.
     FolderOrder(Vec<i32>),
+    /// Чи показувати теги папок.
+    Tags(bool),
+    /// Усі згадки чи реакції розмови людина побачила.
+    AllLooked {
+        /// Розмова.
+        room: Room,
+        /// Згадки, а не реакції.
+        mentions: bool,
+    },
+    /// Скільки живуть нові повідомлення чату.
+    Lives {
+        /// Чат.
+        chat: i64,
+        /// Секунд; 0 — завжди.
+        seconds: i32,
+    },
+    /// Історію чату стерто, а сам він лишається.
+    Cleared(i64),
+    /// Сервер замінив файл (`kept`) чи відмовився.
+    Replaced {
+        /// Число рядка черги.
+        random: i64,
+        /// Чи замінив.
+        kept: bool,
+    },
     /// Стікери, GIF, власні емодзі й переліки їх.
     Stock(Box<Stock>),
 }

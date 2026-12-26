@@ -261,6 +261,9 @@ class FakeCoreClient implements CoreClient {
   DutyClient get duty => const _SilentDuty();
 
   @override
+  ActClient get acts => const _SilentAct();
+
+  @override
   PanelClient get panel => const _SilentPanel();
 
   @override
@@ -301,11 +304,11 @@ class FakeCoreClient implements CoreClient {
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
   }) {
-    _chats.send(chat, text, reply);
+    _chats.send(chat, text, reply.id);
     return true;
   }
 
@@ -387,7 +390,7 @@ class FakeCoreClient implements CoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
@@ -397,7 +400,7 @@ class FakeCoreClient implements CoreClient {
   }) => _chats.sendPicked(
     chat,
     text,
-    reply,
+    reply.id,
     photos: <int>[
       for (final PickedLook look in looks)
         if (look.photo) look.place,
@@ -476,9 +479,13 @@ class FakeCoreClient implements CoreClient {
   void recordVoice() => _play.record();
 
   @override
-  void sendVoice(int chat, {int reply = 0, bool once = false}) {
+  void sendVoice(
+    int chat, {
+    ReplySpot reply = ReplySpot.none,
+    bool once = false,
+  }) {
     if (_play.endRecord() case final int seconds) {
-      _chats.sendVoice(chat, seconds, reply, once: once);
+      _chats.sendVoice(chat, seconds, reply.id, once: once);
     }
   }
 
@@ -772,6 +779,13 @@ class _SilentScene implements SceneClient {
 
 class _SilentDuty implements DutyClient {
   const _SilentDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => true;
+}
+
+class _SilentAct implements ActClient {
+  const _SilentAct();
 
   @override
   Object? noSuchMethod(Invocation invocation) => true;

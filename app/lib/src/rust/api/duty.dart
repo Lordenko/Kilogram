@@ -5,6 +5,7 @@
 
 import '../api.dart';
 import '../frb_generated.dart';
+import 'act.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
@@ -61,7 +62,7 @@ bool sendLater({
   required int number,
   required PlatformInt64 chat,
   required int topic,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required int date,
   required String text,
   required List<MarkInfo> marks,

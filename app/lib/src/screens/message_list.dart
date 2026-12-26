@@ -27,6 +27,7 @@ import '../motion/pop.dart';
 import '../motion/still.dart';
 import '../motion/swipe.dart';
 import '../widgets/anchored_scroll.dart';
+import '../widgets/pick_row.dart';
 import 'ad_view.dart';
 import 'chat_outlines.dart';
 import 'chat_slots.dart';
@@ -791,8 +792,18 @@ class MessageListState extends State<MessageList>
     }
   }
 
+  /// Повідомлення, на якому стоїть клавіатура, доки вона у списку.
+  Message? get selected =>
+      _focus.hasFocus && _selected != null ? _window[_selected!] : null;
+
   void _openSelected() {
     final int? id = _selected;
+    if (_chat.picks.isOn) {
+      if (_window[id ?? 0] case final Message message) {
+        _chat.picks.toggle(<Message>[message]);
+      }
+      return;
+    }
     final RenderObject? row = _rows[id]?.context.findRenderObject();
     if (id != null && row is RenderBox && row.attached) {
       _openMenu(id, row.localToGlobal(row.size.center(Offset.zero)));
@@ -1209,9 +1220,15 @@ class _RowState extends State<_Row> {
           ? (bool yes) => chat.duties.answerUnprotect(message.id, yes: yes)
           : null,
     );
-    return SwipeReply(
-      find: _reply,
-      child: PickSlot(picked: widget.picked, child: bubble),
+    return PickRow(
+      picked: widget.picked,
+      onPick: ({required bool range}) => range
+          ? chat.picks.upTo(chat.window.messages, messages)
+          : chat.picks.toggle(messages),
+      child: SwipeReply(
+        find: _reply,
+        child: PickSlot(picked: widget.picked, child: bubble),
+      ),
     );
   }
 }

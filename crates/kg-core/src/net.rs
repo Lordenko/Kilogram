@@ -28,7 +28,7 @@ mod keys;
 mod letters;
 mod link;
 mod login;
-mod marks;
+pub(crate) mod marks;
 mod online;
 mod parse;
 mod privacy;
@@ -74,9 +74,9 @@ pub(crate) use self::secret::{Parcel, SecretWork};
 #[cfg(test)]
 pub(crate) use self::sync::Manager;
 pub(crate) use self::sync::{
-    Ad, Allowed, Ballot, Batch, Connected, Connection, DutyTold, DutyWork, Found, Full, Notice,
-    Origin, Page, Postponed, Query, SceneTold, SceneWork, Search, SearchWork, Side, StockTold,
-    StockWork, TalkWork, Then, Told, TopicEdit, Work, mime,
+    ActTold, ActWork, Ad, Allowed, Ballot, Batch, Connected, Connection, DutyTold, DutyWork, Found,
+    Full, Invitation, Invite, Notice, Origin, Page, Postponed, Query, SceneTold, SceneWork, Search,
+    SearchWork, Side, StockTold, StockWork, TalkWork, Then, Told, TopicEdit, Work, mime,
 };
 use crate::files::Unloaded;
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};

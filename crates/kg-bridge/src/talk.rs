@@ -2,7 +2,7 @@
 
 use kg_ipc::{TalkNews, folder_bits};
 
-use crate::api::talk as to;
+use crate::api::{self, talk as to};
 use crate::chats::{content, delivery, kind, message, refused};
 use crate::marks::shown;
 
@@ -36,7 +36,11 @@ pub(crate) fn info(news: TalkNews) -> to::TalkInfo {
             info.draft = Some(to::DraftInfo {
                 chat: draft.chat,
                 topic: draft.topic,
-                reply: draft.reply,
+                reply: api::act::ReplySpot {
+                    id: draft.reply.id,
+                    start: draft.reply.start,
+                    len: draft.reply.len,
+                },
                 text: draft.text,
                 marks: shown(draft.marks),
             });

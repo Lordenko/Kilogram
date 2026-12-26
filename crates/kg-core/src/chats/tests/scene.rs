@@ -106,6 +106,7 @@ fn open(base: &mut Base, chat: i64) -> Answer {
     base.ask(Ask::Open {
         room: chat.into(),
         at: 0,
+        peek: false,
     })
 }
 

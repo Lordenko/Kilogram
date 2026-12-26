@@ -5,7 +5,7 @@
 
 use flutter_rust_bridge::frb;
 
-use super::{ChatRefusedWhy, MediaKind, send};
+use super::{ChatRefusedWhy, MediaKind, ReplySpot, send};
 
 /// Новина панелі: заповнено рівно одне поле.
 #[derive(Clone)]
@@ -222,13 +222,13 @@ pub fn keep_doc(what: KeepWhat, chat: i64, id: i64, on: bool) {
     panel(kg_ipc::PanelAsk::Keep { what, chat, id, on });
 }
 
-/// Надіслати документ; `reply` — 0 чи номер повідомлення, `quiet` — без звуку в тих, хто одержить.
+/// Надіслати документ; `quiet` — без звуку в тих, хто одержить.
 #[frb(sync)]
-pub fn send_doc(chat: i64, topic: i32, reply: i64, doc: i64, quiet: bool) {
+pub fn send_doc(chat: i64, topic: i32, reply: ReplySpot, doc: i64, quiet: bool) {
     panel(kg_ipc::PanelAsk::Post {
         chat,
         topic,
-        reply,
+        reply: reply.into(),
         doc,
         quiet,
     });

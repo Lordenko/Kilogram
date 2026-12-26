@@ -12,8 +12,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX, PanelAsk,
-    PictureOf, PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, SceneAsk, ToCore,
+    ActAsk, FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX,
+    PanelAsk, PictureOf, PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, SceneAsk, ToCore,
 };
 use kg_media::{Frame, Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
@@ -103,10 +103,19 @@ enum Job {
     },
 }
 
+/// Чим стане вибране.
+#[derive(Clone, Copy)]
+pub(crate) enum SendTo {
+    /// Новими повідомленнями.
+    New(kg_ipc::ReplyTo),
+    /// Файлом цього надісланого повідомлення.
+    Instead(i64),
+}
+
 /// Що й як надіслати з вибраного.
 pub(crate) struct Asked {
     pub(crate) chat: i64,
-    pub(crate) reply: i64,
+    pub(crate) to: SendTo,
     /// Оформлення спільного підпису й сам він.
     pub(crate) caption: (Vec<u8>, String),
     /// Про кожне з вибраних. Те, що йде не як фото, йде файлом, і людина це бачить.
@@ -139,7 +148,7 @@ impl Label {
 /// Те саме, розкладене на повідомлення ядру.
 struct Sending {
     chat: i64,
-    reply: i64,
+    to: SendTo,
     caption: (Vec<u8>, String),
     photos: Vec<u8>,
     /// Лише ті, де є що сказати.
@@ -165,7 +174,7 @@ impl Sending {
         });
         Self {
             chat: asked.chat,
-            reply: asked.reply,
+            to: asked.to,
             caption: asked.caption,
             photos,
             labels: labels.filter(|l| l.spoiler || !l.text.is_empty()).collect(),
@@ -177,22 +186,31 @@ impl Sending {
         }
     }
 
-    fn ask(&self) -> FileAsk<'_> {
-        FileAsk::SendPicked {
-            chat: self.chat,
-            reply: self.reply,
-            once: self.once,
-            quiet: self.quiet,
-            later: self.later,
-            marks: &self.caption.0,
-            text: &self.caption.1,
+    fn ask(&self) -> ToCore<'_> {
+        let (chat, marks, text) = (self.chat, &self.caption.0, &self.caption.1);
+        match self.to {
+            SendTo::New(reply) => ToCore::File(FileAsk::SendPicked {
+                chat,
+                reply,
+                once: self.once,
+                quiet: self.quiet,
+                later: self.later,
+                marks,
+                text,
+            }),
+            SendTo::Instead(id) => ToCore::Act(ActAsk::Replace {
+                chat,
+                id,
+                marks,
+                text,
+            }),
         }
     }
 
     /// Чи вміщаються всі підписи.
     fn fits(&self) -> bool {
         let labels = self.labels.iter();
-        ToCore::File(self.ask()).frame().is_ok() && { labels }.all(|l| l.ask().frame().is_ok())
+        self.ask().frame().is_ok() && { labels }.all(|l| l.ask().frame().is_ok())
     }
 }
 
@@ -896,7 +914,7 @@ fn give_photos(sending: &Sending, photos: &[(u8, Ready)]) {
     for label in &sending.labels {
         send(&label.ask());
     }
-    send(&ToCore::File(sending.ask()));
+    send(&sending.ask());
 }
 
 /// Вид — за вмістом: стікери приходять тією самою дорогою. Векторний стоїть на середньому кадрі, бо
@@ -1029,7 +1047,7 @@ mod tests {
         };
         let asked = |looks| Asked {
             chat: 5,
-            reply: 0,
+            to: SendTo::New(kg_ipc::ReplyTo::default()),
             caption: (Vec::new(), String::new()),
             looks,
             hd: false,

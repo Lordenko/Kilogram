@@ -13,7 +13,7 @@ use kg_ipc::{
 use kg_store::StoreError;
 use kg_store::chats::{Change, Chats, Header, peer_flags};
 
-use super::{Answer, Book, Stamp, kind};
+use super::{Answer, Book, Stamp, kind, stirs};
 use crate::net::{Dress, Hung, LAYER, SceneTold, SceneWork, WallFile, Work, Worn, bare};
 use crate::secret::is_secret;
 
@@ -431,9 +431,20 @@ impl Book {
                 let id = i32::try_from(id)
                     .ok()
                     .filter(|id| *id > 0 && !is_secret(chat));
-                let Some(id) = id else {
+                // Переглянуте без прочитання так і лишається «не баченим».
+                let peeks = self.open.as_ref();
+                let peeks = peeks.is_some_and(|open| open.room.chat == chat && open.peek);
+                let Some(id) = id.filter(|_| !peeks) else {
                     return Ok(Answer::default());
                 };
+                // Голосове, якого не слухали, сервер назвав би прослуханим.
+                if !db
+                    .messages(chat, &[id.into()])?
+                    .iter()
+                    .any(|m| stirs(m.flags))
+                {
+                    return Ok(Answer::default());
+                }
                 let touched = db.apply(LAYER, &[Change::SeenHere { chat, id }])?;
                 let fresh = touched.messages.contains_key(&(chat, id.into()));
                 let mut answer = self.show(db, touched, stamp.now)?;

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api.dart' as rust;
+import '../rust/api/act.dart' as rust show ActInfo;
 import '../rust/api/duty.dart' as rust show DutyInfo;
 import '../rust/api/panel.dart' as rust show PanelInfo;
 import '../rust/api/scene.dart' as rust show SceneInfo;
@@ -14,6 +15,7 @@ import '../rust/api/warm.dart'
     as rust
     show RoomInfo, SpotInfo, WarmInfo, standAt;
 import '../rust/frb_generated.dart';
+import 'bridge_act.dart';
 import 'bridge_duty.dart';
 import 'bridge_panel.dart';
 import 'bridge_scene.dart';
@@ -117,6 +119,9 @@ class BridgeCoreClient implements CoreClient {
   DutyClient get duty => const BridgeDuty();
 
   @override
+  ActClient get acts => const BridgeAct();
+
+  @override
   PanelClient get panel => const BridgePanel();
 
   @override
@@ -155,13 +160,13 @@ class BridgeCoreClient implements CoreClient {
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
   }) => rust.sendText(
     chat: chat,
     topic: topic,
-    reply: reply,
+    reply: replyTo(reply),
     text: text,
     marks: marksTo(marks),
     quiet: quiet,
@@ -247,7 +252,7 @@ class BridgeCoreClient implements CoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
@@ -256,18 +261,11 @@ class BridgeCoreClient implements CoreClient {
     int later = 0,
   }) => rust.sendPicked(
     chat: chat,
-    reply: reply,
+    reply: replyTo(reply),
     text: text,
     marks: marksTo(marks),
     looks: <rust.PickedLook>[
-      for (final PickedLook look in looks)
-        rust.PickedLook(
-          place: look.place,
-          photo: look.photo,
-          spoiler: look.spoiler,
-          text: look.text,
-          marks: marksTo(look.marks),
-        ),
+      for (final PickedLook look in looks) pickedLook(look),
     ],
     how: rust.PickedHow(
       hd: hd,
@@ -379,8 +377,11 @@ class BridgeCoreClient implements CoreClient {
   void recordVoice() => rust.recordVoice();
 
   @override
-  void sendVoice(int chat, {int reply = 0, bool once = false}) =>
-      rust.sendVoice(chat: chat, reply: reply, once: once);
+  void sendVoice(
+    int chat, {
+    ReplySpot reply = ReplySpot.none,
+    bool once = false,
+  }) => rust.sendVoice(chat: chat, reply: replyTo(reply), once: once);
 
   @override
   void dropVoice() => rust.dropVoice();
@@ -729,6 +730,11 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (message.duty case final rust.DutyInfo info) {
     if (dutyNews(info) case final DutyNews news) {
       return DutyChanged(news);
+    }
+  }
+  if (message.act case final rust.ActInfo info) {
+    if (actNews(info) case final ActNews news) {
+      return ActChanged(news);
     }
   }
   if (message.panel case final rust.PanelInfo info) {
@@ -1245,6 +1251,7 @@ Content contentFrom(rust.ContentKind kind) => switch (kind) {
   rust.ContentKind.screenshot => Content.screenshot,
   rust.ContentKind.guarded => Content.guarded,
   rust.ContentKind.guardAsked => Content.guardAsked,
+  rust.ContentKind.cleared => Content.cleared,
 };
 
 LoginStep _loginStep(rust.LoginInfo info) => switch (info.step) {

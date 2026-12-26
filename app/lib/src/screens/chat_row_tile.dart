@@ -15,6 +15,7 @@ import '../motion/activity.dart';
 import '../motion/pop.dart';
 import 'chat_texts.dart';
 import 'delivery_icon.dart';
+import 'folder_tags.dart';
 
 /// Рядок списку чатів.
 class ChatRowTile extends StatefulWidget {
@@ -27,11 +28,15 @@ class ChatRowTile extends StatefulWidget {
     this.topic,
     this.about,
     this.typing = '',
+    this.tags = const <RowTag>[],
     this.act,
     super.key,
   });
 
   final ChatRow row;
+
+  /// Папки, у яких цей чат.
+  final List<RowTag> tags;
 
   /// Рядок — тема групи, а не чат.
   final Topic? topic;
@@ -98,6 +103,7 @@ class _ChatRowTileState extends State<ChatRowTile> {
         if (time.isNotEmpty) time,
         if (_hasState(row)) deliveryText(l10n, row.delivery, read: row.read),
         if (row.pinned) l10n.chatPinned,
+        for (final RowTag tag in widget.tags) tag.title,
         if (row.more.muted) l10n.talkMuted,
         if (topic?.closed ?? false) l10n.talkTopicClosed,
         if (topic?.hidden ?? false) l10n.talkTopicHidden,
@@ -125,6 +131,7 @@ class _ChatRowTileState extends State<ChatRowTile> {
                 l10n: l10n,
                 row: row,
                 topic: topic,
+                tags: widget.tags,
                 preview: preview,
                 act: widget.typing.isEmpty ? null : widget.act,
                 time: time,
@@ -269,6 +276,7 @@ class _RowPieces extends Pieces {
     required this.l10n,
     required this.row,
     required this.topic,
+    required this.tags,
     required this.preview,
     required this.act,
     required this.time,
@@ -278,6 +286,7 @@ class _RowPieces extends Pieces {
   final AppLocalizations l10n;
   final ChatRow row;
   final Topic? topic;
+  final List<RowTag> tags;
   final _Preview preview;
   final TypingAct? act;
   final String time;
@@ -330,7 +339,10 @@ class _RowPieces extends Pieces {
         color: look.color(ColorRole.listSecret, tone),
         size: 16,
       ),
-      DesignNode.peerBadges => TrustBadge.of(row.more.trust, tone: tone),
+      DesignNode.peerBadges => badgesWithTags(
+        TrustBadge.of(row.more.trust, tone: tone),
+        tags,
+      ),
       DesignNode.kindIcon => switch (row.kind) {
         _ when topic != null =>
           topic!.closed ? _icon(look, AppIcon.lock, ColorRole.listIcon) : null,

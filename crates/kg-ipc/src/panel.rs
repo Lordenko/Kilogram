@@ -7,6 +7,7 @@
 //! Перетягнуте й вставлене йде повз UI: він лише чує, що над вікном щось тримають, і просить узяти
 //! скопійовану картинку. Шляху до файла людини він не називає ніколи (`AUDIT.md` S240).
 
+use crate::actions::ReplyTo;
 use crate::chats::{ChatRefusal, LINE_MAX, MESSAGE_MAX, TINY_MAX, many, put_count};
 use crate::files::PICKS_MAX;
 use crate::frame::MAX_BODY;
@@ -221,8 +222,8 @@ pub enum PanelAsk<'a> {
         chat: i64,
         /// Тема; 0 — без теми.
         topic: i32,
-        /// На яке повідомлення відповідь; 0 — ні на яке.
-        reply: i64,
+        /// На що відповідь.
+        reply: ReplyTo,
         /// Номер документа.
         doc: i64,
         /// Без звуку в тих, хто одержить.
@@ -481,7 +482,7 @@ impl<'a> PanelAsk<'a> {
             SET_OF => Some(16),
             FIND => Some(2 + QUERY_MAX),
             KEEP => Some(18),
-            POST => Some(29),
+            POST => Some(21 + ReplyTo::LEN),
             EMOJI => Some(8 * DOCS_MAX),
             PASTE => Some(0),
             USE => Some(Glyph::LIST),
@@ -512,7 +513,7 @@ impl<'a> PanelAsk<'a> {
             POST => Self::Post {
                 chat: r.i64()?,
                 topic: r.i32()?,
-                reply: r.i64()?,
+                reply: ReplyTo::read(r)?,
                 doc: r.i64()?,
                 quiet: r.bool()?,
             },
@@ -565,7 +566,7 @@ impl<'a> PanelAsk<'a> {
             } => {
                 head.extend(chat.to_le_bytes());
                 head.extend(topic.to_le_bytes());
-                head.extend(reply.to_le_bytes());
+                reply.write(head)?;
                 head.extend(doc.to_le_bytes());
                 head.push(quiet.into());
             }
@@ -704,7 +705,11 @@ pub(crate) mod samples {
             PanelAsk::Post {
                 chat: 1,
                 topic: 2,
-                reply: 3,
+                reply: ReplyTo {
+                    id: 3,
+                    start: 4,
+                    len: 5,
+                },
                 doc: 4,
                 quiet: true,
             },
