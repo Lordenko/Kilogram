@@ -132,7 +132,6 @@ fn the_place_is_its_own_until_the_account_goes() {
     let first = u64::from_le_bytes(*slit.places.expose().first_chunk().unwrap());
     drop(slit);
     let (s, mut db) = reopen(&disk, &arena);
-    let free = s.free_blocks();
     for _ in 0..40 {
         upload(&db, &[3; 100_000], &arena).unwrap();
     }
@@ -142,6 +141,8 @@ fn the_place_is_its_own_until_the_account_goes() {
     lock(s, db);
     let (s, reopened) = reopen(&disk, &arena);
     db = reopened;
+    // Уже після того, як база виросла під рядки медіа: міряємо лише скриньку.
+    let free = s.free_blocks();
     let sealed = disk.image().block(first);
     db.erase_chats(SPACE).unwrap();
     assert!(s.free_blocks() >= free + INBOX_BLOCKS);

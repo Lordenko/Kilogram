@@ -30,6 +30,7 @@ pub(crate) use self::duty::{
 pub(crate) use self::scene::{SceneTold, SceneWork};
 use self::search::Searching;
 pub(crate) use self::search::{Found, Search, SearchWork};
+pub(crate) use self::stock::{Origin, Query, StockTold, StockWork, Then};
 pub(super) use self::talk::TalkAsk;
 pub(crate) use self::talk::{Notice, TalkWork, TopicEdit};
 use self::talk::{Talk, reply_to};
@@ -42,6 +43,7 @@ use super::secret::{self, SecretWork};
 mod duty;
 mod scene;
 mod search;
+pub(super) mod stock;
 mod talk;
 
 /// Чатів на сторінку списку.
@@ -118,6 +120,8 @@ pub(crate) enum Work {
     Talk(TalkWork),
     /// Реакції, голоси, відкладене, реклама, картка чату й боти.
     Duty(DutyWork),
+    /// Набори, улюблені, збережені GIF, власні емодзі й пошук.
+    Stock(StockWork),
     /// Вигляд чату й скільки людей у мережі.
     Scene(SceneWork),
 }
@@ -190,6 +194,8 @@ pub(crate) enum Told {
     Contacts,
     /// Реакції, відкладене, реклама, картка чату, боти й посилання.
     Duty(Box<DutyTold>),
+    /// Панель стікерів і GIF.
+    Stock(Box<StockTold>),
     /// Хто в мережі й вигляд чату.
     Scene(Box<SceneTold>),
 }
@@ -242,10 +248,14 @@ pub(super) enum Kind {
     Card,
     /// Хто ховається за @ім'ям.
     Names,
+    /// Набори, переліки й власні емодзі: їх питає сам перегляд.
+    Stock,
+    /// Пошук стікерів і GIF.
+    Seek,
     Other,
 }
 
-const KINDS: [Kind; 17] = [
+const KINDS: [Kind; 19] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -262,6 +272,8 @@ const KINDS: [Kind; 17] = [
     Kind::Ads,
     Kind::Card,
     Kind::Names,
+    Kind::Stock,
+    Kind::Seek,
     Kind::Other,
 ];
 
@@ -286,6 +298,7 @@ impl Work {
             },
             Self::Talk(work) => work.kind(),
             Self::Duty(work) => work.kind(),
+            Self::Stock(work) => work.kind(),
             Self::Scene(work) => work.kind(),
             _ => Kind::Other,
         }
@@ -309,6 +322,7 @@ impl Work {
             Self::Secret(work) => !matches!(work, SecretWork::Group(_)),
             Self::Talk(work) => work.lasts(),
             Self::Duty(work) => work.lasts(),
+            Self::Stock(work) => work.lasts(),
             _ => false,
         }
     }
@@ -385,6 +399,8 @@ pub(super) struct Sync {
     talk: Talk,
     searching: Searching,
     duty: Duty,
+    /// У кого питати про GIF, коли вже знаємо.
+    gif_bot: Option<i64>,
     /// Чиї спільні налаштування сповіщень ще треба спитати.
     unhushed: Vec<Hush>,
     paused: Pauses,
@@ -437,6 +453,7 @@ impl Sync {
             talk: Talk::new(),
             searching: Searching::default(),
             duty: Duty::default(),
+            gif_bot: None,
             unhushed: snapshot.unhushed,
             paused: Pauses::new(),
             stumbles: 0,
@@ -545,10 +562,15 @@ impl Sync {
 
     fn push(&mut self, work: Work) {
         self.numbered = self.numbered.wrapping_add(1);
+        // Стікер із панелі сервер уже має: вивантажувати нема чого.
+        let file = match &work {
+            Work::Send(out) => stock::ready(out),
+            _ => None,
+        };
         self.works.push_back(Queued {
             number: self.numbered,
             work,
-            file: None,
+            file,
             since: Instant::now(),
             after: None,
             broken: 0,
@@ -558,6 +580,10 @@ impl Sync {
 
     /// Бере роботу. Нове «прочитано», «набирає» чи сторінка того самого чату заступає старе.
     fn add(&mut self, work: Work) {
+        let work = match work {
+            Work::Stock(work) => Work::Stock(self.stock(work)),
+            work => work,
+        };
         match &work {
             Work::Peek(chats) => {
                 self.peeks.extend(chats);
@@ -631,7 +657,11 @@ impl Sync {
             Work::Scene(new) => self
                 .works
                 .retain(|q| !matches!(&q.work, Work::Scene(old) if new.replaces(old))),
-            Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) | Work::Heard { .. } => {}
+            Work::Edit { .. }
+            | Work::Delete { .. }
+            | Work::Opened(_)
+            | Work::Heard { .. }
+            | Work::Stock(_) => {}
         }
         let others = |q: &&Queued| !matches!(q.work, Work::Send(_) | Work::Secret(_));
         if self.works.iter().filter(others).count() >= WORKS_MAX {
@@ -966,7 +996,7 @@ impl Sync {
 
     /// Увесь альбом одним запитом: сервер бере всі його частини або жодної.
     fn multi(&self, album: &[&Queued]) -> Option<Vec<u8>> {
-        let (mut peer, mut reply) = (None, None);
+        let (mut peer, mut reply, mut silent) = (None, None, false);
         let mut multi_media = Vec::with_capacity(album.len());
         for queued in album {
             let Work::Send(out) = &queued.work else {
@@ -974,6 +1004,7 @@ impl Sync {
             };
             if peer.is_none() {
                 (peer, reply) = (self.input(out.chat), reply_to(out.topic, out.reply));
+                silent = out.quiet;
             }
             let single = types::InputSingleMedia {
                 media: media(out.load.as_ref()?, queued.file.clone()?),
@@ -984,7 +1015,7 @@ impl Sync {
             multi_media.push(single.into());
         }
         let request = functions::messages::SendMultiMedia {
-            silent: false,
+            silent,
             background: false,
             // Файли йшли довго, і тепер там може стояти вже нова: стару стерто окремо.
             clear_draft: false,
@@ -1015,9 +1046,10 @@ impl Sync {
                 marks,
                 reply,
                 load: Some(load),
+                quiet,
                 ..
             }) => functions::messages::SendMedia {
-                silent: false,
+                silent: *quiet,
                 background: false,
                 // Файл ішов довго, і тепер там може стояти вже нова: стару стерто окремо.
                 clear_draft: false,
@@ -1043,7 +1075,7 @@ impl Sync {
             .to_bytes(),
             Work::Send(out) => functions::messages::SendMessage {
                 no_webpage: !self.duty.previews,
-                silent: false,
+                silent: out.quiet,
                 background: false,
                 clear_draft: true,
                 noforwards: false,
@@ -1134,6 +1166,7 @@ impl Sync {
             Work::Secret(work) => return work.request(|chat| self.hashes.get(&chat).copied()),
             Work::Talk(work) => return self.talk_request(work),
             Work::Duty(work) => return self.duty_request(work),
+            Work::Stock(work) => return self.stock_request(work),
             Work::Scene(work) => return self.scene_request(work),
             Work::Typing(room) => functions::messages::SetTyping {
                 peer: self.input(room.chat)?,
@@ -1544,7 +1577,8 @@ impl Sync {
                 other
                     if self.overhear(other)
                         || self.overhear_scene(other)
-                        || self.overhear_duty(other) => {}
+                        || self.overhear_duty(other)
+                        || self.overhear_stock(other) => {}
                 other => {
                     self.changes
                         .extend(parse::edited_topic(other).map(Change::TopicStale));
@@ -1616,7 +1650,10 @@ impl Sync {
     /// Сервер узяв файл з альбому — чи не взяв.
     fn parted(&mut self, mut queued: Queued, answer: Result<Vec<u8>, RpcError>) {
         match answer {
-            Ok(body) => match enums::MessageMedia::from_bytes(&body).ok().and_then(held) {
+            Ok(body) => match enums::MessageMedia::from_bytes(&body)
+                .ok()
+                .and_then(|media| held(media, is_hidden(&queued.work)))
+            {
                 Some(media) => {
                     queued.file = Some(Held::Media(Box::new(media)));
                     self.requeue(queued);
@@ -1651,6 +1688,7 @@ impl Sync {
                 return;
             }
             (Work::Duty(work), Ok(body)) => return self.duty_done(work, &body),
+            (Work::Stock(work), Ok(body)) => return self.stock_done(work, &body),
             (Work::Scene(work), Ok(body)) => return self.scene_done(work, &body),
             (_, Ok(_)) => return self.done(&queued.work),
             (_, Err(e)) => Some(e),
@@ -1710,9 +1748,13 @@ impl Sync {
             // Вивантажене сервер тримає недовго: поки не було зв'язку, могло й зникнути, а з
             // альбому — ще й застаріти посилання. Обриви тут не рахуються: саме після них воно й
             // зникає.
-            "FILE_PART_MISSING" | "FILE_REFERENCE_EXPIRED" if again => {
+            "FILE_PART_MISSING" | "FILE_REFERENCE_EXPIRED" | "FILE_REFERENCE_INVALID"
+                if again && matches!(work, Work::Send(_)) =>
+            {
                 for mut queued in all {
-                    if let Work::Send(out) = &queued.work {
+                    if let Work::Send(out) = &queued.work
+                        && !self.renew(out)
+                    {
                         self.told.push(Told::Again(out.random));
                     }
                     queued.file = None;
@@ -1729,6 +1771,7 @@ impl Sync {
                 match &work {
                     Work::Secret(work) => self.changes.extend(work.refused(error)),
                     Work::Duty(work) if self.duty_refused(work, error) => return,
+                    Work::Stock(work) if self.stock_refused(work, error) => return,
                     _ => all.iter().for_each(|queued| self.unsent(&queued.work)),
                 }
                 self.refuse(&work, refusal(error), 0);
@@ -1820,6 +1863,7 @@ impl Sync {
                     None => return,
                 }
             }
+            Work::Stock(work) => return self.stock_failed(work, why, wait),
             Work::Duty(work) => {
                 self.duty_failed(work, why);
                 match work.blamed() {
@@ -1969,7 +2013,16 @@ fn holds_all(count: i32, messages: &[enums::Message]) -> bool {
 }
 
 /// Файл, який сервер узяв, як вміст альбому.
-fn held(media: enums::MessageMedia) -> Option<enums::InputMedia> {
+/// Чи сховане під спойлером: сервер каже це про повідомлення, а не про файл, тож називаємо ще раз.
+fn is_hidden(work: &Work) -> bool {
+    let load = match work {
+        Work::Send(out) => out.load.as_ref(),
+        _ => None,
+    };
+    load.is_some_and(|load| load.spoiler)
+}
+
+fn held(media: enums::MessageMedia, spoiler: bool) -> Option<enums::InputMedia> {
     match media {
         enums::MessageMedia::Photo(media) => {
             let Some(enums::Photo::Photo(photo)) = media.photo else {
@@ -1981,7 +2034,7 @@ fn held(media: enums::MessageMedia) -> Option<enums::InputMedia> {
                 file_reference: photo.file_reference,
             };
             let media = types::InputMediaPhoto {
-                spoiler: false,
+                spoiler,
                 live_photo: false,
                 id: id.into(),
                 ttl_seconds: None,
@@ -1999,7 +2052,7 @@ fn held(media: enums::MessageMedia) -> Option<enums::InputMedia> {
                 file_reference: document.file_reference,
             };
             let media = types::InputMediaDocument {
-                spoiler: false,
+                spoiler,
                 id: id.into(),
                 video_cover: None,
                 video_timestamp: None,
@@ -2078,7 +2131,7 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
     let attribute = match going {
         Going::Photo => {
             return types::InputMediaUploadedPhoto {
-                spoiler: false,
+                spoiler: load.spoiler,
                 live_photo: false,
                 file,
                 stickers: None,
@@ -2119,7 +2172,7 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
         // Без цього сервер зробив би з відео чи картинки щось інше, ніж вибрала людина. А голосове й
         // відео мусять лишитись собою.
         force_file: going == Going::File,
-        spoiler: false,
+        spoiler: load.spoiler,
         file,
         thumb: uploaded.thumb.map(|thumb| small(thumb, 1, "cover.jpg")),
         mime_type: match going {

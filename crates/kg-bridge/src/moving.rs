@@ -18,7 +18,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    CLIP_FRAMES_MAX, CLIP_RATE, FileAsk, FileTrouble, Need, PlayAsk, PlayTrouble, ToCore,
+    CLIP_FRAMES_MAX, CLIP_RATE, FileAsk, FileTrouble, LIBRARY, Need, PictureOf, PlayAsk,
+    PlayTrouble, ToCore,
 };
 use kg_media::{Picture, Vector, pack, unpack};
 
@@ -137,10 +138,19 @@ impl Ask {
             ToCore::File(FileAsk::Show {
                 chat,
                 id,
-                full: false,
+                full: comes_as(chat) == PictureOf::Full,
                 need: if tapped { Need::Tapped } else { Need::Seen },
             })
         });
+    }
+}
+
+/// Якою картинкою приходить сам векторний стікер: у панелі дрібна — це його мініатюра.
+pub(crate) const fn comes_as(chat: i64) -> PictureOf {
+    if chat == LIBRARY {
+        PictureOf::Full
+    } else {
+        PictureOf::Message
     }
 }
 

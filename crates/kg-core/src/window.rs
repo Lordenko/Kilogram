@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use kg_platform_linux::{
-    Child, ChildCommand, Color, Sandbox, WindowLink, enter_child, hold_window, inherited, ipc_pair,
-    reexec, wayland_socket,
+    Child, ChildCommand, Color, Sandbox, WindowLink, WindowNews, enter_child, hold_window,
+    inherited, ipc_pair, reexec, wayland_socket,
 };
 
 use crate::ui::Lost;
@@ -122,8 +122,23 @@ impl Window {
         self.cover_by
     }
 
-    /// Чи просили закрити вікно, в якому нікого. Помилка — тримача немає або він завис.
-    pub(crate) fn listen(&mut self) -> Result<bool, Lost> {
+    /// Відпущені над вікном файли: чужа програма запише їх шляхи в `to`, повз UI.
+    pub(crate) fn take_drop(&self, to: &OwnedFd) -> Result<(), Lost> {
+        self.link.take_drop(to).map_err(|_| Lost)
+    }
+
+    /// Відпущене прочитано чи не потрібне: чужа програма більше не чекає.
+    pub(crate) fn end_drop(&self) -> Result<(), Lost> {
+        self.link.end_drop().map_err(|_| Lost)
+    }
+
+    /// Скопійована картинка — в `to`. Немає її — `to` просто закриється.
+    pub(crate) fn paste(&self, to: &OwnedFd) -> Result<(), Lost> {
+        self.link.paste(to).map_err(|_| Lost)
+    }
+
+    /// Що сталось без нашої волі. Помилка — тримача немає або він завис.
+    pub(crate) fn listen(&mut self) -> Result<WindowNews, Lost> {
         let news = self.link.news().map_err(|_| Lost)?;
         self.covering = self.covering.saturating_sub(news.covered);
         if self.covering == 0 {
@@ -132,7 +147,7 @@ impl Window {
         if self.cover_by.is_some_and(|by| Instant::now() >= by) {
             return Err(Lost);
         }
-        Ok(news.closing)
+        Ok(news)
     }
 
     /// Убиває процес, не чекаючи: збирає його викликач (`AUDIT.md` D30).

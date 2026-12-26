@@ -72,6 +72,7 @@ mod linux {
             width: 64,
             height: 36,
             rate: 30,
+            tempo: 100,
             again,
             alone: again.is_some(),
         }
@@ -91,6 +92,8 @@ mod linux {
             from: Duration::from_millis(from),
             jump: false,
             length: Duration::from_secs(2),
+            tempo: 100,
+            volume: 100,
         }
     }
 
@@ -221,6 +224,24 @@ mod linux {
         assert!(fine && loudest(&sound) > 1000);
         near(length(&sound), 2000);
         near(length(&done(track(1500), &h264).0), 500);
+        // Удвічі швидше: кадрів і звуку вдвічі менше, а йдуть вони тими самими кроками.
+        let mut fast = film(0, None);
+        if let Decode::Film { tempo, .. } = &mut fast {
+            *tempo = 200;
+        }
+        let (quick, fine) = done(fast, &h264);
+        assert!(fine && quick.len() == 30 * FRAME, "{}", quick.len() / FRAME);
+        let own = |volume| Decode::Track {
+            from: Duration::ZERO,
+            jump: false,
+            length: Duration::from_secs(2),
+            tempo: 200,
+            volume,
+        };
+        near(length(&done(own(100), &h264).0), 1000);
+        let quiet = loudest(&done(own(10), &h264).0);
+        assert!((1..loudest(&sound) / 5).contains(&quiet), "{quiet}");
+        assert_eq!(loudest(&done(own(0), &h264).0), 0);
         // Анімація йде по колу без кінця, доки її не вб'ють.
         let (mut child, mut from) = started(film(0, Some(90)), feed(h264.clone()).unwrap());
         let mut rounds = vec![0; 150 * FRAME];

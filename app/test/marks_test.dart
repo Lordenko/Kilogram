@@ -34,6 +34,7 @@ class _Core extends FakeCoreClient {
     int topic = 0,
     int reply = 0,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   }) {
     this.topic = topic;
     return true;

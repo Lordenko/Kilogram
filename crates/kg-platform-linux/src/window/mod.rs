@@ -27,7 +27,7 @@ use std::os::unix::net::UnixStream;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 
-use relay::Relay;
+use relay::{Drag, Relay};
 use wire::Broken;
 
 use crate::{GivenReader, send_with, wayland_socket};
@@ -43,10 +43,19 @@ const ATTACH: u8 = 1;
 const KEEP: u8 = 2;
 const COVER: u8 = 3;
 const GROUND: u8 = 4;
+/// Шляхи відпущених над вікном файлів — у канал, що йде з наказом.
+const TAKE_DROP: u8 = 5;
+const END_DROP: u8 = 6;
+/// Скопійовану картинку — у канал, що йде з наказом.
+const PASTE: u8 = 7;
 /// Звістка назад — один байт. Вікно просили закрити, а в ньому нікого.
 const CLOSING: u8 = 1;
 /// [`COVER`] виконано: про це вже знає композитор.
 const COVERED: u8 = 2;
+/// Файли над вікном, їх понесли далі, їх відпустили.
+const OVER: u8 = 3;
+const AWAY: u8 = 4;
+const DROPPED: u8 = 5;
 
 /// Колір тла: червоний, зелений, синій.
 pub type Color = [u8; 3];
@@ -70,6 +79,10 @@ pub struct WindowNews {
     pub closing: bool,
     /// Скільки наказів [`WindowLink::cover`] виконано.
     pub covered: u32,
+    /// Чи несуть над вікном файли; `None` — нічого нового.
+    pub dragging: Option<bool>,
+    /// Їх відпустили: далі [`WindowLink::take_drop`] або одразу [`WindowLink::end_drop`].
+    pub dropped: bool,
 }
 
 /// Канал ядра до тримача. Не блокує ніколи.
@@ -88,7 +101,36 @@ impl WindowLink {
     /// # Errors
     /// [`WindowLost`].
     pub fn attach(&self, client: &OwnedFd) -> Result<(), WindowLost> {
-        let sent = send_with(&self.0, &[ATTACH, 0, 0, 0], &[client.as_fd()]);
+        self.give(ATTACH, client)
+    }
+
+    /// Шляхи відпущених файлів чужа програма хай пише просто в `to`: UI-процес їх не бачить
+    /// (`AUDIT.md` S240). Нічого не відпускали — `to` закриється.
+    ///
+    /// # Errors
+    /// [`WindowLost`].
+    pub fn take_drop(&self, to: &OwnedFd) -> Result<(), WindowLost> {
+        self.give(TAKE_DROP, to)
+    }
+
+    /// Відпущене прочитано чи не потрібне.
+    ///
+    /// # Errors
+    /// [`WindowLost`].
+    pub fn end_drop(&self) -> Result<(), WindowLost> {
+        self.order([END_DROP, 0, 0, 0])
+    }
+
+    /// Скопійовану картинку хай пишуть просто в `to`. Скопійовано щось інше — `to` закриється.
+    ///
+    /// # Errors
+    /// [`WindowLost`].
+    pub fn paste(&self, to: &OwnedFd) -> Result<(), WindowLost> {
+        self.give(PASTE, to)
+    }
+
+    fn give(&self, what: u8, fd: &OwnedFd) -> Result<(), WindowLost> {
+        let sent = send_with(&self.0, &[what, 0, 0, 0], &[fd.as_fd()]);
         (sent.ok() == Some(ORDER)).then_some(()).ok_or(WindowLost)
     }
 
@@ -140,6 +182,9 @@ impl WindowLink {
             match *word {
                 CLOSING => news.closing = true,
                 COVERED => news.covered = news.covered.saturating_add(1),
+                OVER => news.dragging = Some(true),
+                AWAY => news.dragging = Some(false),
+                DROPPED => (news.dragging, news.dropped) = (Some(false), true),
                 _ => return Err(WindowLost),
             }
         }
@@ -206,6 +251,15 @@ fn talk(mut script: &[u8]) -> Result<(), Broken> {
             2 => {
                 relay.cover([*object, *opcode, *len])?;
                 assert!(relay.is_covered(), "something of the client is left");
+            }
+            6 => {
+                let to = || std::io::stderr().as_fd().try_clone_to_owned();
+                match opcode % 3 {
+                    0 => relay.take_drop(to().map_err(|_| Broken)?)?,
+                    1 => relay.end_drop()?,
+                    _ => relay.paste(to().map_err(|_| Broken)?)?,
+                }
+                relay.take_drags();
             }
             // Номери від сервера — в обох по одному байту.
             3 => {
@@ -285,6 +339,14 @@ impl Holder {
         if self.relay.take_closing() {
             // Не вийшло сказати — канал повний чи закритий, і про це дізнаємось наступного оберту.
             let _ = self.news.write(&[CLOSING]);
+        }
+        for drag in self.relay.take_drags() {
+            let word = match drag {
+                Drag::Over => OVER,
+                Drag::Away => AWAY,
+                Drag::Dropped => DROPPED,
+            };
+            let _ = self.news.write(&[word]);
         }
         Ok(true)
     }
@@ -378,6 +440,15 @@ impl Holder {
                     self.covered = self.covered.saturating_add(1);
                 }
                 GROUND => self.relay.ground([red, green, blue])?,
+                TAKE_DROP => {
+                    let [to] = self.core.given().ok_or(Broken)?;
+                    self.relay.take_drop(to)?;
+                }
+                END_DROP => self.relay.end_drop()?,
+                PASTE => {
+                    let [to] = self.core.given().ok_or(Broken)?;
+                    self.relay.paste(to)?;
+                }
                 _ => return Err(Broken),
             }
         }

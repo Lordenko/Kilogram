@@ -299,7 +299,8 @@ pub(super) fn in_turn(changes: &[Change]) -> impl Iterator<Item = &Change> {
 
 const QUEUED: &str =
     "SELECT random, chat, text, reply, content, detail, media, size, width, height,
-        num, seconds, album, length, wave, topic, marks, source, source_id, bare, cover
+        num, seconds, album, length, wave, topic, marks, source, source_id, bare, cover, quiet,
+        spoiler, doc, (SELECT d.place FROM tg_doc d WHERE d.space = tg_outbox.space AND d.id = doc)
     FROM tg_outbox";
 
 fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
@@ -314,6 +315,8 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         length: r.get(13)?,
         wave: r.get(14)?,
         cover: r.get(20)?,
+        spoiler: r.get(22)?,
+        doc: document(r.get(23)?, r.get(24)?),
     };
     let forward = Forward {
         chat: r.get(17)?,
@@ -333,7 +336,14 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         load: (content != 0 && forward.is_none()).then_some(load),
         album: r.get(12)?,
         forward,
+        quiet: r.get(21)?,
     })
+}
+
+/// Документ із черги; номер 0 — його там немає.
+pub(super) fn document(id: i64, place: Option<Vec<u8>>) -> Option<File> {
+    let place = place.unwrap_or_default();
+    (id != 0).then_some(File { id, place })
 }
 
 /// Межі розмови, скільки треба для рішень.
@@ -512,6 +522,7 @@ impl Writer<'_> {
             Change::Folders(all) => self.all_folders(all),
             Change::Folder(folder) => self.folder(folder),
             Change::FolderGone(id) => self.folder_gone(*id),
+            Change::Stock(stock) => self.stock(stock),
             Change::FolderOrder(order) => self.folder_order(order),
         }
     }
@@ -1159,9 +1170,9 @@ impl Writer<'_> {
             .prepare_cached(
                 "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
                      content, detail, media, size, width, height, topic, marks, source, source_id,
-                     bare, seconds, album, length, wave, cover)
+                     bare, seconds, album, length, wave, cover, quiet, spoiler, doc)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22)",
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             )?
             .execute(params![
                 self.space,
@@ -1186,6 +1197,10 @@ impl Writer<'_> {
                 load.map_or(0, |load| load.length),
                 load.map_or(&[][..], |load| load.wave.as_slice()),
                 load.map_or(&[][..], |load| load.cover.as_slice()),
+                out.quiet,
+                load.is_some_and(|load| load.spoiler),
+                load.and_then(|load| load.doc.as_ref())
+                    .map_or(0, |doc| doc.id),
             ])?;
         out.num = self.tx.last_insert_rowid();
         // З текстом чернетку сервер стирає сам (`clear_draft`). Файл же йде й годину, і за цей час

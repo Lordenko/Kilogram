@@ -22,6 +22,7 @@ mod play;
 mod proxy;
 mod scene;
 mod secret;
+mod stock;
 mod talk;
 mod warm;
 
@@ -473,12 +474,13 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 25] = [
+    let scenarios: [(&str, Scenario); 26] = [
         ("session", session),
         ("chats", chats::run),
         ("talk", talk::run),
         ("duty", duty::run),
         ("secret", secret::run),
+        ("stock", stock::run),
         ("warm", warm::run),
         ("files", files::run),
         ("pictures", pictures::run),

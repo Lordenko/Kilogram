@@ -4,6 +4,7 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import 'api/duty.dart';
+import 'api/panel.dart';
 import 'api/scene.dart';
 import 'api/talk.dart';
 import 'api/warm.dart';
@@ -11,8 +12,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `look`, `play`, `send`, `system`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `look`, `play`, `send`, `speed_of`, `system`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -83,20 +84,22 @@ void loadHistory({
   newer: newer,
 );
 
-/// Надіслати текст; `topic` — 0 чи тема, `reply` — 0 чи номер повідомлення. `false` — задовгий:
-/// ядру нічого не надіслано.
+/// Надіслати текст; `topic` — 0 чи тема, `reply` — 0 чи номер повідомлення, `quiet` — без звуку в
+/// тих, хто одержить. `false` — задовгий: ядру нічого не надіслано.
 bool sendText({
   required PlatformInt64 chat,
   required int topic,
   required PlatformInt64 reply,
   required String text,
   required List<MarkInfo> marks,
+  required bool quiet,
 }) => RustLib.instance.api.crateApiSendText(
   chat: chat,
   topic: topic,
   reply: reply,
   text: text,
   marks: marks,
+  quiet: quiet,
 );
 
 /// Замінити текст свого повідомлення. `false` — як у [`send_text`].
@@ -211,23 +214,22 @@ void pickFiles({required bool many}) =>
 /// Вибраного не треба, або його надсилання — спинити, доки воно не стало повідомленням.
 void unpickFiles() => RustLib.instance.api.crateApiUnpickFiles();
 
-/// Надіслати все вибране. `photos` — котрі йдуть як фото чи відео: без координат і решти того, що
-/// камера дописала поруч із кадрами (`AUDIT.md` S148, D146); для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
-/// одноразове: лише для одного фото чи відео. `false` — підпис задовгий: ядру нічого не надіслано.
+/// Надіслати все вибране: по [`PickedLook`] на кожне. `text` — спільний підпис. `false` — котрийсь
+/// підпис задовгий: ядру нічого не надіслано.
 bool sendPicked({
   required PlatformInt64 chat,
   required PlatformInt64 reply,
   required String text,
   required List<MarkInfo> marks,
-  required List<int> photos,
-  OnceLimit? once,
+  required List<PickedLook> looks,
+  required PickedHow how,
 }) => RustLib.instance.api.crateApiSendPicked(
   chat: chat,
   reply: reply,
   text: text,
   marks: marks,
-  photos: photos,
-  once: once,
+  looks: looks,
+  how: how,
 );
 
 /// Скільки місця можна забраним фото й файлам. Відповідь — `cache`.
@@ -267,25 +269,18 @@ void stopSticker({
   required bool keep,
 }) => RustLib.instance.api.crateApiStopSticker(chat: chat, id: id, keep: keep);
 
-/// Показувати відео від місця `from`, мілісекунд; `loud` — зі звуком, і тоді інше замовкає; `side` —
-/// довша сторона кадру в пікселях. `instead` — замість показу, який уже на екрані: місце й останній
-/// кадр лишаються, доки не прийде новий. `tapped` — як у [`play_sticker`]; зі звуком — завжди так.
+/// Показувати відео. `instead` — замість показу, який уже на екрані: місце й останній кадр
+/// лишаються, доки не прийде новий.
 /// Порожнє — показується вже найбільша кількість. Відповідь — `film`.
 FilmTake? playFilm({
   required PlatformInt64 chat,
   required PlatformInt64 id,
-  required int from,
-  required bool loud,
-  required int side,
-  required bool tapped,
+  required FilmHow how,
   int? instead,
 }) => RustLib.instance.api.crateApiPlayFilm(
   chat: chat,
   id: id,
-  from: from,
-  loud: loud,
-  side: side,
-  tapped: tapped,
+  how: how,
   instead: instead,
 );
 
@@ -1759,6 +1754,57 @@ enum FileTroubleWhy {
   off,
 }
 
+/// Як показувати відео.
+class FilmHow {
+  /// Від якого місця, мілісекунд.
+  final int from;
+
+  /// Зі звуком: інше тоді замовкає.
+  final bool loud;
+
+  /// Довша сторона кадру в пікселях.
+  final int side;
+
+  /// Як у [`play_sticker`]; зі звуком — завжди так.
+  final bool tapped;
+
+  /// На анімацію не діє.
+  final VoiceSpeed speed;
+
+  /// У відсотках.
+  final int volume;
+
+  const FilmHow({
+    required this.from,
+    required this.loud,
+    required this.side,
+    required this.tapped,
+    required this.speed,
+    required this.volume,
+  });
+
+  @override
+  int get hashCode =>
+      from.hashCode ^
+      loud.hashCode ^
+      side.hashCode ^
+      tapped.hashCode ^
+      speed.hashCode ^
+      volume.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FilmHow &&
+          runtimeType == other.runtimeType &&
+          from == other.from &&
+          loud == other.loud &&
+          side == other.side &&
+          tapped == other.tapped &&
+          speed == other.speed &&
+          volume == other.volume;
+}
+
 /// Що з відео.
 class FilmInfo {
   /// Котрий це показ.
@@ -2066,6 +2112,9 @@ class FromCore {
   /// Кольори екрана блокування.
   final LockLook? lockLook;
 
+  /// Панель стікерів, GIF і емодзі, перетягнуте.
+  final PanelInfo? panel;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -2130,6 +2179,7 @@ class FromCore {
     this.designChecked,
     this.designNotPicked,
     this.lockLook,
+    this.panel,
     this.note,
   });
 
@@ -2195,6 +2245,7 @@ class FromCore {
       designChecked.hashCode ^
       designNotPicked.hashCode ^
       lockLook.hashCode ^
+      panel.hashCode ^
       note.hashCode;
 
   @override
@@ -2262,6 +2313,7 @@ class FromCore {
           designChecked == other.designChecked &&
           designNotPicked == other.designNotPicked &&
           lockLook == other.lockLook &&
+          panel == other.panel &&
           note == other.note;
 }
 
@@ -2743,6 +2795,9 @@ class MediaInfo {
   /// Файл можна зберегти ([`save_file`]).
   final bool save;
 
+  /// Відправник сховав: показати — лише з натиску.
+  final bool spoiler;
+
   /// Мініатюра: ширина; 0 — її немає.
   final int tinyWidth;
 
@@ -2761,6 +2816,7 @@ class MediaInfo {
     this.voice,
     this.film,
     required this.save,
+    required this.spoiler,
     required this.tinyWidth,
     required this.tinyHeight,
     required this.tiny,
@@ -2776,6 +2832,7 @@ class MediaInfo {
       voice.hashCode ^
       film.hashCode ^
       save.hashCode ^
+      spoiler.hashCode ^
       tinyWidth.hashCode ^
       tinyHeight.hashCode ^
       tiny.hashCode;
@@ -2793,6 +2850,7 @@ class MediaInfo {
           voice == other.voice &&
           film == other.film &&
           save == other.save &&
+          spoiler == other.spoiler &&
           tinyWidth == other.tinyWidth &&
           tinyHeight == other.tinyHeight &&
           tiny == other.tiny;
@@ -3179,6 +3237,32 @@ enum OnceStage {
   seen,
 }
 
+/// Як надіслати все вибране разом.
+class PickedHow {
+  /// Фото — з довшою стороною до 2560, а не 1280.
+  final bool hd;
+
+  /// Без звуку в тих, хто одержить.
+  final bool quiet;
+
+  /// Одноразове: лише для одного фото чи відео.
+  final OnceLimit? once;
+
+  const PickedHow({required this.hd, required this.quiet, this.once});
+
+  @override
+  int get hashCode => hd.hashCode ^ quiet.hashCode ^ once.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PickedHow &&
+          runtimeType == other.runtimeType &&
+          hd == other.hd &&
+          quiet == other.quiet &&
+          once == other.once;
+}
+
 /// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить. Про схожий на відео кажуть двічі:
 /// спершу що він є, тоді — чим піде.
 class PickedInfo {
@@ -3236,6 +3320,52 @@ class PickedInfo {
           picture == other.picture &&
           length == other.length &&
           raw == other.raw;
+}
+
+/// Як надіслати один із вибраних файлів.
+class PickedLook {
+  /// Котрий, від 0.
+  final int place;
+
+  /// Як фото чи відео: без координат і решти того, що камера дописала поруч із кадрами
+  /// (`AUDIT.md` S148, D146); для нього вже мусила прийти `picture`. Ні — файлом, яким він є.
+  final bool photo;
+
+  /// Сховати під спойлером: лише для фото й відео.
+  final bool spoiler;
+
+  /// Свій підпис; порожній — спільний.
+  final String text;
+
+  /// Оформлення цього підпису.
+  final List<MarkInfo> marks;
+
+  const PickedLook({
+    required this.place,
+    required this.photo,
+    required this.spoiler,
+    required this.text,
+    required this.marks,
+  });
+
+  @override
+  int get hashCode =>
+      place.hashCode ^
+      photo.hashCode ^
+      spoiler.hashCode ^
+      text.hashCode ^
+      marks.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PickedLook &&
+          runtimeType == other.runtimeType &&
+          place == other.place &&
+          photo == other.photo &&
+          spoiler == other.spoiler &&
+          text == other.text &&
+          marks == other.marks;
 }
 
 /// Картинка.
@@ -3964,7 +4094,7 @@ class VoicePlay {
           trouble == other.trouble;
 }
 
-/// Швидкість голосового.
+/// Швидкість голосового чи відео.
 enum VoiceSpeed {
   /// Як записано.
   usual,

@@ -189,6 +189,10 @@ pub enum PlayAsk {
         side: u16,
         /// Людина натиснула, а не просто видно.
         tapped: bool,
+        /// Як швидко.
+        speed: Speed,
+        /// Гучність, у відсотках.
+        volume: u8,
     },
     /// Відео більше не видно. Пауза — теж це.
     StopFilm {
@@ -379,7 +383,7 @@ impl PlayAsk {
             VOICE => Some(21),
             SEND_RECORD => Some(17),
             STOP | RECORD | DROP_RECORD => Some(0),
-            SHOW_FILM => Some(28),
+            SHOW_FILM => Some(30),
             STOP_FILM => Some(4),
             _ => None,
         }
@@ -414,6 +418,8 @@ impl PlayAsk {
                 loud: r.bool()?,
                 side: side(r, FILM_SIDE_MAX)?,
                 tapped: r.bool()?,
+                speed: by_code(&SPEEDS, r.u8()?)?,
+                volume: volume(r.u8()?)?,
             },
             STOP_FILM => Self::StopFilm { take: r.u32()? },
             _ => return Err(WireError::Kind),
@@ -449,6 +455,8 @@ impl PlayAsk {
                 loud,
                 side,
                 tapped,
+                speed,
+                volume,
             } => {
                 body.extend(take.to_le_bytes());
                 body.extend([chat, id].map(i64::to_le_bytes).as_flattened());
@@ -456,6 +464,8 @@ impl PlayAsk {
                 body.push(loud.into());
                 put_side(body, side, FILM_SIDE_MAX)?;
                 body.push(tapped.into());
+                body.push(code(&SPEEDS, &speed)?);
+                body.push(self::volume(volume)?);
             }
             Self::StopFilm { take } => body.extend(take.to_le_bytes()),
         }
@@ -467,6 +477,13 @@ fn side(r: &mut Reader<'_>, most: u16) -> Result<u16, WireError> {
     Some(r.u16()?)
         .filter(|side| (1..=most).contains(side))
         .ok_or(WireError::Value)
+}
+
+fn volume(percent: u8) -> Result<u8, WireError> {
+    if percent > 100 {
+        return Err(WireError::Value);
+    }
+    Ok(percent)
 }
 
 fn put_side(body: &mut Vec<u8>, side: u16, most: u16) -> Result<(), WireError> {
@@ -673,6 +690,8 @@ pub(crate) mod samples {
                 loud: true,
                 side: FILM_SIDE_MAX,
                 tapped: false,
+                speed: Speed::Fast,
+                volume: 100,
             },
             PlayAsk::StopFilm { take: 1 },
         ];

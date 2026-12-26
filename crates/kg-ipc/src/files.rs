@@ -131,6 +131,8 @@ pub enum FileAsk<'a> {
         reply: i64,
         /// Одноразове й скільки його показувати: лише для одного фото чи відео.
         once: Option<OnceFor>,
+        /// Без звуку в тих, хто одержить.
+        quiet: bool,
         /// Оформлення підпису: [`crate::pack`].
         marks: &'a [u8],
         /// Підпис.
@@ -535,7 +537,7 @@ impl<'a> FileAsk<'a> {
             FACE => Some(9),
             PHOTO_PART => Some(PART_MAX),
             PHOTO => Some(9),
-            SEND_PICKED => Some(MESSAGE_PLACE + 1 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
+            SEND_PICKED => Some(MESSAGE_PLACE + 2 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             _ => None,
         }
     }
@@ -568,11 +570,13 @@ impl<'a> FileAsk<'a> {
             SEND_PICKED => {
                 let (chat, reply) = place(r)?;
                 let once = by_code(&ONCES_FOR, r.u8()?)?;
+                let quiet = r.bool()?;
                 let (marks, text) = marked(r)?;
                 Self::SendPicked {
                     chat,
                     reply,
                     once,
+                    quiet,
                     marks,
                     text,
                 }
@@ -643,12 +647,14 @@ impl<'a> FileAsk<'a> {
                 chat,
                 reply,
                 once,
+                quiet,
                 marks,
                 text,
             } => {
                 unpack(text, marks)?;
                 put_place(&mut head, chat, reply);
                 head.push(once_code(once));
+                head.push(quiet.into());
                 put_bytes(&mut head, marks, MARKS_BYTES_MAX)?;
                 text.as_bytes()
             }
@@ -911,6 +917,7 @@ pub(crate) mod samples {
             chat: 5,
             reply: 6,
             once,
+            quiet: once.is_none(),
             marks: &[],
             text: "підпис",
         }));

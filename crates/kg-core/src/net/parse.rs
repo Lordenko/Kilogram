@@ -558,6 +558,15 @@ fn media(media: &enums::MessageMedia) -> (Content, String) {
     }
 }
 
+/// Чи просить відправник сховати під спойлером. Одноразове й так сховане.
+const fn is_hidden(attached: &enums::MessageMedia) -> bool {
+    match attached {
+        enums::MessageMedia::Photo(m) => m.spoiler && m.ttl_seconds.is_none(),
+        enums::MessageMedia::Document(m) => m.spoiler && m.ttl_seconds.is_none(),
+        _ => false,
+    }
+}
+
 /// Файл, який можна забрати.
 fn file(attached: &enums::MessageMedia) -> Option<File> {
     let remote = Remote::of(attached)?;
@@ -664,7 +673,11 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 flags: flag(m.noforwards, message_flags::PROTECTED)
                     | flag(m.fwd_from.is_some(), message_flags::FORWARDED)
                     | flag(m.pinned, message_flags::PINNED)
-                    | flag(!whole, message_flags::FORMATTED),
+                    | flag(!whole, message_flags::FORMATTED)
+                    | flag(
+                        m.media.as_ref().is_some_and(is_hidden),
+                        message_flags::SPOILER,
+                    ),
                 file: m.media.as_ref().and_then(file),
                 extra: Extra {
                     rank: m.from_rank.as_deref().map(line).unwrap_or_default(),

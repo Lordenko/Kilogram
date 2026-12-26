@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -37,6 +39,30 @@ class MessageController extends ChangeNotifier {
       ..marks = value.marks;
     // І тоді, коли текст той самий: поле однаково нове.
     notifyListeners();
+  }
+
+  /// Ставить [text] на місце курсора чи вибраного; [emoji] — номер власного емодзі, яким воно є.
+  /// `false` — довше за [max].
+  bool insert(String text, {required int max, int emoji = 0}) {
+    final TextEditingValue old = _text.value;
+    final TextSelection at = old.selection.isValid
+        ? old.selection
+        : TextSelection.collapsed(offset: old.text.length);
+    final String next = old.text.replaceRange(at.start, at.end, text);
+    if (next.length > max) {
+      return false;
+    }
+    _text.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: at.start + text.length),
+    );
+    if (emoji != 0) {
+      _text.marks = <Mark>[
+        ..._text.marks,
+        Mark(MarkKind.emoji, at.start, text.length, number: emoji),
+      ];
+    }
+    return true;
   }
 
   /// Ставить на вибране позначку [kind] чи знімає. `false` — нічого не вибрано.
@@ -111,6 +137,7 @@ class MessageField extends StatefulWidget {
     required this.onSubmitted,
     required this.focusNode,
     this.canMark = true,
+    this.onPastePicture,
     super.key,
   });
 
@@ -135,6 +162,9 @@ class MessageField extends StatefulWidget {
   final VoidCallback onChanged;
   final VoidCallback onSubmitted;
   final FocusNode focusNode;
+
+  /// Просять вставити, а тексту в буфері немає: може, там картинка. `null` — вона тут ні до чого.
+  final VoidCallback? onPastePicture;
 
   @override
   State<MessageField> createState() => _MessageFieldState();
@@ -185,6 +215,11 @@ class _MessageFieldState extends State<MessageField> {
     if (event is KeyDownEvent && _markKey(event.logicalKey)) {
       return KeyEventResult.handled;
     }
+    if (event is KeyDownEvent && _isPaste(event.logicalKey)) {
+      // Текст поле вставить саме: картинку просимо, лише коли його немає.
+      unawaited(_pastePicture());
+      return KeyEventResult.ignored;
+    }
     if (!enter || event is KeyUpEvent || widget.controller._isComposing) {
       return KeyEventResult.ignored;
     }
@@ -196,6 +231,22 @@ class _MessageFieldState extends State<MessageField> {
     return event is KeyRepeatEvent
         ? KeyEventResult.handled
         : KeyEventResult.ignored;
+  }
+
+  static bool _isPaste(LogicalKeyboardKey key) {
+    final HardwareKeyboard keys = HardwareKeyboard.instance;
+    return key == LogicalKeyboardKey.keyV &&
+            keys.isControlPressed &&
+            !keys.isShiftPressed &&
+            !keys.isAltPressed ||
+        key == LogicalKeyboardKey.insert && keys.isShiftPressed ||
+        key == LogicalKeyboardKey.paste;
+  }
+
+  Future<void> _pastePicture() async {
+    if (widget.onPastePicture != null && !await Clipboard.hasStrings()) {
+      widget.onPastePicture?.call();
+    }
   }
 
   /// Ті самі клавіші, що в Telegram Desktop.
@@ -235,6 +286,14 @@ class _MessageFieldState extends State<MessageField> {
       anchors: field.contextMenuAnchors,
       buttonItems: <ContextMenuButtonItem>[
         ...field.contextMenuButtonItems,
+        if (widget.onPastePicture case final VoidCallback paste)
+          ContextMenuButtonItem(
+            label: l10n.attachPaste,
+            onPressed: () {
+              field.hideToolbar();
+              paste();
+            },
+          ),
         if (chosen && widget.canMark)
           for (final (MarkKind kind, String label) in <(MarkKind, String)>[
             (MarkKind.bold, l10n.talkBold),

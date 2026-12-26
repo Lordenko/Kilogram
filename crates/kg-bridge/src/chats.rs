@@ -168,6 +168,7 @@ fn media(media: kg_ipc::Media) -> api::MediaInfo {
             unseen: media.unheard,
         }),
         save: media.save,
+        spoiler: media.spoiler,
         tiny_width,
         tiny_height,
         tiny,

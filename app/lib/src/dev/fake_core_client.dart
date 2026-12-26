@@ -259,6 +259,9 @@ class FakeCoreClient implements CoreClient {
   DutyClient get duty => const _SilentDuty();
 
   @override
+  PanelClient get panel => const _SilentPanel();
+
+  @override
   SceneClient get scene => const _SilentScene();
 
   @override
@@ -293,6 +296,7 @@ class FakeCoreClient implements CoreClient {
     int topic = 0,
     int reply = 0,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   }) {
     _chats.send(chat, text, reply);
     return true;
@@ -377,11 +381,21 @@ class FakeCoreClient implements CoreClient {
     int chat,
     String text, {
     int reply = 0,
-    List<int> photos = const <int>[],
+    List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
-  }) =>
-      _chats.sendPicked(chat, text, reply, photos: photos, once: once != null);
+    bool hd = false,
+    bool quiet = false,
+  }) => _chats.sendPicked(
+    chat,
+    text,
+    reply,
+    photos: <int>[
+      for (final PickedLook look in looks)
+        if (look.photo) look.place,
+    ],
+    once: once != null,
+  );
 
   late final FakePlay _play = FakePlay(_tell, stepDelay);
 
@@ -418,6 +432,8 @@ class FakeCoreClient implements CoreClient {
     required bool loud,
     required int side,
     bool tapped = false,
+    VoiceSpeed speed = VoiceSpeed.usual,
+    int volume = 100,
     int? instead,
   }) => null;
 
@@ -747,6 +763,14 @@ class _SilentScene implements SceneClient {
 
 class _SilentDuty implements DutyClient {
   const _SilentDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => true;
+}
+
+/// Наборів тут немає: панель показує лише звичайні емодзі.
+class _SilentPanel implements PanelClient {
+  const _SilentPanel();
 
   @override
   Object? noSuchMethod(Invocation invocation) => true;

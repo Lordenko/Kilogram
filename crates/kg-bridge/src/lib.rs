@@ -5,6 +5,7 @@
 //! - `marks` — оформлення тексту, `talk` — теми, папки, чернетки й пошук: так само в типи Dart
 //!   (`api::talk`);
 //! - `duty` — реакції, опитування, відкладене, реклама, картки, боти й посилання (`api::duty`);
+//! - `panel` — стікери, GIF, емодзі й перетягнуте (`api::panel`);
 //! - `client` — канал: читає потік, пише команди;
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
 //! - `guard` — екран безпеки: паролі й пристрої, так само;
@@ -53,6 +54,8 @@ mod marks;
 mod moving;
 #[cfg(target_os = "linux")]
 mod once;
+#[cfg(target_os = "linux")]
+mod panel;
 #[cfg(target_os = "linux")]
 mod pictures;
 #[cfg(target_os = "linux")]

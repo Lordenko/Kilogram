@@ -17,7 +17,7 @@ use kg_ipc::{FILM_RATE, FILM_SIDE_MAX, FileTrouble, MediaKind, PlayNews, PlayTro
 use kg_movie::{Feed, Finder, Movie, Next};
 use kg_platform_linux::{Child, Decode, channel, decode, has_bytes, offer, speaker};
 
-use super::{Act, goes, no_decoder};
+use super::{Act, goes, lasts, no_decoder};
 use crate::files::{PART, Print, Tape};
 use crate::net::Remote;
 
@@ -50,6 +50,9 @@ pub(super) struct Asked {
     pub(super) from: u32,
     pub(super) loud: bool,
     pub(super) side: u16,
+    /// Як швидко й гучність — у відсотках.
+    pub(super) tempo: u16,
+    pub(super) volume: u8,
 }
 
 /// Шматки файла, які вже тут.
@@ -340,7 +343,7 @@ impl Film {
             return false;
         };
         let left = show.length.saturating_sub(self.asked.from);
-        let left = Duration::from_millis(left.into());
+        let left = lasts(Duration::from_millis(left.into()), self.asked.tempo);
         // Анімація йде по колу без кінця, навіть на все вікно.
         self.asked.loud
             && print.kind != MediaKind::Gif
@@ -488,7 +491,10 @@ impl Reel {
         let (pipe, input) = Pipe::new(feed)?;
         let (frames, to) = channel().map_err(|_| FAILED)?;
         let frames_max = LOOP.as_secs().saturating_mul(FILM_RATE.into());
+        // Анімація — завжди як є: коло в неї лічить показ.
+        let tempo = if alone { 100 } else { asked.tempo };
         let what = Decode::Film {
+            tempo,
             from,
             jump,
             length,
@@ -501,7 +507,14 @@ impl Reel {
         let decoder = decode(what, input, to).map_err(no_decoder)?;
         // Звук не пішов — відео йде без нього: далі помилкою виходити не можна, бо декодер кадрів
         // уже живий.
-        let sound = other.map(|feed| Sound::start(feed, Decode::Track { from, jump, length }));
+        let track = Decode::Track {
+            from,
+            jump,
+            length,
+            tempo,
+            volume: asked.volume,
+        };
+        let sound = other.map(|feed| Sound::start(feed, track));
         self.stage = Stage::Showing(Box::new(Show {
             length: whole,
             again: repeats,

@@ -8,6 +8,8 @@ import 'duty_actions.dart';
 import 'duty_strips.dart';
 import 'pinned_strip.dart';
 import 'record_panel.dart';
+import 'stock_actions.dart';
+import 'stock_panel.dart';
 
 /// Місця чату, які наповнюють інші частини застосунку: свій віджет — у своєму файлі, тут — рядок.
 /// Порядок і саме місце тримає екран чату (`ARCHITECTURE.md` §9.3).
@@ -29,6 +31,7 @@ const List<ChatSlot> composerPanels = <ChatSlot>[
   playNotice,
   startPanel,
   recordPanel,
+  stockPanel,
 ];
 
 /// Що стоїть на місці «надіслати», поки надсилати нічого: запис голосового.
@@ -51,5 +54,6 @@ typedef MessageActions = Iterable<MessageAction> Function(
 
 const List<MessageActions> messageActions = <MessageActions>[
   voiceActions,
+  stockActions,
   dutyActions,
 ];

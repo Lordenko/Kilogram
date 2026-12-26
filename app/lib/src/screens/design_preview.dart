@@ -213,6 +213,9 @@ class _DemoCore implements CoreClient {
   DutyClient get duty => const _DemoDuty();
 
   @override
+  PanelClient get panel => const _DemoPanel();
+
+  @override
   SceneClient get scene => const _DemoScene();
 
   @override
@@ -222,6 +225,14 @@ class _DemoCore implements CoreClient {
 @immutable
 class _DemoDuty implements DutyClient {
   const _DemoDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => false;
+}
+
+@immutable
+class _DemoPanel implements PanelClient {
+  const _DemoPanel();
 
   @override
   Object? noSuchMethod(Invocation invocation) => false;

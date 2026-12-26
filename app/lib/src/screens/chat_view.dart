@@ -39,6 +39,7 @@ import 'message_list.dart';
 import 'pinned_strip.dart' show excerptOf;
 import 'quote_bar.dart';
 import 'secret_panels.dart';
+import 'send_menu.dart';
 
 /// Відкритий чат: шапка, повідомлення, поле.
 class ChatView extends StatefulWidget {
@@ -121,6 +122,8 @@ class _ChatViewState extends State<ChatView> {
       ..addListener(_onChange)
       ..onSent = _onSent
       ..onDraft = _onDraft
+      ..onEmoji = _insertEmoji
+      ..onPost = _post
       ..onDelay = _delay;
     widget.chats.typists.addListener(_onStatus);
     widget.chats.people.addListener(_onStatus);
@@ -129,6 +132,7 @@ class _ChatViewState extends State<ChatView> {
     _text.addListener(_rebuild);
     _flood.addListener(_rebuild);
     _hadFile = _attachment.file != null;
+    _records = _chat.recorder.isOpen;
     _veiled = _attachment.once != null;
     if (_chat.typedDraft case final Draft draft) {
       _onDraft(draft);
@@ -143,6 +147,8 @@ class _ChatViewState extends State<ChatView> {
       ..removeListener(_onChange)
       ..onSent = null
       ..onDraft = null
+      ..onEmoji = null
+      ..onPost = null
       ..onDelay = null;
     widget.chats.typists.removeListener(_onStatus);
     widget.chats.people.removeListener(_onStatus);
@@ -174,6 +180,9 @@ class _ChatViewState extends State<ChatView> {
     _hasStatus = _hasStatusNow;
   }
 
+  /// Панель запису на екрані.
+  bool _records = false;
+
   void _onChange() {
     final ChatRefused? refusal = _chat.refusal;
     if (!identical(refusal, _refusal)) {
@@ -183,6 +192,12 @@ class _ChatViewState extends State<ChatView> {
     }
     _settleDelayed();
     _onCover();
+    // Кнопка мікрофона щойно вимкнулась, а її фокус дістався б сусідній: Enter відкрив би емодзі,
+    // а не надіслав голосове.
+    if (_chat.recorder.isOpen && !_records) {
+      _focusField();
+    }
+    _records = _chat.recorder.isOpen;
     if (!_fits(_question)) {
       // Співрозмовник прийняв чи закрив чат, поки людина думала: питання вже не про те.
       _question = null;
@@ -290,6 +305,37 @@ class _ChatViewState extends State<ChatView> {
     _keepDraft();
   }
 
+  void _insertEmoji(String text, int custom) {
+    if (_text.insert(text, max: messageMax, emoji: custom)) {
+      _onText();
+    }
+    _keepField();
+  }
+
+  void _toggleStock() {
+    _chat.toggleStock();
+    _keepField();
+  }
+
+  /// Натиск мишею забрав фокус із поля й не дав нікому, а людина пише далі. З клавіатури фокус — у
+  /// кнопці чи в сітці, і там він лишається.
+  void _keepField() {
+    if (FocusManager.instance.primaryFocus is FocusScopeNode) {
+      _focusField();
+    }
+  }
+
+  void _post(int doc, {bool quiet = false, bool sure = false}) {
+    if (widget.chats.prefs.confirm && !sure) {
+      _askAbout(_AskSend(() => _post(doc, quiet: quiet, sure: true)));
+      return;
+    }
+    _chat.post(doc, quiet: quiet);
+    if (_chat.window.end) {
+      _list.currentState?.toEnd();
+    }
+  }
+
   void _askAbout(_Ask ask) => setState(() => _asking = ask);
 
   /// Питання закрито; [answer] — що просити в ядра, `null` — передумали.
@@ -310,7 +356,10 @@ class _ChatViewState extends State<ChatView> {
   bool get _captionTooLong => _text.text.length > captionMax;
 
   bool get _canSend => _sendsFile
-      ? _attachment.isReady && !_captionTooLong
+      ? _attachment.isReady &&
+            !_captionTooLong &&
+            !_attachment.isTooLong &&
+            !_attachment.hasNoPlace(_text.text)
       : _text.text.trim().isNotEmpty || _forwarding != null;
 
   /// Фокус під час запису — у полі: інакше голосове з клавіатури надсилали б за три Tab. Але лише
@@ -329,7 +378,7 @@ class _ChatViewState extends State<ChatView> {
     _settling = Timer(_settleTime, () => setState(() => _settling = null));
   }
 
-  void _send({bool sure = false}) {
+  void _send({bool sure = false, bool quiet = false}) {
     if (_enterSendsRecording) {
       _chat.sendRecording();
       return;
@@ -338,7 +387,7 @@ class _ChatViewState extends State<ChatView> {
       return;
     }
     if (widget.chats.prefs.confirm && !sure && _editing == null) {
-      _askAbout(const _AskSend());
+      _askAbout(_AskSend(() => _send(sure: true, quiet: quiet)));
       return;
     }
     final Message? editing = _editing;
@@ -359,6 +408,7 @@ class _ChatViewState extends State<ChatView> {
         text.text,
         marks: text.marks,
         reply: _chat.replyId,
+        quiet: quiet,
       )) {
         _tooLong();
       }
@@ -366,7 +416,12 @@ class _ChatViewState extends State<ChatView> {
     }
     if (_text.text.trim().isNotEmpty) {
       final Marked text = _text.value;
-      if (!_chat.send(text.text, marks: text.marks, reply: _chat.replyId)) {
+      if (!_chat.send(
+        text.text,
+        marks: text.marks,
+        reply: _chat.replyId,
+        quiet: quiet,
+      )) {
         _tooLong();
         return;
       }
@@ -486,6 +541,13 @@ class _ChatViewState extends State<ChatView> {
       _attachment.file == null &&
       _forwarding == null &&
       _text.text.trim().isNotEmpty;
+
+  /// Секретний чат такого прапорця не має, а пересланого він не стосується.
+  bool get _canQuiet =>
+      _canSend &&
+      _editing == null &&
+      _forwarding == null &&
+      _chat.kind != ChatKind.secret;
 
   void _askDelay() => _chat.openSheet(const DelaySheet());
 
@@ -724,6 +786,7 @@ class _ChatViewState extends State<ChatView> {
                     actions: _actions,
                   ),
                 ),
+                ?dropHint(context, _chat),
               ],
             ),
           ),
@@ -855,6 +918,12 @@ class _ChatViewState extends State<ChatView> {
           icon: AppIcon.info,
           label: l10n.dutyCard,
           onPressed: _showCard,
+        ),
+      if (_canQuiet)
+        MenuEntry(
+          icon: AppIcon.silent,
+          label: l10n.composerQuiet,
+          onPressed: () => _send(quiet: true),
         ),
       if (_canDelay)
         MenuEntry(
@@ -1027,8 +1096,10 @@ class _ChatViewState extends State<ChatView> {
             file: file,
             kind: _chat.kind,
             timer: _chat.secret?.timer ?? 0,
-            tooLong: _captionTooLong,
+            tooLong: _captionTooLong || _attachment.isTooLong,
+            noPlace: _attachment.hasNoPlace(_text.text),
             onChanged: _focusField,
+            onSend: _send,
           ),
       ],
       for (final ChatSlot panel in composerPanels) ?panel(context, _chat),
@@ -1102,6 +1173,7 @@ class _ChatViewState extends State<ChatView> {
             maxLength: messageMax,
             onChanged: _onText,
             onSubmitted: _send,
+            onPastePicture: _editing == null ? _attachment.paste : null,
           ),
           DesignNode.sendButton: (BuildContext context) =>
               (_editing == null &&
@@ -1111,11 +1183,9 @@ class _ChatViewState extends State<ChatView> {
                       _settling == null
                   ? composerIdle(context, _chat)
                   : null) ??
-              GestureDetector(
-                excludeFromSemantics: true,
-                // Як у зразка: права кнопка й довгий натиск — «відкласти».
-                onSecondaryTap: _canDelay ? _askDelay : null,
-                onLongPress: _canDelay ? _askDelay : null,
+              SendMenu(
+                onQuiet: _canQuiet ? () => _send(quiet: true) : null,
+                onDelay: _canDelay ? _askDelay : null,
                 child: IconAction(
                   icon: _editing == null ? AppIcon.send : AppIcon.save,
                   tip: _editing == null ? l10n.composerSend : l10n.composerSave,
@@ -1130,6 +1200,11 @@ class _ChatViewState extends State<ChatView> {
           if (_chat.kind == ChatKind.channel) DesignFlag.isChannel,
         },
         actions: <DesignAction, PieceAction>{
+          DesignAction.emoji: PieceAction(
+            icon: AppIcon.emoji,
+            tip: _chat.stock ? l10n.stockClose : l10n.stockOpen,
+            run: _toggleStock,
+          ),
           DesignAction.attach: PieceAction(
             icon: AppIcon.attach,
             tip: l10n.attachPick,
@@ -1157,12 +1232,12 @@ class _ChatViewState extends State<ChatView> {
 
   Widget _askPanel(AppLocalizations l10n, _Ask ask, String title) =>
       switch (ask) {
-        _AskSend() => AskPanel(
+        _AskSend(:final VoidCallback send) => AskPanel(
           text: l10n.talkSendAsk(title),
           action: l10n.composerSend,
           danger: false,
           onNo: _settled,
-          onYes: (_) => _settled(() => _send(sure: true)),
+          onYes: (_) => _settled(send),
         ),
         _AskPin(:final Message message) => AskPanel(
           text: l10n.talkPinAsk,
@@ -1268,7 +1343,9 @@ sealed class _Ask {
 
 /// Надіслати: перепитувати просила сама людина (F66).
 final class _AskSend extends _Ask {
-  const _AskSend();
+  const _AskSend(this.send);
+
+  final VoidCallback send;
 }
 
 final class _AskPin extends _Ask {

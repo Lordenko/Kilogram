@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 
 use kg_crypto::{Entropy, OsEntropy, padme};
-use kg_ipc::{CacheKind, FileTrouble, MediaKind};
+use kg_ipc::{CacheKind, FileTrouble, LIBRARY, MediaKind};
 use kg_secmem::Arena;
-use kg_store::chats::{Attached, Kept, Stored, message_flags, peer_flags};
+use kg_store::chats::{Attached, Kept, Load, Stored, message_flags, peer_flags};
 use kg_store::{ContainerError, FileDevice, Lock, MediaUpload, StoreError};
 use kg_vault::{Accounts, VaultError};
 
@@ -307,6 +307,9 @@ fn find(
     now: i32,
 ) -> Result<Shelved, Fault> {
     let gone = Fault(FileTrouble::Gone);
+    if chat == LIBRARY {
+        return find_doc(profile, space, id, (show, true), now);
+    }
     let chats = profile.chats(space);
     let (Some(header), Some(shown)) = (chats.header(chat)?, chats.message(chat, id)?) else {
         return Err(gone);
@@ -341,6 +344,10 @@ fn find(
         // чату сервер не має.
         _ if openable && !is_secret(chat) => found.spot = spot(None, None),
         None => return Err(gone),
+        // Стікер із панелі ще в черзі, а файл його — вже на сервері.
+        Some(Attached::Queued(Load { doc: Some(doc), .. })) => {
+            return find_doc(profile, space, doc.id, (show, false), now);
+        }
         Some(Attached::Queued(load)) if show.is_some() && !load.cover.is_empty() => {
             (found.kind, found.sides) = (MediaKind::Picture, load.sides);
             (found.size, found.bytes) = (load.cover.len() as u64, load.cover);
@@ -364,7 +371,11 @@ fn find(
                 found.seconds = chats.timer(chat, id)?;
             }
             let (db, _) = profile.parts()?;
-            let small = remote.cover().filter(|_| show == Some(Show::Small));
+            // Рухомий стікер у чаті — завжди він сам, а не його мініатюра.
+            let small = remote.cover().filter(|_| {
+                let still = matches!(remote.kind, MediaKind::Picture);
+                show == Some(Show::Small) && still
+            });
             let mut kept = match &small {
                 Some(small) => db.stored_file(space, small.file, now)?,
                 None => None,
@@ -405,18 +416,77 @@ fn find(
     }
     if found.name.is_empty() {
         // Без номера повідомлення: ім'я йде з файлом туди, куди людина його збереже.
-        let name = match found.kind {
-            MediaKind::File => "",
-            MediaKind::Picture => "photo.jpg",
-            MediaKind::Sticker => "sticker.webp",
-            MediaKind::Vector => "sticker.tgs",
-            MediaKind::Clip => "sticker.webm",
-            MediaKind::Voice => "voice.ogg",
-            MediaKind::Video | MediaKind::Round | MediaKind::Gif => "video.mp4",
-        };
-        found.name = name.into();
+        found.name = file_name(found.kind).into();
     }
     Ok(Shelved::Found(Box::new(found)))
+}
+
+/// Чим показати документ: ним самим чи його мініатюрою.
+fn faced(remote: Remote, show: Option<Show>, still: bool) -> Remote {
+    if still && show == Some(Show::Small) || show.is_some() && remote.kind.is_film() {
+        remote.cover().unwrap_or(remote)
+    } else {
+        remote
+    }
+}
+
+/// Документ із набору, збережених GIF чи пошуку: жодному повідомленню він не належить. Дрібною
+/// картинкою від рухомого для панелі (`still`) — його мініатюра: там їх сотня, і грати всім разом
+/// нічим. Повідомленню, яке ще в черзі, — сам стікер, як і надісланому.
+fn find_doc(
+    profile: &mut Accounts<'_, FileDevice>,
+    space: u32,
+    id: i64,
+    (show, still): (Option<Show>, bool),
+    now: i32,
+) -> Result<Shelved, Fault> {
+    let gone = || Fault(FileTrouble::Gone);
+    let doc = profile.chats(space).docs(&[id])?.pop().ok_or_else(gone)?;
+    let remote = Remote::decode(doc.id, &doc.place).ok_or_else(gone)?;
+    let remote = faced(remote, show, still);
+    let (db, _) = profile.parts()?;
+    let (mut stored, mut bytes) = (None, Vec::new());
+    match db.stored_file(space, remote.file, now)? {
+        Some(Kept::Media(there)) => stored = Some(there),
+        Some(Kept::Small(small)) if show.is_some() || !remote.kind.is_film() => bytes = small,
+        _ => {}
+    }
+    let size = match (&stored, bytes.len()) {
+        (Some(there), _) => there.size,
+        (None, 0) => remote.size,
+        (None, len) => len as u64,
+    };
+    Ok(Shelved::Found(Box::new(Found {
+        name: file_name(remote.kind).into(),
+        size,
+        kind: remote.kind,
+        sides: remote.sides,
+        length: remote.seconds,
+        seconds: 0,
+        openable: false,
+        protected: false,
+        stored: stored.map(|Stored { media, .. }| Stash { media, lock: None }),
+        bytes,
+        spot: Some(Spot {
+            id: 0,
+            channel: None,
+            remote: Some(remote),
+        }),
+        keys: None,
+    })))
+}
+
+/// Ім'я, з яким файл збережуть, коли свого в нього немає.
+const fn file_name(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::File => "",
+        MediaKind::Picture => "photo.jpg",
+        MediaKind::Sticker => "sticker.webp",
+        MediaKind::Vector => "sticker.tgs",
+        MediaKind::Clip => "sticker.webm",
+        MediaKind::Voice => "voice.ogg",
+        MediaKind::Video | MediaKind::Round | MediaKind::Gif => "video.mp4",
+    }
 }
 
 /// Чому не вийшло.
@@ -449,6 +519,25 @@ impl From<VaultError> for Fault {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Стікер із панелі, поки він у черзі, — той самий стікер, що й надісланий: міст чекає на його
+    /// байти, а не на нерухому мініатюру.
+    #[test]
+    fn a_queued_sticker_is_shown_whole_and_one_of_the_panel_is_still() {
+        let kind = |kind, show, still| {
+            let remote = Remote::film(5, 1000, kind);
+            faced(remote, show, still).kind
+        };
+        let small = Some(Show::Small);
+        for moving in [MediaKind::Vector, MediaKind::Clip] {
+            assert_eq!(kind(moving, small, false), moving);
+            assert_eq!(kind(moving, small, true), MediaKind::Sticker);
+            assert_eq!(kind(moving, None, true), moving);
+        }
+        // Відео грає програвач, а картинкою від нього — завжди обкладинка.
+        assert_eq!(kind(MediaKind::Gif, small, false), MediaKind::Picture);
+        assert_eq!(kind(MediaKind::Gif, None, false), MediaKind::Gif);
+    }
 
     /// Дрібне чекало на місце, а людина тим часом очистила сховище (`AUDIT.md` S264).
     #[test]

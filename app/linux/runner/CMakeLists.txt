@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME}
   "bridge_texture.cc"
   "clipboard.cc"
+  "full_screen.cc"
   "main.cc"
   "my_application.cc"
   "process_guard.cc"

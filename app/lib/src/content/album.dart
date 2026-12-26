@@ -73,8 +73,7 @@ Widget _block(
   }
   if (media.picture) {
     return PhotoBox(
-      id: message.id,
-      media: media,
+      message: message,
       pictures: scene.pictures,
       moving: part.moving,
       commands: part.commands,
@@ -139,7 +138,7 @@ class _Photos extends StatelessWidget {
                             commands: album[i].commands,
                           )
                         : PhotoFace(
-                            id: album[i].message.id,
+                            message: album[i].message,
                             pictures: scene.pictures,
                             moving: album[i].moving,
                             commands: album[i].commands,
