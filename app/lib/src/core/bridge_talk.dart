@@ -281,6 +281,7 @@ ChatRowMore rowMoreFrom(rust.ChatRowMore more) => ChatRowMore(
   tags: more.tags.toList(growable: false),
   mentions: more.mentions,
   reactions: more.reactions,
+  deed: deedFrom(more.deed),
 );
 
 ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
@@ -372,6 +373,7 @@ TopicRow _topicRow(rust.TopicRowInfo row) => TopicRow(
   draft: row.draft,
   mentions: row.mentions,
   reactions: row.reactions,
+  deed: deedFrom(row.deed),
 );
 
 FolderBody _folder(rust.FolderBodyInfo folder) => FolderBody(

@@ -411,6 +411,9 @@ class ChatRowMore {
   /// Скільки реакцій на її повідомлення вона ще не бачила.
   final int reactions;
 
+  /// Що сталось, якщо останнє — подія.
+  final DeedInfo? deed;
+
   const ChatRowMore({
     required this.forum,
     required this.muted,
@@ -421,6 +424,7 @@ class ChatRowMore {
     required this.tags,
     required this.mentions,
     required this.reactions,
+    this.deed,
   });
 
   @override
@@ -433,7 +437,8 @@ class ChatRowMore {
       acts.hashCode ^
       tags.hashCode ^
       mentions.hashCode ^
-      reactions.hashCode;
+      reactions.hashCode ^
+      deed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -448,7 +453,8 @@ class ChatRowMore {
           acts == other.acts &&
           tags == other.tags &&
           mentions == other.mentions &&
-          reactions == other.reactions;
+          reactions == other.reactions &&
+          deed == other.deed;
 }
 
 /// Те саме, що `kg_ipc::DraftInfo`.
@@ -1439,6 +1445,9 @@ class TopicRowInfo {
   /// Уривок чернетки; порожній — її немає.
   final String draft;
 
+  /// Як у [`ChatRowMore`].
+  final DeedInfo? deed;
+
   const TopicRowInfo({
     required this.info,
     required this.author,
@@ -1452,6 +1461,7 @@ class TopicRowInfo {
     required this.mentions,
     required this.reactions,
     required this.draft,
+    this.deed,
   });
 
   @override
@@ -1467,7 +1477,8 @@ class TopicRowInfo {
       unread.hashCode ^
       mentions.hashCode ^
       reactions.hashCode ^
-      draft.hashCode;
+      draft.hashCode ^
+      deed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1485,7 +1496,8 @@ class TopicRowInfo {
           unread == other.unread &&
           mentions == other.mentions &&
           reactions == other.reactions &&
-          draft == other.draft;
+          draft == other.draft &&
+          deed == other.deed;
 }
 
 /// Те саме, що `kg_ipc::TypingAct`.

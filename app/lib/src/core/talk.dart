@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'acts.dart';
 import 'chats.dart';
 import 'duty.dart';
-import 'reach.dart' show MessageReach;
+import 'reach.dart' show Deed, MessageReach;
 
 /// Символів у назві папки: довшої сервер не бере.
 const int folderTitleMax = 12;
@@ -300,6 +300,7 @@ final class ChatRowMore {
     this.tags = const <int>[],
     this.mentions = 0,
     this.reactions = 0,
+    this.deed,
   });
 
   /// Група з темами: відкривати список тем, а не історію.
@@ -321,6 +322,9 @@ final class ChatRowMore {
   /// Скількох згадок і реакцій на своє людина ще не бачила.
   final int mentions;
   final int reactions;
+
+  /// Що сталось, якщо останнє — подія.
+  final Deed? deed;
 }
 
 /// Тема групи.
@@ -372,6 +376,7 @@ final class TopicRow {
     this.draft = '',
     this.mentions = 0,
     this.reactions = 0,
+    this.deed,
   });
 
   final Topic info;
@@ -386,6 +391,7 @@ final class TopicRow {
   final String draft;
   final int mentions;
   final int reactions;
+  final Deed? deed;
 }
 
 /// Папка.

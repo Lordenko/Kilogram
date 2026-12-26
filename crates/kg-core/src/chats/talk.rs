@@ -374,6 +374,7 @@ fn topic_row(header: &Header, row: &chats::TopicRow, now: i32) -> TopicRow {
         mentions: topic.stirs.mentions,
         reactions: topic.stirs.reactions,
         draft: row.draft.as_ref().map_or_else(String::new, draft_line),
+        deed: last.and_then(super::reach::deed),
     }
 }
 

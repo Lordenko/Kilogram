@@ -12,7 +12,8 @@ use kg_ipc::{
 };
 use kg_store::StoreError;
 use kg_store::chats::{
-    Change, Chats, Doc, Header, Mark, Outgoing, Peer, Reach, Room, Stock, Touched, Who, peer_flags,
+    Change, Chats, Doc, Header, Mark, Outgoing, Peer, Reach, Room, Shown, Stock, Touched, Who,
+    peer_flags,
 };
 
 use super::acts::answering;
@@ -22,7 +23,7 @@ use super::links::{self, Target};
 use super::{
     Answer, Ask, Book, Stamp, TEXT_MAX, Talking, clean, excerpt, extra, join, kind, room_of,
 };
-use crate::net::reach::{Act, Board, Body, Card, Key, Rows};
+use crate::net::reach::{Act, Board, Body, Card, Deed, Key, Rows};
 use crate::net::{
     self, Asker, Button, Caller, Choice, Goods, Invited, Item, LAYER, Outcome, Question, ReachTold,
     ReachWork, Results, Saying, Thread, Work, cut, line,
@@ -39,6 +40,30 @@ fn keys(rows: &Rows) -> Keys {
     rows.iter()
         .map(|row| row.iter().map(key).collect())
         .collect()
+}
+
+/// Скільки імен називає рядок списку: далі їх обріже ширина, а двісті рядків мусять улізти в кадр
+/// (`AUDIT.md` C11).
+const ROW_NAMES: usize = 3;
+
+/// Подія словами, які UI складе сам: імена тут — уже зі своєї бази.
+fn happened(reach: &Reach, deed: Deed) -> DeedInfo {
+    let name = |id: i64| reach.who.iter().find(|who| who.id == id);
+    let names = deed.who.into_iter().filter_map(name);
+    DeedInfo {
+        kind: deed.kind,
+        number: deed.number,
+        text: deed.text,
+        names: names.map(|who| who.title.clone()).collect(),
+    }
+}
+
+/// Те саме для рядка списку, де повідомлення — лише уривок.
+pub(super) fn deed(last: &Shown) -> Option<DeedInfo> {
+    let reach = &last.extra.reach;
+    let mut deed = Body::decode(&reach.body).deed?;
+    deed.who.truncate(ROW_NAMES);
+    Some(happened(reach, deed))
 }
 
 /// Чого немає в більшості повідомлень; `None` — нічого з цього.
@@ -73,12 +98,7 @@ pub(super) fn reach(reach: &Reach) -> Option<Box<MessageReach>> {
             count: talk.count,
             fresh: talk.top > talk.seen && talk.count > 0,
         }),
-        deed: body.deed.map(|deed| DeedInfo {
-            kind: deed.kind,
-            number: deed.number,
-            text: deed.text,
-            names: deed.who.into_iter().filter_map(name).collect(),
-        }),
+        deed: body.deed.map(|deed| happened(reach, deed)),
         via: name(body.via).unwrap_or_default(),
     };
     (shown != MessageReach::default()).then(|| Box::new(shown))

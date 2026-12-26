@@ -323,6 +323,7 @@ class _TopicsViewState extends State<TopicsView> {
       draft: row.draft,
       mentions: row.mentions,
       reactions: row.reactions,
+      deed: row.deed,
     ),
   );
 }

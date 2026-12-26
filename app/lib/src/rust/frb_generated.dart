@@ -8148,8 +8148,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatRowMore dco_decode_chat_row_more(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return ChatRowMore(
       forum: dco_decode_bool(arr[0]),
       muted: dco_decode_bool(arr[1]),
@@ -8160,6 +8160,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tags: dco_decode_list_prim_i_32_strict(arr[6]),
       mentions: dco_decode_u_32(arr[7]),
       reactions: dco_decode_u_32(arr[8]),
+      deed: dco_decode_opt_box_autoadd_deed_info(arr[9]),
     );
   }
 
@@ -11553,8 +11554,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TopicRowInfo dco_decode_topic_row_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return TopicRowInfo(
       info: dco_decode_topic_info(arr[0]),
       author: dco_decode_String(arr[1]),
@@ -11568,6 +11569,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       mentions: dco_decode_u_32(arr[9]),
       reactions: dco_decode_u_32(arr[10]),
       draft: dco_decode_String(arr[11]),
+      deed: dco_decode_opt_box_autoadd_deed_info(arr[12]),
     );
   }
 
@@ -13425,6 +13427,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_tags = sse_decode_list_prim_i_32_strict(deserializer);
     var var_mentions = sse_decode_u_32(deserializer);
     var var_reactions = sse_decode_u_32(deserializer);
+    var var_deed = sse_decode_opt_box_autoadd_deed_info(deserializer);
     return ChatRowMore(
       forum: var_forum,
       muted: var_muted,
@@ -13435,6 +13438,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tags: var_tags,
       mentions: var_mentions,
       reactions: var_reactions,
+      deed: var_deed,
     );
   }
 
@@ -18259,6 +18263,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_mentions = sse_decode_u_32(deserializer);
     var var_reactions = sse_decode_u_32(deserializer);
     var var_draft = sse_decode_String(deserializer);
+    var var_deed = sse_decode_opt_box_autoadd_deed_info(deserializer);
     return TopicRowInfo(
       info: var_info,
       author: var_author,
@@ -18272,6 +18277,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       mentions: var_mentions,
       reactions: var_reactions,
       draft: var_draft,
+      deed: var_deed,
     );
   }
 
@@ -20233,6 +20239,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_prim_i_32_strict(self.tags, serializer);
     sse_encode_u_32(self.mentions, serializer);
     sse_encode_u_32(self.reactions, serializer);
+    sse_encode_opt_box_autoadd_deed_info(self.deed, serializer);
   }
 
   @protected
@@ -24355,6 +24362,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.mentions, serializer);
     sse_encode_u_32(self.reactions, serializer);
     sse_encode_String(self.draft, serializer);
+    sse_encode_opt_box_autoadd_deed_info(self.deed, serializer);
   }
 
   @protected

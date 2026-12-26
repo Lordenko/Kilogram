@@ -14,7 +14,7 @@ extension Viewing on OpenChat {
     }
     for (at += step; at >= 0 && at < all.length; at += step) {
       final Message message = all[at];
-      final Media? file = message.file;
+      final Media? file = message.sentFile;
       if (file != null &&
           file.opens &&
           file.kind != MediaKind.gif &&
@@ -32,7 +32,7 @@ extension Viewing on OpenChat {
 
   /// Чи можна скопіювати показане. Одноразове сюди не відкривається взагалі (інваріант 15).
   bool canCopy(Message message) =>
-      (message.file?.picture ?? false) &&
+      (message.sentFile?.picture ?? false) &&
       !message.protected &&
       // Без шапки не знаємо, чи можна звідси копіювати.
       !(info?.protected ?? true);

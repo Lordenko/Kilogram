@@ -1040,6 +1040,38 @@ void main() {
       }
     });
 
+    testWidgets('the list of chats says it too', (WidgetTester tester) async {
+      final _Core core = await _show(tester);
+      await _emit(
+        tester,
+        core,
+        const ChatsChanged(
+          ChatList(
+            total: 1,
+            loading: false,
+            rows: <ChatRow>[
+              ChatRow(
+                chat: _ann,
+                kind: ChatKind.person,
+                title: 'Ann',
+                date: 1,
+                content: Content.service,
+                more: ChatRowMore(deed: Deed(DeedKind.theme, text: '🎄')),
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(
+        find.textContaining(_l10n.deedTheme('Ann', '🎄'), findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(_l10n.contentService, findRichText: true),
+        findsNothing,
+      );
+    });
+
     test('numbers of keys and degrees are exact', () {
       expect(keyAt(_keys, 0, 1), 1);
       expect(keyAt(_keys, 1, 1), 3);

@@ -7,6 +7,7 @@ use crate::duty::{Trust, read_trust, write_trust};
 use crate::extra::MessageExtra;
 use crate::marks::{Mark, marks_len, put_marks, read_marks};
 use crate::play::{MediaKind, WAVE_MAX};
+use crate::reach::{DeedInfo, maybe, put_maybe};
 use crate::talk::TopicInfo;
 use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
@@ -306,6 +307,8 @@ pub struct ChatRow {
     pub acts: u16,
     /// Папки, чиї теги на ньому показати: до [`ROW_TAGS_MAX`].
     pub tags: Vec<i32>,
+    /// Що сталось, якщо останнє — подія.
+    pub deed: Option<DeedInfo>,
 }
 
 /// Вікно списку чатів: рядки від `first` з `total`.
@@ -670,6 +673,7 @@ impl ChatRow {
                 }
                 (0..count).map(|_| r.i32()).collect::<Result<_, _>>()?
             },
+            deed: maybe(r, DeedInfo::read)?,
         })
     }
 
@@ -703,7 +707,7 @@ impl ChatRow {
         }
         body.push(u8::try_from(self.tags.len()).unwrap_or(u8::MAX));
         body.extend(self.tags.iter().flat_map(|tag| tag.to_le_bytes()));
-        Ok(())
+        put_maybe(body, self.deed.as_ref(), DeedInfo::write)
     }
 }
 
@@ -1023,6 +1027,7 @@ impl History {
 #[cfg(test)]
 pub(crate) mod samples {
     use super::*;
+    use crate::reach::DeedKind;
 
     pub(crate) fn row(kind: ChatKind) -> ChatRow {
         ChatRow {
@@ -1049,6 +1054,12 @@ pub(crate) mod samples {
             photo: -8,
             acts: chat_acts::CLEAR | chat_acts::MARK,
             tags: vec![3, -2],
+            deed: Some(DeedInfo {
+                kind: DeedKind::Added,
+                number: 4,
+                text: "подія".into(),
+                names: vec!["Оля".into()],
+            }),
         }
     }
 

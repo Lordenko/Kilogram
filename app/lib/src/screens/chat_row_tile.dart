@@ -2,6 +2,7 @@ import 'package:intl/intl.dart' show DateFormat;
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/people.dart';
+import '../content/deeds.dart';
 import '../core/core_client.dart';
 import '../design/design_view.dart';
 import '../design/generated.dart';
@@ -247,14 +248,24 @@ class _Preview {
       return const _Preview('', '', named: false);
     }
     final String who = row.out ? l10n.chatYou : row.author;
-    final String what = contentText(
-      l10n,
-      row.content,
-      name: who,
-      detail: row.text,
-      out: row.out,
-      peer: chatTitle(l10n, row.kind, row.title),
-    );
+    final String peer = chatTitle(l10n, row.kind, row.title);
+    final String what = switch (row.more.deed) {
+      final Deed deed => deedText(
+        l10n,
+        deed,
+        // Удвох автор — співрозмовник: окремо в рядку його не названо.
+        who: who.isEmpty && row.kind == ChatKind.person ? peer : who,
+        out: row.out,
+      ),
+      null => contentText(
+        l10n,
+        row.content,
+        name: who,
+        detail: row.text,
+        out: row.out,
+        peer: peer,
+      ),
+    };
     return _Preview(
       row.content.isService || row.kind == ChatKind.saved ? '' : who,
       what,

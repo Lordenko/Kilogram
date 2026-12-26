@@ -1976,6 +1976,7 @@ fn row(row: &chats::ChatRow, now: i32) -> ChatRow {
             .map_or_else(String::new, talk::draft_line),
         acts: acts::acts(header),
         tags: Vec::new(),
+        deed: row.last.as_ref().and_then(reach::deed),
     };
     if let Some(last) = &row.last {
         if kind(header) == ChatKind::Group && !last.out {

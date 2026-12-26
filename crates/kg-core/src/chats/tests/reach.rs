@@ -1,13 +1,13 @@
 //! Кнопки ботів, inline-боти, коментарі, запрошення й «Збережене» ([`super::super::reach`]).
 
 use kg_ipc::{
-    BoardInfo, Gift, HintKind, HintList, InlineAct, InlineList, InlineStep, JoinStep, KeyKind,
-    KeyLook, LinkStep, MenuKind, PeerWanted, PressStep, ReachAsk, ReachNews, Said, SavedList,
-    Thing, consent,
+    BoardInfo, DeedKind, Gift, HintKind, HintList, InlineAct, InlineList, InlineStep, JoinStep,
+    KeyKind, KeyLook, LinkStep, MenuKind, PeerWanted, PressStep, ReachAsk, ReachNews, Said,
+    SavedList, Thing, consent,
 };
 
 use super::*;
-use crate::net::reach::{Act, Board, Body, Card, Command, Key, Person, Rows, Spot};
+use crate::net::reach::{Act, Board, Body, Card, Command, Deed, Key, Person, Rows, Spot};
 use crate::net::{
     Asker, Button, Caller, DutyWork, Goods, Helper, Invited, Outcome, ReachTold, ReachWork,
     Results, Thread, Within,
@@ -929,4 +929,37 @@ fn a_command_in_the_text_and_a_phone_lead_somewhere() {
             .iter()
             .any(|work| matches!(work, Work::Duty(DutyWork::Resolve { .. })))
     );
+}
+
+/// Двісті рядків мусять улізти в один кадр, тож імен у рядку — лише стільки, скільки там видно.
+#[test]
+fn a_list_row_names_only_a_few_people() {
+    let mut base = base();
+    let people: Vec<i64> = (0..10).map(|n| 100 + n).collect();
+    let named = |id: &i64| peer(*id, ChatKind::Person, 0);
+    base.apply(people.iter().map(named).collect());
+    let deed = Deed {
+        kind: DeedKind::Added,
+        number: 0,
+        text: String::new(),
+        who: people.clone(),
+    };
+    let body = Body {
+        deed: Some(deed),
+        ..Body::default()
+    };
+    let mut event = said(GROUP, 50, body.encode());
+    event.flags |= message_flags::SERVICE;
+    event.extra.reach.who = people.iter().map(|id| (*id).into()).collect();
+    base.apply(vec![dialog(GROUP, 50, 50, 0), Change::New(event)]);
+    let answer = base.ask(Ask::List {
+        view: ChatView::Main,
+        first: 0,
+        count: 200,
+    });
+    let row = answer.tell.iter().find_map(|told| match told {
+        ToUi::Chats(list) => list.rows.iter().find(|row| row.chat == GROUP),
+        _ => None,
+    });
+    assert_eq!(row.unwrap().deed.as_ref().unwrap().names.len(), 3);
 }

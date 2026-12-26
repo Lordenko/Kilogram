@@ -424,7 +424,14 @@ impl Chats<'_> {
 
     /// Повідомлення з початком тексту й без того, на що воно відповідає.
     pub(super) fn excerpt(&self, chat: i64, id: i32) -> Result<Option<Shown>, StoreError> {
-        self.row(chat, id, EXCERPT)
+        let mut row = self.row(chat, id, EXCERPT)?;
+        // Рядок списку каже, що саме сталось, а решта з `tg_reach` йому ні до чого.
+        if let Some(event) = &mut row
+            && event.flags & message_flags::SERVICE != 0
+        {
+            self.reach_out(chat, std::slice::from_mut(event))?;
+        }
+        Ok(row)
     }
 
     fn row(&self, chat: i64, id: i32, length: u32) -> Result<Option<Shown>, StoreError> {

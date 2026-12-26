@@ -219,15 +219,7 @@ MessageReach messageReachFrom(rust.MessageReach reach) => MessageReach(
     ),
     null => null,
   },
-  deed: switch (reach.deed) {
-    final rust.DeedInfo deed => Deed(
-      DeedKind.values.byName(deed.kind.name),
-      number: deed.number,
-      text: deed.text,
-      names: deed.names,
-    ),
-    null => null,
-  },
+  deed: deedFrom(reach.deed),
   via: reach.via,
 );
 
@@ -366,3 +358,13 @@ ReachNews? reachNews(rust.ReachInfo info) {
   }
   return null;
 }
+
+Deed? deedFrom(rust.DeedInfo? deed) => switch (deed) {
+  final rust.DeedInfo deed => Deed(
+    DeedKind.values.byName(deed.kind.name),
+    number: deed.number,
+    text: deed.text,
+    names: deed.names,
+  ),
+  null => null,
+};

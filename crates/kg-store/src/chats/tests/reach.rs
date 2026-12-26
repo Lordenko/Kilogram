@@ -321,3 +321,60 @@ fn hints_of_tags_come_from_the_latest_messages() {
         assert!(chats.hashtagged(GROUP).unwrap().is_empty());
     });
 }
+
+#[test]
+fn a_list_row_knows_what_happened() {
+    with("deed", |chats| {
+        fresh(chats, PERSON, 10, 10, 0);
+        let happened = Reach {
+            body: vec![1, 2],
+            who: vec![PERSON.into()],
+            ..Reach::default()
+        };
+        let last = |chats: &Chats<'_>| {
+            let (_, rows) = chats.list(Shelf::All, 0, 10, 0).unwrap();
+            rows[0].last.clone().unwrap()
+        };
+        let event = Message {
+            flags: message_flags::SERVICE,
+            ..with_reach(message(PERSON, 11), happened)
+        };
+        apply(chats, &[Change::New(event)]);
+        let shown = last(chats).extra.reach;
+        assert_eq!(shown.body, [1, 2]);
+        assert_eq!(shown.who[0].title, format!("peer {PERSON}"));
+        // Кнопок звичайного повідомлення рядок не читає: показати їх там нема де.
+        let buttons = Reach {
+            body: vec![3],
+            ..Reach::default()
+        };
+        apply(
+            chats,
+            &[Change::New(with_reach(message(PERSON, 12), buttons))],
+        );
+        assert!(last(chats).extra.reach.body.is_empty());
+    });
+}
+
+/// Групу читають одним чатом, а серверу кажуть про кожну тему, де справді є що читати.
+#[test]
+fn reading_a_group_whole_reads_its_topics() {
+    with("unread", |chats| {
+        super::rooms::forum(chats);
+        let unread = |chats: &Chats<'_>, upto| {
+            let rooms = chats.unread_topics(super::rooms::FORUM, upto).unwrap();
+            rooms.iter().map(|room| room.topic).collect::<Vec<_>>()
+        };
+        assert!(unread(chats, i32::MAX).is_empty());
+        let said = |id, topic| {
+            Change::New(Message {
+                topic,
+                ..message(super::rooms::FORUM, id)
+            })
+        };
+        apply(chats, &[said(101, 10), said(102, 20)]);
+        assert_eq!(unread(chats, 101), [10]);
+        assert_eq!(unread(chats, 102), [10, 20]);
+        assert!(unread(chats, 100).is_empty());
+    });
+}

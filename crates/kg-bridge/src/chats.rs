@@ -104,6 +104,7 @@ fn row(row: kg_ipc::ChatRow) -> api::ChatRowInfo {
             tags: row.tags,
             mentions: row.mentions,
             reactions: row.reactions,
+            deed: row.deed.map(crate::reach::deed),
         },
     }
 }

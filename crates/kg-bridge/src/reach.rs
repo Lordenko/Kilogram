@@ -82,13 +82,17 @@ pub(crate) fn of(reach: kg_ipc::MessageReach) -> to::MessageReach {
             count: comments.count,
             fresh: comments.fresh,
         }),
-        deed: reach.deed.map(|deed| to::DeedInfo {
-            kind: deed_kind(deed.kind),
-            number: deed.number,
-            text: deed.text,
-            names: deed.names,
-        }),
+        deed: reach.deed.map(deed),
         via: reach.via,
+    }
+}
+
+pub(crate) fn deed(deed: kg_ipc::DeedInfo) -> to::DeedInfo {
+    to::DeedInfo {
+        kind: deed_kind(deed.kind),
+        number: deed.number,
+        text: deed.text,
+        names: deed.names,
     }
 }
 

@@ -4,7 +4,7 @@ use flutter_rust_bridge::frb;
 
 use super::act::{ChatActs, ReplySpot};
 use super::duty::{PollInfo, ReactionInfo, TrustKind};
-use super::reach::MessageReach;
+use super::reach::{DeedInfo, MessageReach};
 use super::{ChatKind, ChatRefusedWhy, ContentKind, DeliveryState, MessageInfo, send};
 use crate::marks::pack;
 
@@ -201,6 +201,8 @@ pub struct ChatRowMore {
     pub mentions: u32,
     /// Скільки реакцій на її повідомлення вона ще не бачила.
     pub reactions: u32,
+    /// Що сталось, якщо останнє — подія.
+    pub deed: Option<DeedInfo>,
 }
 
 /// Те саме, що `kg_ipc::TopicInfo`.
@@ -253,6 +255,8 @@ pub struct TopicRowInfo {
     pub reactions: u32,
     /// Уривок чернетки; порожній — її немає.
     pub draft: String,
+    /// Як у [`ChatRowMore`].
+    pub deed: Option<DeedInfo>,
 }
 
 /// Те саме, що `kg_ipc::TopicList`.

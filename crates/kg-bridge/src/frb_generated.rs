@@ -7534,6 +7534,7 @@ impl SseDecode for crate::api::talk::ChatRowMore {
         let mut var_tags = <Vec<i32>>::sse_decode(deserializer);
         let mut var_mentions = <u32>::sse_decode(deserializer);
         let mut var_reactions = <u32>::sse_decode(deserializer);
+        let mut var_deed = <Option<crate::api::reach::DeedInfo>>::sse_decode(deserializer);
         return crate::api::talk::ChatRowMore {
             forum: var_forum,
             muted: var_muted,
@@ -7544,6 +7545,7 @@ impl SseDecode for crate::api::talk::ChatRowMore {
             tags: var_tags,
             mentions: var_mentions,
             reactions: var_reactions,
+            deed: var_deed,
         };
     }
 }
@@ -12932,6 +12934,7 @@ impl SseDecode for crate::api::talk::TopicRowInfo {
         let mut var_mentions = <u32>::sse_decode(deserializer);
         let mut var_reactions = <u32>::sse_decode(deserializer);
         let mut var_draft = <String>::sse_decode(deserializer);
+        let mut var_deed = <Option<crate::api::reach::DeedInfo>>::sse_decode(deserializer);
         return crate::api::talk::TopicRowInfo {
             info: var_info,
             author: var_author,
@@ -12945,6 +12948,7 @@ impl SseDecode for crate::api::talk::TopicRowInfo {
             mentions: var_mentions,
             reactions: var_reactions,
             draft: var_draft,
+            deed: var_deed,
         };
     }
 }
@@ -14290,6 +14294,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::talk::ChatRowMore {
             self.tags.into_into_dart().into_dart(),
             self.mentions.into_into_dart().into_dart(),
             self.reactions.into_into_dart().into_dart(),
+            self.deed.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -18165,6 +18170,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::talk::TopicRowInfo {
             self.mentions.into_into_dart().into_dart(),
             self.reactions.into_into_dart().into_dart(),
             self.draft.into_into_dart().into_dart(),
+            self.deed.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -19071,6 +19077,7 @@ impl SseEncode for crate::api::talk::ChatRowMore {
         <Vec<i32>>::sse_encode(self.tags, serializer);
         <u32>::sse_encode(self.mentions, serializer);
         <u32>::sse_encode(self.reactions, serializer);
+        <Option<crate::api::reach::DeedInfo>>::sse_encode(self.deed, serializer);
     }
 }
 
@@ -23500,6 +23507,7 @@ impl SseEncode for crate::api::talk::TopicRowInfo {
         <u32>::sse_encode(self.mentions, serializer);
         <u32>::sse_encode(self.reactions, serializer);
         <String>::sse_encode(self.draft, serializer);
+        <Option<crate::api::reach::DeedInfo>>::sse_encode(self.deed, serializer);
     }
 }
 

@@ -1205,7 +1205,7 @@ impl ContactInfo {
 }
 
 impl DeedInfo {
-    fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         let deed = Self {
             kind: by_code(&DEEDS, r.u8()?)?,
             number: r.i64()?,
@@ -1218,7 +1218,7 @@ impl DeedInfo {
         Ok(deed)
     }
 
-    fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
+    pub(crate) fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
         if self.names.len() > DEED_NAMES_MAX {
             return Err(WireError::Value);
         }
@@ -1237,7 +1237,7 @@ impl DeedInfo {
 }
 
 /// Необов'язкове: чи є, а далі саме воно.
-fn maybe<T>(
+pub(crate) fn maybe<T>(
     r: &mut Reader<'_>,
     one: impl Fn(&mut Reader<'_>) -> Result<T, WireError>,
 ) -> Result<Option<T>, WireError> {
@@ -1248,7 +1248,7 @@ fn maybe<T>(
     }
 }
 
-fn put_maybe<T>(
+pub(crate) fn put_maybe<T>(
     body: &mut Vec<u8>,
     one: Option<&T>,
     write: impl Fn(&T, &mut Vec<u8>) -> Result<(), WireError>,

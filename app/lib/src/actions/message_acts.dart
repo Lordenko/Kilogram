@@ -43,7 +43,7 @@ class MessageScope {
 
   bool get isSent => message.id > 0;
   bool get isService => message.content.isService;
-  Media? get file => message.file;
+  Media? get file => message.sentFile;
 
   /// Виділене мишею саме в ньому.
   PickedText? get picked => chat.texts.of(message.id);
