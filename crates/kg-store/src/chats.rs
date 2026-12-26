@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{Connection, OptionalExtension, Row as SqlRow, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row as SqlRow, Transaction, params};
 
 use crate::db::Database;
 use crate::error::StoreError;

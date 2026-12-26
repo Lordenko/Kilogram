@@ -85,6 +85,50 @@ fn a_list_keeps_its_order_and_tells_what_is_new() {
     });
 }
 
+/// Та сама відповідь сервера — жодного запису: інакше за двома знімками диска видно було б, що
+/// панель відкривали (інваріант 18).
+#[test]
+fn the_same_answer_writes_nothing() {
+    with("same", |chats| {
+        let answer = || Stock {
+            docs: vec![doc(1), doc(2)],
+            packs: vec![pack(10)],
+            lists: vec![listed(List::Recent, &[2, 1]), listed(List::Faved, &[])],
+        };
+        stock(chats, answer());
+        let changes = chats.conn.total_changes();
+        let touched = stock(chats, answer());
+        assert_eq!(chats.conn.total_changes(), changes);
+        // А хто питав, відповідь отримає.
+        assert_eq!(touched.docs, [1, 2].into());
+        // Без обкладинки — теж нічого нового, а решта змін — на місці.
+        let bare = Pack {
+            cover: 0,
+            ..pack(10)
+        };
+        stock(
+            chats,
+            Stock {
+                packs: vec![bare],
+                ..Stock::default()
+            },
+        );
+        assert_eq!(chats.conn.total_changes(), changes);
+        let renamed = Pack {
+            title: "інша".into(),
+            ..pack(10)
+        };
+        stock(
+            chats,
+            Stock {
+                packs: vec![renamed],
+                ..Stock::default()
+            },
+        );
+        assert_eq!(chats.packs(&[10]).unwrap()[0].title, "інша");
+    });
+}
+
 #[test]
 fn what_no_list_names_goes_first() {
     with("stock-trim", |chats| {

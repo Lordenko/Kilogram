@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::write::Writer;
-use super::{Chats, OptionalExtension, SqlRow, StoreError, Transaction, params};
+use super::{Chats, OptionalExtension, Params, SqlRow, StoreError, Transaction, params};
 
 /// Скільки документів поза переліками пам'ятаємо.
 const LOOSE_MAX: usize = 2000;
@@ -282,6 +282,10 @@ impl Chats<'_> {
 impl Writer<'_> {
     pub(super) fn stock(&mut self, stock: &Stock) -> Result<(), StoreError> {
         for doc in &stock.docs {
+            self.touched.docs.insert(doc.id);
+            if self.has_doc(doc)? {
+                continue;
+            }
             // Новий рядок, а не правка старого: `seq` каже, що документ знову потрібен.
             self.tx
                 .prepare_cached(
@@ -296,9 +300,12 @@ impl Writer<'_> {
                     doc.emoji,
                     doc.flags
                 ])?;
-            self.touched.docs.insert(doc.id);
         }
         for pack in &stock.packs {
+            self.touched.packs.insert(pack.id);
+            if self.has_pack(pack)? {
+                continue;
+            }
             // Чим його позначити, кажуть не всі відповіді.
             self.tx
                 .prepare_cached(
@@ -319,7 +326,6 @@ impl Writer<'_> {
                     pack.flags,
                     pack.cover
                 ])?;
-            self.touched.packs.insert(pack.id);
         }
         for Listed { list, hash, ids } in &stock.lists {
             let (kind, owner) = list.place();
@@ -327,12 +333,54 @@ impl Writer<'_> {
             self.tx
                 .prepare_cached(
                     "INSERT INTO tg_shelf VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT DO UPDATE SET hash = excluded.hash, items = excluded.items",
+                     ON CONFLICT DO UPDATE SET hash = excluded.hash, items = excluded.items
+                     WHERE hash <> excluded.hash OR items <> excluded.items",
                 )?
                 .execute(params![self.space, kind, owner, hash, items])?;
             self.touched.lists.insert(*list);
         }
         trim(self.tx, self.space)
+    }
+
+    /// Чи вже є саме такий: та сама відповідь сервера на диск не пишеться, інакше за двома знімками
+    /// видно було б, що панель відкривали. Давній однаково переписується: прибирання починає з
+    /// найдавніших, і потрібний зник би.
+    fn has_doc(&self, doc: &Doc) -> Result<bool, StoreError> {
+        let near = i64::try_from(LOOSE_MAX / 2).unwrap_or(0);
+        self.is_there(
+            "SELECT 1 FROM tg_doc WHERE space = ?1 AND id = ?2 AND content = ?3 AND place = ?4
+             AND emoji = ?5 AND flags = ?6 AND seq > (SELECT max(seq) FROM tg_doc) - ?7",
+            params![
+                self.space,
+                doc.id,
+                doc.content,
+                doc.place,
+                doc.emoji,
+                doc.flags,
+                near
+            ],
+        )
+    }
+
+    fn has_pack(&self, pack: &Pack) -> Result<bool, StoreError> {
+        self.is_there(
+            "SELECT 1 FROM tg_set WHERE space = ?1 AND id = ?2 AND hash = ?3 AND version = ?4
+             AND title = ?5 AND count = ?6 AND flags = ?7 AND ?8 IN (0, cover)",
+            params![
+                self.space,
+                pack.id,
+                pack.hash,
+                pack.version,
+                pack.title,
+                pack.count,
+                pack.flags,
+                pack.cover
+            ],
+        )
+    }
+
+    fn is_there(&self, sql: &'static str, what: impl Params) -> Result<bool, StoreError> {
+        Ok(self.tx.prepare_cached(sql)?.exists(what)?)
     }
 }
 
