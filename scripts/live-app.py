@@ -940,7 +940,8 @@ def design(app, desktop, server, report):
         assert (share > 0.1) == expected, f"{name}: кольорів дизайну {share:.0%}"
 
     def look():
-        """«Вигляд» з меню; у ньому три теми, два дизайни й екран блокування, далі побажання."""
+        """«Вигляд» з меню; у ньому три теми, п'ять перемикачів руху, два дизайни й екран блокування,
+        далі побажання."""
         app.focus("tab")
         app.keys("enter")
         pause(1)
@@ -951,7 +952,7 @@ def design(app, desktop, server, report):
     def attempt():
         desktop.copy("Ось ваш дизайн:\n```json\n" + json.dumps(file) + "\n```\nГарного дня!")
         look()
-        app.focus(*["tab"] * 9)
+        app.focus(*["tab"] * 14)
         app.keys("enter")
         pause(2)
         app.shot("d2-preview")
@@ -981,7 +982,7 @@ def design(app, desktop, server, report):
     # Ті самі кольори — й на екран блокування: після свого дизайну, його копії й стандартного
     # вигляду. Перша кнопка попередження — «Скасувати».
     look()
-    app.focus(*["tab"] * 8)
+    app.focus(*["tab"] * 13)
     app.keys("enter")
     pause(1)
     app.shot("d9-lock-asked")
