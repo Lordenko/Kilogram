@@ -17,6 +17,7 @@
     python3 scripts/live-app.py target/live-app --media    # стікери, альбом, голосові; потрібні ffmpeg і PipeWire
     python3 scripts/live-app.py target/live-app --films    # GIF, відео, кружечок, одноразове відео; те саме
     python3 scripts/live-app.py target/live-app --acts     # цитата мишею, вибір, пересилання, звук, видалення
+    python3 scripts/live-app.py target/live-app --focus    # затиснуте мишею повідомлення: реакція, меню, Esc
     python3 scripts/live-app.py target/live-app --panel    # стікери, буфер, перетягування, перегляд; те саме й GTK 3
     python3 scripts/live-app.py target/live-app --looks    # «у мережі», тема, шпалери, риска, видалене
 
@@ -68,7 +69,7 @@ CLUB = -1_000_000_000_050
 RIGHT_BUTTON = 273
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
     "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "left": 113, "right": 114, "menu": 135, "esc": 9,
-    "c": 54, "d": 40, "v": 55, "pageup": 112}
+    "c": 54, "d": 40, "v": 55, "pageup": 112, "pagedown": 117}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопки QR-коду, проксі,
 # блокування, безпеки й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
 LOCK, SECURITY, NOTE_FIELD = 3, 4, 5
@@ -392,6 +393,23 @@ class App:
         self.point(*end)
         self.desktop.mouse.button(False)
         pause(0.4)
+
+    def hold(self, x, y):
+        """Затискає й тримає на місці, поки повідомлення не підніметься."""
+        self.point(x, y)
+        self.desktop.mouse.button(True)
+        pause(1)
+        self.desktop.mouse.button(False)
+        pause(0.4)
+
+    def crisp(self, left, top, right, bottom):
+        """Наскільки чітка частина вікна, у логічних пікселях від його кута: скільки в ній різких меж."""
+        width, pixels = self.screen()
+        mouse, (x, y) = self.desktop.mouse, self.window["at"]
+        left, right = (int((x - mouse.left + at) * mouse.scale) for at in (left, right))
+        top, bottom = (int((y - mouse.top + at) * mouse.scale) for at in (top, bottom))
+        rows = (pixels[(row * width + left) * 3 + 1:(row * width + right) * 3 + 1:3] for row in range(top, bottom))
+        return sum(abs(one - two) > 40 for row in rows for one, two in zip(row, row[1:]))
 
     def unlock(self):
         self.keys(*PASSWORD, "enter")
@@ -1119,6 +1137,83 @@ def acts(app, desktop, server, report):
     app.shot("b4-locked")
     report("ядро після блокування", app.leaks())
     # Паніка блокує суворо, і з закритим вікном вийшло б і ядро: далі перевіряємо те, що лишається.
+    app.unlock()
+
+
+def focused(app, desktop, server, report):
+    """Повідомлення у фокусі: чітке воно й розмите решта, реакція, дія з меню, Esc і виділення тексту."""
+    for n in range(1, 7):
+        server.say(f"say 5 {n}. {NOTE} о шостій біля парку")
+    ids = [int(server.expect("said 5 ")) for _ in range(6)]
+    enter(app, server)
+    server.expect("read 5 ")
+    pause(1)
+    app.shot("e0-chat")
+
+    def names():
+        """Чіткість списку чатів: він розмивається разом з усім вікном."""
+        return app.crisp(20, 130, 300, 480)
+
+    # Рядок від рядка — 36 пікселів, останній — на 428.
+    clear, words = names(), app.crisp(330, 304, 630, 336)
+    app.hold(430, 320)
+    app.shot("e1-focus")
+    hazed, lifted = names(), app.crisp(330, 200, 630, 232)
+    assert hazed < clear / 5, f"вікно не розмите: {hazed} проти {clear}"
+    assert lifted > words * 0.9, f"повідомлення не чітке: {lifted} проти {words}"
+    # Третя реакція в рядку над повідомленням.
+    app.click(442, 165)
+    said = server.expect("reacted 5 ")
+    assert said == f"{ids[2]} 🔥", f"реакція не там: {said}"
+    pause(1)
+    app.shot("e2-reacted")
+    assert names() > clear * 0.8, "після реакції вікно лишилось розмите"
+    print("третє повідомлення чітке, решта розмита; реакція дійшла")
+    app.hold(430, 428)
+    app.shot("e3-menu")
+    # Другий пункт — «Копіювати».
+    app.click(430, 280)
+    pause(0.5)
+    copied = desktop.pasted("--no-newline")
+    assert copied == f"6. {NOTE} о шостій біля парку", f"скопійовано не те: {copied!r}"
+    print("дія з меню — про затиснуте")
+    app.hold(430, 428)
+    server.said("")
+    server.say("say 5 Прийшло під розмиттям")
+    pause(2)
+    app.shot("e4-hazed")
+    assert not server.said("read 5 "), "розмите прочитано"
+    app.focus("esc")
+    server.expect("read 5 ")
+    app.shot("e5-closed")
+    assert names() > clear * 0.8, "після Esc вікно лишилось розмите"
+    # Фокус — знову в полі.
+    app.keys("7", "enter")
+    said = server.expect("sent 5 ")
+    assert said.endswith(" 7"), f"надіслано не те: {said}"
+    pause(1)
+    print("Esc закриває, і лише тоді нове прочитано; друкувати можна одразу")
+    app.shot("e6-typed")
+    # «о шостій» у шостому повідомленні: над ним уже два нових.
+    app.drag((461.5, 356), (519.5, 356))
+    app.shot("e7-words")
+    app.keys("c", mods="CTRL")
+    time.sleep(0.5)
+    copied = desktop.pasted("--no-newline")
+    assert copied.strip() == "о шостій", f"виділено не те: {copied!r}"
+    assert names() > clear * 0.8, "виділення відкрило фокус"
+    print("виділення тексту мишею працює")
+    server.say(f"say 5 {' '.join([NOTE] * 250)}")
+    pause(2)
+    app.hold(430, 200)
+    app.keys(*["pagedown"] * 5)
+    pause(1)
+    app.shot("e8-long")
+    assert app.leaks(), "пошук не бачить повідомлення в пам'яті ядра, поки воно у фокусі"
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_screen()
+    app.shot("e9-locked")
+    report("ядро після блокування", app.leaks())
     app.unlock()
 
 
@@ -2262,6 +2357,7 @@ def main():
     parser.add_argument("--media", action="store_true", help="стікери, альбом і голосові; збірка розробника")
     parser.add_argument("--films", action="store_true", help="відео, кружечок і GIF; збірка розробника")
     parser.add_argument("--acts", action="store_true", help="дії над повідомленнями й чатами; збірка розробника")
+    parser.add_argument("--focus", action="store_true", help="повідомлення у фокусі; збірка розробника")
     parser.add_argument("--panel", action="store_true", help="стікери, вкладення й перегляд; збірка розробника")
     parser.add_argument("--studio", action="store_true", help="редактор, кружечок і музика; збірка розробника")
     parser.add_argument("--looks", action="store_true", help="вигляд і рух чату; збірка розробника")
@@ -2285,7 +2381,7 @@ def main():
     begin = time.time()
     talks = options.chats or options.accounts or options.design or options.calls or options.notes
     heard = options.media or options.films or options.panel or options.studio
-    talks = talks or heard or options.acts or options.looks
+    talks = talks or heard or options.acts or options.focus or options.looks
     server = Server(shots / "server.txt", options.calls) if talks else None
     desktop, app, room, notices, run, sound, more = Desktop(shots), None, None, None, None, None, {}
     if server:
@@ -2351,6 +2447,8 @@ def main():
             films(app, server, sound, report)
         elif options.acts:
             acts(app, desktop, server, report)
+        elif options.focus:
+            focused(app, desktop, server, report)
         elif options.panel:
             panel(app, desktop, server, sound, report)
         elif options.studio:

@@ -20,10 +20,13 @@ class PhotoSpot extends SingleChildRenderObjectWidget {
   final Pictures pictures;
   final int id;
 
-  static final Expando<Map<int, RenderPhotoSpot>> _spots =
-      Expando<Map<int, RenderPhotoSpot>>();
+  /// Повідомлення у фокусі стоїть у дереві двічі: чинне — те, що з'явилось останнім, а з ним
+  /// зникає — знову перше.
+  static final Expando<Map<int, List<RenderPhotoSpot>>> _spots =
+      Expando<Map<int, List<RenderPhotoSpot>>>();
 
-  static Rect? _of(Pictures pictures, int id) => _spots[pictures]?[id]?._rect;
+  static Rect? _of(Pictures pictures, int id) =>
+      _spots[pictures]?[id]?.lastOrNull?._rect;
 
   @override
   RenderPhotoSpot createRenderObject(BuildContext context) =>
@@ -53,11 +56,15 @@ class RenderPhotoSpot extends RenderProxyBox {
   }
 
   void _enter() =>
-      (PhotoSpot._spots[_pictures] ??= <int, RenderPhotoSpot>{})[_id] = this;
+      ((PhotoSpot._spots[_pictures] ??= <int, List<RenderPhotoSpot>>{})[_id] ??=
+              <RenderPhotoSpot>[])
+          .add(this);
 
   void _leave() {
-    final Map<int, RenderPhotoSpot>? spots = PhotoSpot._spots[_pictures];
-    if (identical(spots?[_id], this)) {
+    final Map<int, List<RenderPhotoSpot>>? spots = PhotoSpot._spots[_pictures];
+    final List<RenderPhotoSpot>? here = spots?[_id];
+    here?.remove(this);
+    if (here?.isEmpty ?? false) {
       spots!.remove(_id);
     }
   }

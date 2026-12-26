@@ -184,8 +184,7 @@ class _Part extends StatelessWidget {
   Widget build(BuildContext context) => GestureDetector(
     excludeFromSemantics: true,
     onSecondaryTapUp: (TapUpDetails tap) => part.onMenu(tap.globalPosition),
-    onLongPressStart: (LongPressStartDetails press) =>
-        part.onMenu(press.globalPosition),
+    onLongPress: part.onHold,
     child: DecoratedBox(
       position: DecorationPosition.foreground,
       decoration: BoxDecoration(

@@ -39,7 +39,8 @@ class ChatSheets extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: chat,
     builder: (BuildContext context, Widget? _) => switch (chat.duties.sheet) {
-      null => const SizedBox.shrink(),
+      // Повідомлення у фокусі малює `MessageFocus`.
+      null || LiftSheet() => const SizedBox.shrink(),
       // Інший шар — інший і стан: набране в одному в другий не йде.
       final ChatSheet sheet => KeyedSubtree(
         key: ObjectKey(sheet),
@@ -237,7 +238,7 @@ class ChatSheets extends StatelessWidget {
       runSpacing: 4,
       children: <Widget>[
         for (final ReactionMark mark in choice.marks)
-          _ReactionButton(
+          ReactionButton(
             message: id,
             mark: mark,
             on: mine.contains(mark),
@@ -315,12 +316,14 @@ class _Fact extends StatelessWidget {
   );
 }
 
-class _ReactionButton extends StatelessWidget {
-  const _ReactionButton({
+/// Реакція, яку можна поставити чи забрати.
+class ReactionButton extends StatelessWidget {
+  const ReactionButton({
     required this.message,
     required this.mark,
     required this.on,
     required this.onTap,
+    super.key,
   });
 
   final int message;
