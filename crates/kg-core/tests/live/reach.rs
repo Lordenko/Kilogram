@@ -261,7 +261,8 @@ fn contacts(server: &mut Server, session: &mut Stub) {
     let line = format!("contact {PERSON} {FRIEND} 380001112233 Марія");
     let id = brought(server, PERSON, &line);
     let shown = until(session, &format!("contact {id} {FRIEND} "));
-    assert!(shown.ends_with(" Марія | 380001112233"), "{shown}");
+    // Сервер каже самі цифри, а набрати можна лише з плюсом.
+    assert!(shown.ends_with(" Марія | +380001112233"), "{shown}");
     // Людини, якої в Telegram немає, і не додати.
     let line = format!("contact {PERSON} 0 380001112234 Петро");
     let nobody = brought(server, PERSON, &line);
