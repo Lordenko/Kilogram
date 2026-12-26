@@ -347,6 +347,10 @@ class _MessageFieldState extends State<MessageField> {
           // Невидима підказка однаково лишалась би в дереві, поруч із рядком над текстом.
           hintText: empty ? widget.label : null,
           hintMaxLines: 1,
+          // Плаваючого надпису тут немає, а його рух з кожним фокусом (тобто з кожним чатом)
+          // перемальовував би всю нижню панель щокадру.
+          floatingLabelBehavior: FloatingLabelBehavior.always,
+          hintFadeDuration: Duration.zero,
           hintStyle: look.text(TextRole.composer, ColorRole.composerTo),
           counterText: length > max - MessageField._nearLimit
               ? '$length / $max'

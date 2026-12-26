@@ -14,15 +14,12 @@ use kg_ipc::{
 };
 use kg_store::StoreError;
 use kg_store::chats::{
-    Change, Chats, Folder, Header, Hush, Outgoing, Peer, Quote, Room, Shown, message_flags,
-    peer_flags,
+    Change, Chats, Folder, Header, Hush, Outgoing, Peer, Quote, Room, peer_flags,
 };
 
 use super::duty::is_premium;
 use super::talk::{can_leave, highest, place, room_of, shelf};
-use super::{
-    Answer, Ask, Book, Cargo, Parcel, Stamp, View, content_of, extra, join, kind, own_marks,
-};
+use super::{Answer, Ask, Book, Cargo, Parcel, Stamp, View, extra, join, kind, own_marks};
 use crate::files::Envelope;
 use crate::net::{self, ActTold, ActWork, Invitation, Invite, LAYER, TalkWork, Work, line};
 use crate::secret::{Wish, is_secret};
@@ -84,10 +81,8 @@ pub(crate) enum Acting {
     },
     Accept(Vec<i64>),
     Tags(TagAsk),
-    Seen {
-        chat: i64,
-        ids: Vec<i64>,
-    },
+    /// Це вже зробив хтось інший.
+    Elsewhere,
 }
 
 impl Acting {
@@ -103,14 +98,14 @@ impl Acting {
             Self::Lives { chat, .. }
             | Self::Who { chat, .. }
             | Self::Report { chat, .. }
-            | Self::Link { chat, .. }
-            | Self::Seen { chat, .. } => *chat,
+            | Self::Link { chat, .. } => *chat,
             Self::ReadAll(_)
             | Self::ShowInvites(_)
             | Self::NewInvite { .. }
             | Self::DropInvite { .. }
             | Self::Accept(_)
-            | Self::Tags(_) => 0,
+            | Self::Tags(_)
+            | Self::Elsewhere => 0,
         }
     }
 
@@ -193,14 +188,7 @@ impl From<ActAsk<'_>> for Ask {
             ActAsk::Invites(InviteAsk::Join(chats)) => Acting::Accept(distinct(chats.all())),
             ActAsk::Tags(ask) => Acting::Tags(ask),
             // Файл — справа вибраного (`Files::replace`): сюди воно приходить уже поштою.
-            ActAsk::Replace { chat, .. } => Acting::Seen {
-                chat,
-                ids: Vec::new(),
-            },
-            ActAsk::Seen { chat, ids } => Acting::Seen {
-                chat,
-                ids: distinct(ids.all()),
-            },
+            ActAsk::Replace { .. } => Acting::Elsewhere,
         }))
     }
 }
@@ -306,15 +294,6 @@ pub(super) fn acts(header: &Header) -> u16 {
         | on(kind != ChatKind::Saved && !owner, can::REPORT)
         | on(shared, can::LINK)
         | can::MARK
-}
-
-/// Чи є тут згадка чи реакція, якої людина ще не бачила. Чуже голосове й одноразове сюди не
-/// входять: «побачено» сервер зрозумів би як «прослухано» (`forks.md` §5, п. 1.4).
-pub(super) fn is_fresh(shown: &Shown) -> bool {
-    let has = |flag| shown.flags & flag != 0;
-    let opens =
-        !shown.out && (has(message_flags::UNHEARD) || content_of(shown) == Content::OneTime);
-    shown.id > 0 && has(message_flags::MENTION | message_flags::REACTED) && !opens
 }
 
 /// На що відповідають: повідомлення, його фрагмент і той самий фрагмент для показу.
@@ -507,19 +486,7 @@ impl Book {
                 Ok(answer)
             }
             Acting::Tags(ask) => self.tag(db, ask, now),
-            Acting::Seen { chat, ids } => {
-                let open = self.open.as_ref();
-                if is_secret(chat) || open.is_none_or(|open| open.room.chat != chat || open.peek) {
-                    return Ok(answer);
-                }
-                let shown = db.messages(chat, &ids)?;
-                let ids = shown.iter().filter(|shown| is_fresh(shown));
-                let ids: Vec<i32> = ids.filter_map(|m| i32::try_from(m.id).ok()).collect();
-                if !ids.is_empty() {
-                    answer.works.push(self::act(ActWork::Looked { chat, ids }));
-                }
-                Ok(answer)
-            }
+            Acting::Elsewhere => Ok(answer),
         }
     }
 
@@ -667,7 +634,10 @@ impl Book {
                 answer.works.push(Work::Unmark(chat));
             }
             let room = Room::from(chat);
-            for (count, mentions) in [(header.mentions, true), (header.reactions, false)] {
+            for (count, mentions) in [
+                (header.stirs.mentions, true),
+                (header.stirs.reactions, false),
+            ] {
                 if count > 0 {
                     let work = ActWork::AllLooked { room, mentions };
                     answer.works.push(self::act(work));

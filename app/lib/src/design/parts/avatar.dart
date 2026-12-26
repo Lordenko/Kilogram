@@ -7,6 +7,7 @@ import '../../core/chats.dart';
 import '../generated.dart';
 import '../look.dart';
 import 'app_icon.dart';
+import 'online_dot.dart';
 import 'picture_painter.dart';
 
 /// Що на аватарі: фото, а доки його немає — літери.
@@ -19,6 +20,7 @@ class AvatarFace {
     this.photo = 0,
     this.tapped = false,
     this.old = false,
+    this.dot,
   }) : icon = null;
 
   const AvatarFace.saved()
@@ -28,6 +30,7 @@ class AvatarFace {
       photo = 0,
       tapped = false,
       old = false,
+      dot = null,
       icon = AppIcon.savedAvatar;
 
   /// Чат: у збереженого свій значок.
@@ -38,6 +41,7 @@ class AvatarFace {
     int photo = 0,
     bool tapped = false,
     bool old = false,
+    Tone? dot,
   }) => kind == ChatKind.saved
       ? const AvatarFace.saved()
       : AvatarFace(
@@ -47,6 +51,7 @@ class AvatarFace {
           photo: photo,
           tapped: tapped,
           old: old,
+          dot: kind == ChatKind.person || kind == ChatKind.secret ? dot : null,
         );
 
   final String letters;
@@ -64,6 +69,9 @@ class AvatarFace {
 
   /// Номер — з минулого: фото відтоді могли змінити.
   final bool old;
+
+  /// На якому тлі показувати крапку «у мережі»; `null` — не показувати.
+  final Tone? dot;
 }
 
 /// Перші літери першого й останнього слова.
@@ -156,14 +164,17 @@ class _AvatarState extends State<Avatar> {
   @override
   Widget build(BuildContext context) {
     final Look look = Look.of(context);
-    final AvatarFace(:int photo) = widget.face;
-    return switch (_photo?.of(photo)) {
+    final AvatarFace(:int photo, :int chat, :Tone? dot) = widget.face;
+    final Widget face = switch (_photo?.of(photo)) {
       final ui.Image image => CustomPaint(
         size: Size.square(widget.size),
         painter: PicturePainter(image, radius: avatarRadius(look, widget.size)),
       ),
       null => _Letters(face: widget.face, size: widget.size),
     };
+    return dot == null
+        ? face
+        : OnlineDot(chat: chat, size: widget.size, tone: dot, child: face);
   }
 }
 

@@ -138,8 +138,8 @@ fn jumping(server: &mut Server, session: &mut Stub) {
     let _ = open_chat(session, GROUP, 3);
     session.say(&format!("seek {GROUP} 0 mention"));
     until(session, &format!("place {GROUP} 0 {asked}"));
-    session.say(&format!("looked {GROUP} {asked}"));
-    server.expect(&format!("looked {GROUP} {asked}"));
+    session.say(&format!("saw {GROUP} {asked}"));
+    server.expect(&format!("heard {GROUP} {asked}"));
 
     let _ = open_chat(session, PERSON, 1);
     session.say(&format!("seek {PERSON} 0 start"));
@@ -169,7 +169,7 @@ fn telling(server: &mut Server, session: &mut Stub) {
     let _ = open_chat(session, FAMILY, 20);
     session.say(&format!("send {FAMILY} 0 хто бачив"));
     let id = sent(session, "хто бачив");
-    server.say(&format!("love {FAMILY} {id} 🔥"));
+    server.say(&format!("react {FAMILY} {id} 🔥"));
     session.say(&format!("who {FAMILY} {id}"));
     let who = until(session, &format!("who {FAMILY} {id} false true "));
     assert!(who.contains("Оля+"), "{who}");

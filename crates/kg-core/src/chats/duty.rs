@@ -1237,6 +1237,7 @@ impl Book {
                 }
             }
             DutyTold::Stale(chat) => {
+                answer.works.extend(self.recount(db, chat)?);
                 let open = self.open.as_ref().filter(|open| open.room.chat == chat);
                 if let Some(open) = open {
                     let ids = db.reacted(chat, (open.first, open.last), REFRESHED)?;
@@ -1297,6 +1298,8 @@ impl Book {
             DutyTold::Full { chat, full } => {
                 let waits = self.duties.waits.take_if(|waits| *waits == chat).is_some();
                 if let Some(full) = full {
+                    let more = self.dressed(db, chat, (full.online, &full.dress))?;
+                    super::join(&mut answer, more);
                     if self.duties.fulls.len() >= FULLS_MAX {
                         self.duties.fulls.clear();
                     }
@@ -1444,7 +1447,7 @@ impl Book {
         Ok(answer)
     }
 
-    fn shows_card(&self, chat: i64) -> bool {
+    pub(super) fn shows_card(&self, chat: i64) -> bool {
         let open = self.open.as_ref().map(|open| open.room.chat);
         open == Some(chat) || self.duties.asked == Some(chat)
     }

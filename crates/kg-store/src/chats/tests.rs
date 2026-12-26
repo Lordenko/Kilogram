@@ -6,6 +6,7 @@ use crate::db::tests::{Dir, arena, canary, file_has, key};
 mod acts;
 mod extra;
 mod rooms;
+mod stirs;
 
 const SPACE: u32 = 0xfeed_beef;
 const PERSON: i64 = 42;
@@ -60,13 +61,12 @@ fn message(chat: i64, id: i32) -> Message {
 fn dialog(chat: i64, top: i32, read_in: i32, unread: u32) -> Change {
     Change::Dialog(Dialog {
         lives: 0,
-        mentions: 0,
-        reactions: 0,
         chat,
         top,
         read_in,
         read_out: 0,
         unread,
+        stirs: Stirs::default(),
         marked: false,
         pinned: false,
         archived: false,

@@ -14,13 +14,13 @@ import 'package:kilogram/src/content/pickable_text.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
+import 'package:kilogram/src/motion/pick_mark.dart';
 import 'package:kilogram/src/screens/chat_list_view.dart';
 import 'package:kilogram/src/screens/folder_places.dart';
 import 'package:kilogram/src/screens/folder_tags.dart';
 import 'package:kilogram/src/screens/link_panel.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/widgets/message_field.dart';
-import 'package:kilogram/src/widgets/pick_row.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support.dart';
@@ -43,6 +43,9 @@ class _Core extends FakeCoreClient {
 
   @override
   final HeardAct acts = HeardAct();
+
+  @override
+  final HeardScene scene = HeardScene();
 
   List<String> take() {
     final List<String> taken = <String>[...commands];
@@ -578,7 +581,7 @@ void main() {
       await _menuOf(tester, _at(1));
       await _choose(tester, _l10n.actSelect);
       expect(find.text(_l10n.actPicked(1)), findsOneWidget);
-      expect(find.byType(PickedMark), findsNWidgets(3));
+      expect(find.byType(PickMark), findsNWidgets(3));
       await tester.tap(_at(3));
       await _settle(tester);
       expect(find.text(_l10n.actPicked(2)), findsOneWidget);
@@ -633,7 +636,7 @@ void main() {
       await _settle(tester);
       await _ctrl(tester, LogicalKeyboardKey.keyC);
       expect(copied.single, matches(r'^Ann, \[.*\]\none two three\n\nAnn, '));
-      expect(find.byType(PickedMark), findsNothing);
+      expect(find.byType(PickMark), findsNothing);
     });
 
     testWidgets('and Escape puts them all down', (WidgetTester tester) async {
@@ -642,7 +645,7 @@ void main() {
       await _choose(tester, _l10n.actSelect);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await _settle(tester);
-      expect(find.byType(PickedMark), findsNothing);
+      expect(find.byType(PickMark), findsNothing);
       // Чат лишився відкритим.
       expect(find.byType(MessageList), findsOneWidget);
     });
@@ -715,7 +718,7 @@ void main() {
       expect(core.acts.take(), <String>[
         'mute([$_ann, $_group], until: $muteForever)',
       ]);
-      expect(find.byType(PickedMark), findsNothing);
+      expect(find.byType(PickMark), findsNothing);
     });
 
     testWidgets('are unmuted, read and marked from their menu', (
@@ -813,6 +816,31 @@ void main() {
       expect(core.talk.take(), dragged);
     });
 
+    testWidgets('of the archive keep their own order', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _show(
+        tester,
+        rows: <ChatRow>[
+          _chat(_group, ChatKind.group, 'Group', pinned: true),
+          _chat(_ann, ChatKind.person, 'Ann', pinned: true, archived: true),
+          _chat(_bob, ChatKind.person, 'Bob', pinned: true, archived: true),
+        ],
+      );
+      final TestGesture mouse = await tester.startGesture(
+        tester.getCenter(_row(_bob)),
+        kind: PointerDeviceKind.mouse,
+      );
+      await mouse.moveBy(const Offset(0, -12));
+      await mouse.moveTo(tester.getCenter(_row(_ann)));
+      await tester.pump();
+      await mouse.up();
+      await _settle(tester);
+      expect(core.talk.take(), <String>[
+        'orderPinnedChats(archive, [$_bob, $_ann])',
+      ]);
+    });
+
     testWidgets('are previewed without a word to the sender', (
       WidgetTester tester,
     ) async {
@@ -843,26 +871,26 @@ void main() {
 
   group('in an open chat', () {
     testWidgets('each new reaction is seen anew', (WidgetTester tester) async {
-      Message reacted({required bool fresh}) => _message(
+      Message reacted({required bool stirs}) => _message(
         1,
         'mine',
         out: true,
-        more: MessageMore(canForward: true, fresh: fresh),
+        more: MessageMore(canForward: true, stirs: stirs),
       );
       final _Core core = await _open(
         tester,
-        messages: <Message>[reacted(fresh: true)],
+        messages: <Message>[reacted(stirs: true)],
       );
-      Future<void> change({required bool fresh}) => _emit(
+      Future<void> change({required bool stirs}) => _emit(
         tester,
         core,
-        MessagesChanged(_ann, <Message>[reacted(fresh: fresh)]),
+        MessagesChanged(_ann, <Message>[reacted(stirs: stirs)]),
       );
-      core.acts.take();
-      await change(fresh: false);
-      await change(fresh: true);
+      core.scene.take();
+      await change(stirs: false);
+      await change(stirs: true);
       await tester.pump(const Duration(seconds: 1));
-      expect(core.acts.take(), <String>['saw($_ann, [1])']);
+      expect(core.scene.take(), <String>['sawStir($_ann, 1)']);
     });
 
     testWidgets('a mention and a reaction are found', (
@@ -1104,17 +1132,20 @@ void main() {
 
     testWidgets('take a chat dropped on them', (WidgetTester tester) async {
       final _Core core = await _show(tester, folders: folders);
-      final TestGesture mouse = await tester.startGesture(
-        tester.getCenter(_row(_group)),
-        kind: PointerDeviceKind.mouse,
-      );
-      await mouse.moveBy(const Offset(-12, 0));
-      await tester.pump();
-      await mouse.moveTo(tester.getCenter(place('Home')));
-      await tester.pump();
-      await mouse.up();
-      await _settle(tester);
-      expect(core.talk.take(), <String>['showFolder(3)']);
+      // Закріплений угору й униз переставляють, а вбік він теж іде в папку.
+      for (final int chat in <int>[_group, _bob]) {
+        final TestGesture mouse = await tester.startGesture(
+          tester.getCenter(_row(chat)),
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.moveBy(const Offset(-12, 0));
+        await tester.pump();
+        await mouse.moveTo(tester.getCenter(place('Home')));
+        await tester.pump();
+        await mouse.up();
+        await _settle(tester);
+        expect(core.talk.take(), <String>['showFolder(3)']);
+      }
     });
 
     testWidgets('of someone else are added only when agreed', (

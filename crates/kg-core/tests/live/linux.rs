@@ -21,6 +21,7 @@ mod pictures;
 mod pipewire;
 mod play;
 mod proxy;
+mod scene;
 mod secret;
 mod talk;
 mod warm;
@@ -308,7 +309,7 @@ fn count(mut from: impl Read, needle: &[u8], buffer: &mut [u8]) -> usize {
 }
 
 /// Рядки, які приходять, коли схочуть: `expect` їх минає.
-const FREE: [&str; 19] = [
+const FREE: [&str; 20] = [
     "progress",
     "autoload",
     "status",
@@ -316,6 +317,7 @@ const FREE: [&str; 19] = [
     "login",
     "direct",
     "theme",
+    "motion",
     "design",
     "erases-after",
     "device",
@@ -472,7 +474,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 25] = [
+    let scenarios: [(&str, Scenario); 26] = [
         ("session", session),
         ("chats", chats::run),
         ("talk", talk::run),
@@ -483,6 +485,7 @@ pub fn main() {
         ("files", files::run),
         ("pictures", pictures::run),
         ("faces", faces::run),
+        ("scene", scene::run),
         ("play", play::run),
         ("awake", play::awake),
         ("calls", calls::run),

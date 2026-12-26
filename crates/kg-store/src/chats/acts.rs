@@ -4,16 +4,14 @@
 use super::folders::Shelf;
 use super::read::listed;
 use super::write::Writer;
-use super::{
-    CHANNELS_BELOW, Chats, OptionalExtension, Room, StoreError, Touched, message_flags, params,
-};
+use super::{Chats, OptionalExtension, Room, StoreError, Touched, message_flags, params};
 
-/// Міграція 15. `quote`, `quote_marks` і `quote_at` — фрагмент, на який відповідають, його
+/// Міграція 16. `quote`, `quote_marks` і `quote_at` — фрагмент, на який відповідають, його
 /// оформлення й місце в тексті, як їх треба назвати серверу; `excerpt` — той самий фрагмент для
 /// показу: одним рядком і зі схованим. `edit` — повідомлення, у якому це замінить файл: такий рядок
 /// черги — ще не повідомлення, і в історії його не видно. `lives` — скільки живуть нові
 /// повідомлення чату. Збережені списки цього не мають, тож сервер мусить назвати чати ще раз.
-pub(crate) const MIGRATION_15: &str = "\
+pub(crate) const MIGRATION_16: &str = "\
 ALTER TABLE tg_outbox ADD COLUMN quote TEXT NOT NULL DEFAULT '';
 ALTER TABLE tg_outbox ADD COLUMN quote_marks BLOB NOT NULL DEFAULT x'';
 ALTER TABLE tg_outbox ADD COLUMN quote_at INTEGER NOT NULL DEFAULT 0;
@@ -22,11 +20,7 @@ ALTER TABLE tg_outbox ADD COLUMN edit INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tg_draft ADD COLUMN quote TEXT NOT NULL DEFAULT '';
 ALTER TABLE tg_draft ADD COLUMN quote_marks BLOB NOT NULL DEFAULT x'';
 ALTER TABLE tg_draft ADD COLUMN quote_at INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE tg_dialog ADD COLUMN mentions INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE tg_dialog ADD COLUMN reactions INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tg_dialog ADD COLUMN lives INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE tg_topic ADD COLUMN mentions INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE tg_topic ADD COLUMN reactions INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tg_folder ADD COLUMN color INTEGER;
 ALTER TABLE tg_sync ADD COLUMN tags INTEGER NOT NULL DEFAULT 0 CHECK (tags IN (0, 1));
 UPDATE tg_sync SET listed = 0;";
@@ -164,102 +158,12 @@ impl Chats<'_> {
 }
 
 impl Writer<'_> {
-    /// Лічильник згадок чи реакцій розмови стане на `by` більший; нижче нуля він не йде.
-    fn bump(&mut self, mentions: bool, room: Room, by: i32) -> Result<(), StoreError> {
-        let set = if mentions {
-            "mentions = max(0, mentions + ?3)"
-        } else {
-            "reactions = max(0, reactions + ?3)"
-        };
-        if self.update(set, room, by)? {
-            self.show_room(room);
-        }
-        Ok(())
-    }
-
-    /// У повідомлення з'явились (`by` = 1) чи зникли (−1) ці позначки: лічильники чату й теми.
-    pub(super) fn stir(
-        &mut self,
-        (chat, topic): (i64, i32),
-        flags: u32,
-        by: i32,
-    ) -> Result<(), StoreError> {
-        let rooms = [
-            Some(Room::from(chat)),
-            (topic != 0).then_some(Room { chat, topic }),
-        ];
-        for room in rooms.into_iter().flatten() {
-            if flags & message_flags::MENTION != 0 {
-                self.bump(true, room, by)?;
-            }
-            if flags & message_flags::REACTED != 0 {
-                self.bump(false, room, by)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Згадки й реакції цих повідомлень людина побачила. `chat` — `None`, якщо сервер назвав лише
-    /// номери: вони спільні для всіх чатів, крім каналів.
-    pub(super) fn looked(&mut self, chat: Option<i64>, ids: &[i32]) -> Result<(), StoreError> {
-        let fresh = message_flags::MENTION | message_flags::REACTED;
-        for id in ids {
-            let chat = match chat {
-                Some(chat) => Some(chat),
-                None => self
-                    .tx
-                    .prepare_cached(&format!(
-                        "SELECT chat FROM tg_message INDEXED BY tg_message_common
-                         WHERE space = ?1 AND id = ?2 AND chat > {CHANNELS_BELOW}"
-                    ))?
-                    .query_row(params![self.space, id], |r| r.get(0))
-                    .optional()?,
-            };
-            if let Some(chat) = chat {
-                self.stirred(chat, *id, fresh, false)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Ставить чи знімає позначку «ще не бачили» й рухає лічильники.
-    pub(super) fn stirred(
-        &mut self,
-        chat: i64,
-        id: i32,
-        flags: u32,
-        on: bool,
-    ) -> Result<(), StoreError> {
-        let sql = "SELECT flags, topic FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let row: Option<(u32, i32)> = self
-            .tx
-            .prepare_cached(sql)?
-            .query_row(params![self.space, chat, id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
-        let Some((old, topic)) = row else {
-            return Ok(());
-        };
-        let changed = if on { flags & !old } else { flags & old };
-        if changed == 0 {
-            return Ok(());
-        }
-        let sql = "UPDATE tg_message SET flags = iif(?5, flags | ?4, flags & ~?4)
-                   WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let place = params![self.space, chat, id, changed, on];
-        self.tx.prepare_cached(sql)?.execute(place)?;
-        self.stir((chat, topic), changed, if on { 1 } else { -1 })?;
-        self.touch(chat, id);
-        Ok(())
-    }
-
     /// Усі згадки (`mentions`) чи реакції розмови побачено.
     pub(super) fn all_looked(&mut self, room: Room, mentions: bool) -> Result<(), StoreError> {
         let flag = if mentions {
             message_flags::MENTION
         } else {
-            message_flags::REACTED
+            message_flags::STIRRED
         };
         let sql = "SELECT id FROM tg_message WHERE space = ?1 AND chat = ?2 AND flags & ?3 <> 0
                        AND (?4 = 0 OR topic = ?4)";
@@ -271,7 +175,7 @@ impl Writer<'_> {
             })?
             .collect::<Result<_, _>>()?;
         for id in ids {
-            self.stirred(room.chat, id, flag, false)?;
+            self.set_stirs(room.chat, id, flag, 0)?;
         }
         // Чого тут не завантажено, те сервер теж рахував.
         let set = if mentions {

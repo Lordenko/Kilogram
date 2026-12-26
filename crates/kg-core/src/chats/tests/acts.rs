@@ -285,7 +285,7 @@ fn everything_is_read_at_once() {
     let Change::Dialog(dialog) = &mut change else {
         panic!();
     };
-    (dialog.mentions, dialog.marked) = (2, true);
+    (dialog.stirs.mentions, dialog.marked) = (2, true);
     base.apply(vec![change]);
     let answer = act(&mut base, ActAsk::ReadAll(ChatView::All));
     let room = Room::from(GROUP);
@@ -321,8 +321,7 @@ fn topics_are_read_when_they_come() {
             read_in: 0,
             read_out: 0,
             unread,
-            mentions: 0,
-            reactions: 0,
+            stirs: Stirs::default(),
             muted: None,
         })
     };
@@ -392,12 +391,6 @@ fn a_look_is_not_a_reading() {
     let answer = act(&mut base, peek(0));
     assert!(history(&answer).messages.len() == 11 && reads(&answer) == 0);
     assert!(base.ask(read()).works.is_empty());
-    let ids = Numbers::pack(&[11]);
-    let seen = ActAsk::Seen {
-        chat: PERSON,
-        ids: Numbers::new(&ids).unwrap(),
-    };
-    assert!(act(&mut base, seen).works.is_empty());
     base.ask(send(PERSON, 0, "пишу"));
     assert_eq!(reads(&base.ask(read())), 1);
     // Відкритий як завжди знімає й позначку, поставлену руками.
@@ -409,24 +402,32 @@ fn a_look_is_not_a_reading() {
 #[test]
 fn only_what_was_really_seen_is_called_seen() {
     let mut base = full();
-    let mut change = |id, flags, content: Content, out| {
+    let heard = message_flags::MENTION | message_flags::UNHEARD;
+    let rows = [
+        (12, message_flags::MENTION, Content::Text, false),
+        (13, heard, Content::Voice, false),
+        (14, 0, Content::Text, false),
+        (15, message_flags::STIRRED, Content::Text, true),
+    ];
+    for (id, flags, content, out) in rows {
         let mut row = row(GROUP, id);
         (row.flags, row.content, row.out) = (flags, content.code(), out);
         base.apply(vec![Change::New(row)]);
+    }
+    let see = |base: &mut Base, id| base.ask(Ask::Scene(Dressing::Seen { chat: GROUP, id }));
+    // Переглянуте без прочитання так і лишається «не баченим».
+    let peek = ActAsk::Peek {
+        chat: GROUP,
+        topic: 0,
+        at: 0,
     };
-    let heard = message_flags::MENTION | message_flags::UNHEARD;
-    change(12, message_flags::MENTION, Content::Text, false);
-    change(13, heard, Content::Voice, false);
-    change(14, 0, Content::Text, false);
-    change(15, message_flags::REACTED, Content::Text, true);
+    act(&mut base, peek);
+    assert!(see(&mut base, 12).works.is_empty());
     base.ask(open(GROUP, 0));
-    let ids = Numbers::pack(&[12, 13, 14, 15, 99]);
-    let chat = GROUP;
-    let ids = Numbers::new(&ids).unwrap();
-    let answer = act(&mut base, ActAsk::Seen { chat, ids });
     // Голосове, якого не слухали, «побаченим» не стає: сервер зрозумів би «прослухано».
-    let ids = vec![12, 15];
-    assert_eq!(acted(&answer), [&ActWork::Looked { chat, ids }]);
+    for (id, told) in [(12, 1), (13, 0), (14, 0), (15, 1), (99, 0)] {
+        assert_eq!(see(&mut base, id).works.len(), told, "{id}");
+    }
 }
 
 #[test]

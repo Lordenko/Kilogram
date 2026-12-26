@@ -13,9 +13,11 @@ import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/motion.dart';
+import '../motion/pick_mark.dart';
+import '../motion/row_moves.dart';
 import '../widgets/drop_frame.dart';
 import '../widgets/mouse_drag.dart';
-import '../widgets/pick_row.dart';
 import '../widgets/row_menu.dart';
 import 'chat_row_tile.dart';
 import 'chat_slots.dart' show MessageAction;
@@ -37,9 +39,16 @@ class ChatListView extends StatefulWidget {
   State<ChatListView> createState() => _ChatListViewState();
 }
 
-class _ChatListViewState extends State<ChatListView> {
+class _ChatListViewState extends State<ChatListView>
+    with TickerProviderStateMixin {
   final ScrollController _scroll = ScrollController();
   final GlobalKey<RowMenuState> _menu = GlobalKey<RowMenuState>();
+
+  late final RowMoves _moves = RowMoves(
+    this,
+    refresh: _rebuild,
+    order: widget.chats.orderPins,
+  );
 
   double _rowHeight = 0;
   double _headingHeight = 0;
@@ -62,6 +71,8 @@ class _ChatListViewState extends State<ChatListView> {
     _archive = archiveStart(_list, null);
     widget.chats.addListener(_onChange);
     widget.chats.typists.addListener(_rebuild);
+    // Теги папок.
+    widget.chats.acts.addListener(_rebuild);
     _scroll.addListener(_look);
   }
 
@@ -70,6 +81,10 @@ class _ChatListViewState extends State<ChatListView> {
     super.didChangeDependencies();
     final Look look = Look.of(context);
     _rowHeight = look.grown(context, Metric.listRowHeight);
+    _moves
+      ..rowHeight = _rowHeight
+      ..lively = Motion.of(context).chat
+      ..update(_list);
     _headingHeight = 8 + MediaQuery.textScalerOf(context).scale(20);
   }
 
@@ -77,6 +92,8 @@ class _ChatListViewState extends State<ChatListView> {
   void dispose() {
     widget.chats.removeListener(_onChange);
     widget.chats.typists.removeListener(_rebuild);
+    widget.chats.acts.removeListener(_rebuild);
+    _moves.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -84,6 +101,7 @@ class _ChatListViewState extends State<ChatListView> {
   void _rebuild() => setState(() {});
 
   void _onChange() {
+    _moves.update(_list);
     final int? archive = archiveStart(_list, _archive);
     if (archive != _archive && _scroll.hasClients) {
       // Заголовок вище від видимого з'явився чи зник: рядки під ним лишаються на місці.
@@ -162,16 +180,13 @@ class _ChatListViewState extends State<ChatListView> {
   }
 
   /// Де тепер рядок клавіатури: за номером чату, а поки його не видно — де був.
-  int get _cursorNow {
-    final int at = _list.rows.indexWhere((ChatRow r) => r.chat == _cursor);
-    return at < 0 ? _cursorIndex : _list.first + at;
-  }
+  int get _cursorNow => _moves.placeOf(_cursor) ?? _cursorIndex;
 
   void _move(int step) {
     final int next = (_cursorNow + step).clamp(0, _list.total - 1);
     setState(() {
       _cursorIndex = next;
-      _cursor = rowAt(_list, next)?.chat;
+      _cursor = _moves.at(_list, next)?.chat;
     });
     final double top =
         next * _rowHeight +
@@ -187,7 +202,7 @@ class _ChatListViewState extends State<ChatListView> {
 
   void _openCursor() {
     final int now = _cursorNow;
-    final ChatRow? row = rowAt(_list, now);
+    final ChatRow? row = _moves.at(_list, now);
     // Рядок, якого ще не було видно, коли на нього стали: відкриваємо лише побачене.
     if (row != null && row.chat == _cursor) {
       widget.chats.tap(row);
@@ -204,7 +219,7 @@ class _ChatListViewState extends State<ChatListView> {
 
   void _menuAtCursor() {
     final int now = _cursorNow;
-    final ChatRow? row = rowAt(_list, now);
+    final ChatRow? row = _moves.at(_list, now);
     final RenderObject? box = context.findRenderObject();
     if (row != null && box is RenderBox) {
       final double y =
@@ -310,7 +325,7 @@ class _ChatListViewState extends State<ChatListView> {
                 onFocusChange: (bool focused) => setState(() {
                   if (focused) {
                     _cursorIndex = _cursorNow;
-                    _cursor ??= rowAt(_list, _cursorIndex)?.chat;
+                    _cursor ??= _moves.at(_list, _cursorIndex)?.chat;
                   }
                 }),
                 child: RowMenu(
@@ -357,70 +372,69 @@ class _ChatListViewState extends State<ChatListView> {
     if (chats.isAiming || chats.picks.isOn) {
       return child;
     }
-    final Widget drag = MouseDrag<ChatRow>(
+    return MouseDrag<ChatRow>(
       data: row,
+      // Угору й униз закріплений чат переставляють: це веде [_moves].
+      affinity: row.pinned ? Axis.horizontal : null,
       feedback: DragPill(
         chatTitle(AppLocalizations.of(context), row.kind, row.title),
       ),
       child: child,
     );
-    return !chats.canOrder(row)
-        ? drag
-        : DragTarget<ChatRow>(
-            onWillAcceptWithDetails: (DragTargetDetails<ChatRow> over) =>
-                over.data.chat != row.chat &&
-                over.data.pinned &&
-                over.data.archived == row.archived,
-            onAcceptWithDetails: (DragTargetDetails<ChatRow> over) =>
-                chats.movePin(over.data, row),
-            builder: (_, List<ChatRow?> over, _) =>
-                DropFrame(on: over.isNotEmpty, child: drag),
-          );
   }
 
   Widget _rows(AppLocalizations l10n, int from, int count) =>
       SliverFixedExtentList.builder(
         itemExtent: _rowHeight,
+        // Межу малювання рядок має сам: `MovingRow`.
+        addRepaintBoundaries: false,
         itemCount: count,
+        // Рядок переїжджає разом зі своїм станом: з новим загубився б і дотик, що його тягне.
+        findChildIndexCallback: (Key key) {
+          final int at = (_moves.indexOf(key) ?? -1) - from;
+          return at >= 0 && at < count ? at : null;
+        },
         itemBuilder: (_, int at) {
           final int index = from + at;
-          final ChatRow? row = rowAt(_list, index);
+          final ChatRow? row = _moves.at(_list, index);
           final bool focused = _focus.hasFocus && index == _cursorNow;
           return row == null
-              ? _Placeholder(focused: focused)
-              : _dragged(
+              ? RepaintBoundary(child: _Placeholder(focused: focused))
+              : _moves.wrap(
                   row,
-                  Stack(
-                    fit: StackFit.passthrough,
-                    children: <Widget>[
-                      ChatRowTile(
-                        // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би
-                        // його.
-                        key: ValueKey<int>(row.chat),
-                        row: row,
-                        tags: _tags(row),
-                        open: widget.chats.open?.chat == row.chat,
-                        focused: focused,
-                        typing: typingText(
-                          l10n,
-                          widget.chats.typists.of(row.chat),
-                        ),
-                        onTap: () => _open(row, index),
-                        onMenu: (Offset at) =>
-                            _menu.currentState?.open(row, at),
-                      ),
-                      if (widget.chats.picks.has(row.chat) case final bool on)
-                        Positioned(
-                          left: 40,
-                          bottom: 6,
-                          child: IgnorePointer(
-                            child: Semantics(
-                              checked: on,
-                              child: PickedMark(on: on),
-                            ),
+                  _dragged(
+                    row,
+                    Stack(
+                      fit: StackFit.passthrough,
+                      children: <Widget>[
+                        ChatRowTile(
+                          // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би
+                          // його.
+                          key: ValueKey<int>(row.chat),
+                          row: row,
+                          tags: _tags(row),
+                          open: widget.chats.open?.chat == row.chat,
+                          focused: focused,
+                          typing: typingText(
+                            l10n,
+                            widget.chats.typists.of(row.chat),
                           ),
+                          act: widget.chats.typists
+                              .of(row.chat)
+                              .firstOrNull
+                              ?.act,
+                          onTap: () => _open(row, index),
+                          onMenu: (Offset at) =>
+                              _menu.currentState?.open(row, at),
                         ),
-                    ],
+                        if (widget.chats.picks.has(row.chat) case final bool on)
+                          Positioned(
+                            left: 40,
+                            bottom: 6,
+                            child: IgnorePointer(child: PickMark(on: on)),
+                          ),
+                      ],
+                    ),
                   ),
                 );
         },

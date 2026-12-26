@@ -37,8 +37,6 @@ fn said(topic: i32, id: i32) -> Message {
 
 fn topic(id: i32, top: i32, read_in: i32, unread: u32) -> Topic {
     Topic {
-        mentions: 0,
-        reactions: 0,
         room: room(id),
         title: format!("topic {id}"),
         color: 0x6f_b9f0,
@@ -48,6 +46,7 @@ fn topic(id: i32, top: i32, read_in: i32, unread: u32) -> Topic {
         read_in,
         read_out: 0,
         unread,
+        stirs: Stirs::default(),
         pinned: false,
         muted: None,
     }

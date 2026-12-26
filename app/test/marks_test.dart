@@ -7,6 +7,7 @@ import 'package:kilogram/src/chats/marks.dart';
 import 'package:kilogram/src/chats/once_show.dart';
 import 'package:kilogram/src/chats/pictures.dart';
 import 'package:kilogram/src/chats/voices.dart';
+import 'package:kilogram/src/chats/wardrobe.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 
@@ -122,6 +123,7 @@ void main() {
         (LinkFollowed link, {required bool starts}) {},
       ),
       acts: acts,
+      wardrobe: Wardrobe(core),
     );
     addTearDown(chat.dispose);
     addTearDown(acts.dispose);

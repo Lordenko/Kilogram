@@ -36,7 +36,6 @@ const PEEK: u16 = 0xa9;
 const INVITES: u16 = 0xaa;
 const TAGS: u16 = 0xab;
 const REPLACE: u16 = 0xac;
-const SEEN: u16 = 0xad;
 
 const FOUND_PLACE: u16 = 0x1a0;
 const WHO_LIST: u16 = 0x1a1;
@@ -418,14 +417,6 @@ pub enum ActAsk<'a> {
         /// Підпис.
         text: &'a str,
     },
-    /// Людина побачила згадки чи реакції цих повідомлень
-    /// ([`Message::fresh`](crate::Message::fresh)).
-    Seen {
-        /// Чат.
-        chat: i64,
-        /// Повідомлення.
-        ids: Numbers<'a>,
-    },
 }
 
 /// Людина в переліку тих, хто прочитав чи відреагував.
@@ -602,7 +593,6 @@ impl<'a> ActAsk<'a> {
             Self::Invites(_) => INVITES,
             Self::Tags(_) => TAGS,
             Self::Replace { .. } => REPLACE,
-            Self::Seen { .. } => SEEN,
         }
     }
 
@@ -620,7 +610,6 @@ impl<'a> ActAsk<'a> {
             INVITES => Some(5 + 8 * PICKED_MAX),
             TAGS => Some(6),
             REPLACE => Some(16 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
-            SEEN => Some(8 + 8 * MESSAGES_MAX),
             _ => None,
         }
     }
@@ -694,10 +683,6 @@ impl<'a> ActAsk<'a> {
                     text,
                 }
             }
-            SEEN => Self::Seen {
-                chat: r.i64()?,
-                ids: Many::read(r, MESSAGES_MAX)?,
-            },
             _ => return Err(WireError::Kind),
         })
     }
@@ -779,10 +764,6 @@ impl<'a> ActAsk<'a> {
                 body.extend(id.to_le_bytes());
                 put_bytes(body, marks, MARKS_BYTES_MAX)?;
                 body.extend(text.as_bytes());
-            }
-            Self::Seen { chat, ids } => {
-                body.extend(chat.to_le_bytes());
-                body.extend(ids.bytes());
             }
         }
         Ok(())
@@ -1069,10 +1050,6 @@ pub(crate) mod samples {
                 id: 6,
                 marks: &[],
                 text: "новий",
-            },
-            ActAsk::Seen {
-                chat: -5,
-                ids: numbers,
             },
             ActAsk::Tags(TagAsk::Color {
                 folder: 3,

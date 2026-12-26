@@ -3,7 +3,7 @@
 use kg_crypto::OsEntropy;
 
 use super::*;
-use crate::chats::{Folder, Peer, Photo, Shelf, Shown, Stretch, SyncState};
+use crate::chats::{Folder, Peer, Photo, Shelf, Shown, Stirs, Stretch, SyncState};
 use crate::db::Database;
 use crate::db::tests::{Dir, arena_of, canary, contains, key};
 use crate::ring::{RingKey, RingOpened};
@@ -563,8 +563,7 @@ fn a_pinned_secret_chat_stays_where_it_was_put() {
             marked: false,
             pinned: false,
             archived: false,
-            mentions: 0,
-            reactions: 0,
+            stirs: Stirs::default(),
             lives: 0,
         }));
     }

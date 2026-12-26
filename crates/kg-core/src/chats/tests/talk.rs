@@ -18,8 +18,6 @@ const fn room(topic: i32) -> Room {
 
 fn topic(id: i32, top: i32, unread: u32, flags: u32) -> Change {
     Change::Topic(Topic {
-        mentions: 0,
-        reactions: 0,
         room: room(id),
         title: format!("Тема {id}"),
         color: 1,
@@ -29,6 +27,7 @@ fn topic(id: i32, top: i32, unread: u32, flags: u32) -> Change {
         read_in: 0,
         read_out: 0,
         unread,
+        stirs: Stirs::default(),
         pinned: false,
         muted: None,
     })

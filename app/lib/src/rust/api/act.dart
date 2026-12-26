@@ -87,10 +87,6 @@ void seekDate({
   date: date,
 );
 
-/// Ці повідомлення (`fresh`) людина побачила. `false` — їх забагато.
-bool sawMessages({required PlatformInt64 chat, required Int64List ids}) =>
-    RustLib.instance.api.crateApiActSawMessages(chat: chat, ids: ids);
-
 /// Хто прочитав і хто відреагував. Відповідь — `act.who`.
 void askWho({required PlatformInt64 chat, required PlatformInt64 id}) =>
     RustLib.instance.api.crateApiActAskWho(chat: chat, id: id);

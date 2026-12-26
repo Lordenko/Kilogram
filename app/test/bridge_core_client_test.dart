@@ -299,6 +299,8 @@ void main() {
                       link: true,
                       mark: false,
                     ),
+                    mentions: 2,
+                    reactions: 1,
                   ),
                 ),
               ],
@@ -473,7 +475,7 @@ void main() {
         canPin: false,
         rank: '',
         reactions: [],
-        fresh: false,
+        stirs: false,
       ),
     );
     expect(

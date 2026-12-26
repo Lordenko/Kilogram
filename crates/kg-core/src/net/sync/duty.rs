@@ -17,6 +17,7 @@ use kg_store::chats::{Change, Mark, Message, Peer, Quote};
 use super::talk::reply_to;
 use super::{Kind, Sync, Told, Work, later};
 use crate::net::parse::{self, line};
+use crate::net::scene::{self, Dress};
 use crate::net::{extra, marks};
 
 /// Як часто перепитувати про реакції показаних повідомлень: сервер просить не частіше ніж раз на
@@ -193,6 +194,9 @@ pub(crate) struct Full {
     pub(crate) allowed: Allowed,
     /// Скільки різних реакцій буває під одним повідомленням; 0 — чат не каже.
     pub(crate) unique: u16,
+    /// Скільки учасників у мережі; 0 — сервер не сказав.
+    pub(crate) online: u32,
+    pub(crate) dress: Dress,
 }
 
 /// Одна реклама.
@@ -1107,6 +1111,8 @@ impl Sync {
                 // Удвох можна все, що взагалі буває.
                 allowed: Allowed::All(true),
                 unique: 0,
+                online: 0,
+                dress: scene::personal(user),
             });
         }
         let enums::messages::ChatFull::Full(found) =
@@ -1129,6 +1135,8 @@ impl Sync {
                     manager: None,
                     allowed: allowed(chat.available_reactions.as_ref()),
                     unique: few(chat.reactions_limit),
+                    online: 0,
+                    dress: scene::common(chat.theme_emoticon.as_deref(), None),
                 }
             }
             enums::ChatFull::ChannelFull(chat) => Full {
@@ -1144,6 +1152,8 @@ impl Sync {
                 manager: None,
                 allowed: allowed(chat.available_reactions.as_ref()),
                 unique: few(chat.reactions_limit),
+                online: chat.online_count.unwrap_or(0).max(0).unsigned_abs(),
+                dress: scene::common(chat.theme_emoticon.as_deref(), chat.wallpaper.as_ref()),
             },
             _ => return None,
         })

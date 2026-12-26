@@ -356,12 +356,6 @@ pub fn seek_date(chat: i64, topic: i32, date: i32) {
     act(kg_ipc::ActAsk::Seek { chat, topic, to });
 }
 
-/// Ці повідомлення (`fresh`) людина побачила. `false` — їх забагато.
-#[frb(sync)]
-pub fn saw_messages(chat: i64, ids: Vec<i64>) -> bool {
-    with(&numbers(&ids), |ids| kg_ipc::ActAsk::Seen { chat, ids })
-}
-
 /// Хто прочитав і хто відреагував. Відповідь — `act.who`.
 #[frb(sync)]
 pub fn ask_who(chat: i64, id: i64) {

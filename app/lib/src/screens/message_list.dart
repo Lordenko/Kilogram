@@ -19,6 +19,13 @@ import '../design/parts/icon_action.dart';
 import '../design/parts/menu_entry.dart';
 import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/dust.dart';
+import '../motion/motion.dart';
+import '../motion/mover.dart';
+import '../motion/pick_mark.dart';
+import '../motion/pop.dart';
+import '../motion/still.dart';
+import '../motion/swipe.dart';
 import '../widgets/anchored_scroll.dart';
 import '../widgets/pick_row.dart';
 import 'ad_view.dart';
@@ -51,7 +58,8 @@ class MessageList extends StatefulWidget {
   State<MessageList> createState() => MessageListState();
 }
 
-class MessageListState extends State<MessageList> {
+class MessageListState extends State<MessageList>
+    with TickerProviderStateMixin {
   static const Duration _flashTime = Duration(milliseconds: 1500);
   static const Duration _moveTime = Duration(milliseconds: 300);
 
@@ -67,6 +75,12 @@ class MessageListState extends State<MessageList> {
   /// Під останнім повідомленням.
   static const double _underLast = 8;
 
+  /// Скільки дата лишається вгорі після останнього руху.
+  static const Duration _dateTime = Duration(milliseconds: 1200);
+
+  /// Де стоїть рядок із датою, коли його видно весь.
+  static const double _dateHeight = 32;
+
   final Map<int, _RowState> _rows = <int, _RowState>{};
   final GlobalKey _area = GlobalKey();
 
@@ -75,7 +89,7 @@ class MessageListState extends State<MessageList> {
   late final AnchoredScrollController _scroll = AnchoredScrollController(
     below: _below,
     follows: () => _follows,
-    initialScrollOffset: _spot?.pixels ?? 0,
+    initialScrollOffset: _spot?.pixels ?? _atLine,
   );
   final FocusNode _focus = FocusNode();
   final FocusNode _firstAction = FocusNode();
@@ -99,9 +113,23 @@ class MessageListState extends State<MessageList> {
   bool _lookScheduled = false;
   bool _shown = true;
 
-  /// Пікселів екрана на один логічний, і чи просила людина обходитись без анімацій.
+  /// Пікселів екрана на один логічний.
   double _scale = 1;
-  bool _calm = false;
+  Motion _motion = Motion.still;
+  late final Mover _mover = Mover(this);
+  late final Dust _dust = Dust(this);
+  final GlobalKey<State<StatefulWidget>> _laid = GlobalKey();
+
+  /// Де що стояло перед видаленням: решта з'їжджається звідти.
+  final Map<int, double> _stood = <int, double>{};
+
+  /// Найновіше з показаного.
+  int _last = 0;
+
+  /// День того, що зараз угорі; `null` — його й так видно.
+  final ValueNotifier<int?> _topDate = ValueNotifier<int?>(null);
+  final ValueNotifier<bool> _dateShown = ValueNotifier<bool>(false);
+  Timer? _dateOver;
 
   /// Повідомлення, на якому стоїть клавіатура.
   int? _selected;
@@ -136,7 +164,9 @@ class MessageListState extends State<MessageList> {
       ..onGoTo = goTo
       ..whereNow = _whereNow
       ..placeNow = _placeNow
-      ..beforeChange = _anchor;
+      ..beforeChange = _anchor
+      ..beforeGone = _scatter;
+    _last = _window.messages.lastOrNull?.id ?? 0;
     _scroll.addListener(_onScroll);
     // Те, що вже на екрані, прочитано з миті, коли вікно знову у фокусі.
     _lifecycle = AppLifecycleListener(onStateChange: (_) => _look());
@@ -147,7 +177,11 @@ class MessageListState extends State<MessageList> {
     super.didChangeDependencies();
     _shown = Visibility.of(context);
     _scale = MediaQuery.devicePixelRatioOf(context);
-    _calm = MediaQuery.disableAnimationsOf(context);
+    _motion = Motion.of(context);
+    if (!_motion.chat) {
+      _mover.stop();
+      _dust.clear();
+    }
     // Інша ширина — інші висоти: без опори читане з'їхало б.
     MediaQuery.sizeOf(context);
     _anchor();
@@ -160,8 +194,14 @@ class MessageListState extends State<MessageList> {
       ..onGoTo = null
       ..whereNow = null
       ..placeNow = null
-      ..beforeChange = null;
+      ..beforeChange = null
+      ..beforeGone = null;
     _flash?.cancel();
+    _dateOver?.cancel();
+    _topDate.dispose();
+    _dateShown.dispose();
+    _mover.dispose();
+    _dust.dispose();
     _lifecycle.dispose();
     _scroll.dispose();
     _focus.dispose();
@@ -173,7 +213,10 @@ class MessageListState extends State<MessageList> {
     setState(() {
       if (_window.epoch != _epoch) {
         _restart();
+      } else {
+        _welcome();
       }
+      _last = _window.messages.lastOrNull?.id ?? 0;
       if (_menuFor != null && _window[_menuFor!] == null) {
         _menu.close();
         _menuFor = null;
@@ -181,11 +224,137 @@ class MessageListState extends State<MessageList> {
     });
   }
 
+  /// Нове внизу виростає, а не вискакує; своє — з боку поля, де його щойно набрали.
+  void _welcome() {
+    final List<Message> messages = _window.messages;
+    for (final Message message in messages.reversed.take(8)) {
+      if (message.was != 0) {
+        _mover.rename(message.was, message.id);
+      }
+    }
+    // Повідомлення, що дістало номер, — не нове.
+    final int last =
+        messages.reversed
+            .where((Message message) => message.was == _last && _last != 0)
+            .map((Message message) => message.id)
+            .firstOrNull ??
+        _last;
+    if (!_lively ||
+        !_follows ||
+        _window.held ||
+        last == 0 ||
+        !_scroll.hasClients ||
+        _window[last] == null) {
+      return;
+    }
+    final Iterable<Message> fresh = messages.reversed.takeWhile(
+      (Message message) => compareIds(message.id, last) > 0,
+    );
+    if (fresh.isEmpty) {
+      return;
+    }
+    _position.glide();
+    for (final Message message in fresh.take(8)) {
+      _mover.move(
+        message.id,
+        from: Offset(message.out ? 24 : -24, 0),
+        scale: 0.86,
+        anchor: message.out ? Alignment.bottomRight : Alignment.bottomLeft,
+      );
+    }
+  }
+
+  /// Чи є кому показувати рух.
+  bool get _lively => _motion.chat && _shown && isWatched;
+
+  /// Повідомлення [ids] зараз зникнуть: видимі розсипаються на місці, а решта з'їжджається.
+  void _scatter(List<int> ids) {
+    if (!_lively ||
+        _chat.kind == ChatKind.secret ||
+        !_scroll.hasClients ||
+        !_position.hasContentDimensions) {
+      return;
+    }
+    final Set<int> gone = ids.toSet();
+    final RenderObject? area = _area.currentContext?.findRenderObject();
+    final double height = _height;
+    final Look look = Look.of(context);
+    bool scattered = false;
+    _stood.clear();
+    for (final _RowState row in _rows.values.toSet()) {
+      final List<Message> messages = row.widget.messages;
+      final ({double top, double bottom})? place = _placeOf(messages.first.id);
+      if (place == null || place.bottom <= 0 || place.top >= height) {
+        continue;
+      }
+      if (!messages.every((Message message) => gone.contains(message.id))) {
+        _stood[messages.first.id] = place.top;
+        continue;
+      }
+      // Одноразове не лишається навіть на мить (інваріант 15).
+      if (messages.any(
+        (Message message) =>
+            message.once != OnceStage.no || message.content == Content.oneTime,
+      )) {
+        continue;
+      }
+      final RenderMovingRow? render = _mover.rows[messages.first.id];
+      final Still? still = render?.takeStill();
+      if (render == null || still == null) {
+        continue;
+      }
+      final Tone tone = Tone(out: messages.first.out);
+      _dust.add(
+        still,
+        place: render.localToGlobal(Offset.zero, ancestor: area),
+        body: RenderBubbleSpot.bodyOf(render),
+        colors: messages.first.content.isService
+            ? <Color>[look.color(ColorRole.serviceFg)]
+            : <Color>[
+                look.color(ColorRole.bubbleBg, tone),
+                look.color(ColorRole.bubbleDate, tone),
+                look.color(ColorRole.bubbleText, tone),
+              ],
+      );
+      scattered = true;
+    }
+    if (scattered) {
+      (_laid.currentContext?.findRenderObject() as RenderAfterLayout?)?.wait();
+    } else {
+      _stood.clear();
+    }
+  }
+
+  /// Без видаленого вже розкладено: хто з'їхав, їде звідти, де стояв.
+  void _closeUp() {
+    for (final MapEntry<int, double> one in _stood.entries) {
+      if (_placeOf(one.key) case final ({double top, double bottom}) place) {
+        final double by = one.value - place.top;
+        if (by.abs() > 0.5) {
+          _mover.move(one.key, from: Offset(0, by));
+        }
+      }
+    }
+    _stood.clear();
+  }
+
+  /// Чат відкрито на першому непрочитаному: над ним мусить бути видно й риску.
+  double get _atLine {
+    final int unread = _chat.unreadIndex;
+    return unread >= 0 &&
+            albumStart(_window.messages, unread) ==
+                albumStart(_window.messages, _window.pivotIndex)
+        ? -_UnreadLine.space
+        : 0;
+  }
+
   void _restart() {
+    _mover.stop();
+    _dust.clear();
     _epoch = _window.epoch;
     // Після пароля чат відкривається там, де стояв до блокування.
     final ChatSpot? spot = _chat.takeSpot();
-    _pivotAt(spot?.pixels ?? 0);
+    _pivotAt(spot?.pixels ?? _atLine);
     _moving = false;
     _moves++;
     _follows = spot?.follows ?? _window.at == 0;
@@ -332,6 +501,27 @@ class MessageListState extends State<MessageList> {
   void _onScroll() {
     _updateFollows();
     _scheduleLook();
+    // Дату показуємо тому, хто гортає, а не щоразу, як прийшло нове.
+    if (!_follows && !_moving) {
+      _dateShown.value = true;
+      _dateOver?.cancel();
+      _dateOver = Timer(_dateTime, () => _dateShown.value = false);
+    }
+  }
+
+  /// Чий день стоїть над повідомленнями.
+  void _nameTop() {
+    final int? first = _firstVisible;
+    final int index = first == null
+        ? -1
+        : _window.messages.indexWhere((Message one) => one.id == first);
+    if (index < 0) {
+      return;
+    }
+    // Свій рядок із датою ще на екрані: двох однакових поруч не треба.
+    final bool named =
+        _startsDay(index) && _placeOf(first!)!.top > _dateHeight / 2;
+    _topDate.value = named ? null : _window.messages[index].date;
   }
 
   void _updateFollows() {
@@ -375,9 +565,16 @@ class MessageListState extends State<MessageList> {
     final List<Message> visible = _shown && !hidden
         ? _visible().toList()
         : const <Message>[];
-    _chat.show(visible, ahead: _near(visible), scale: _scale, calm: _calm);
+    _chat.show(
+      visible,
+      ahead: _near(visible),
+      scale: _scale,
+      calm: !_motion.stickers,
+    );
     _chat.moved();
-    if (_shown && life == AppLifecycleState.resumed) {
+    _nameTop();
+    _chat.isWatched = _shown && life == AppLifecycleState.resumed;
+    if (_chat.isWatched) {
       _tellSeen();
     }
   }
@@ -443,7 +640,11 @@ class MessageListState extends State<MessageList> {
     if (seen > 0) {
       _chat.seen(seen);
     }
-    _chat.saw(_visible());
+    for (final Message message in _visible()) {
+      if (message.more.stirs) {
+        _chat.sawStir(message.id);
+      }
+    }
   }
 
   /// До кінця чату.
@@ -505,7 +706,7 @@ class MessageListState extends State<MessageList> {
 
   Future<void> _settle(int move) async {
     final double goal = _goal;
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (!_motion.chat) {
       _position.jumpTo(goal);
     } else {
       await _position.animateTo(
@@ -723,13 +924,17 @@ class MessageListState extends State<MessageList> {
     final Ad? lastAd = _posts?.ads.firstOrNull;
     // Альбом — один рядок: стоїть на місці першого зі своїх повідомлень.
     final int pivot = albumStart(messages, _window.pivotIndex);
+    final int unread = _chat.unreadIndex;
+    final int line = unread < 0 ? -1 : albumStart(messages, unread);
     // День — окремий рядок, а не частина повідомлення: інакше довантажене зсувало б його.
     final List<Widget> older = <Widget>[
+      if (pivot == line) const _UnreadLine(),
       if (_startsDay(pivot)) _Day(messages[pivot].date),
       for (int i = pivot - 1; i >= 0; i--)
         if (albumStart(messages, i) == i) ...<Widget>[
           ?_adUnder(albumEnd(messages, i) - 1),
           _row(i),
+          if (i == line) const _UnreadLine(),
           if (_startsDay(i)) _Day(messages[i].date),
         ],
       if (!_window.start) ServicePill(l10n.chatLoading),
@@ -743,6 +948,7 @@ class MessageListState extends State<MessageList> {
         i = albumEnd(messages, i)
       ) ...<Widget>[
         if (_startsDay(i)) _Day(messages[i].date),
+        if (i == line) const _UnreadLine(),
         _row(i),
         ?_adUnder(albumEnd(messages, i) - 1),
       ],
@@ -753,6 +959,7 @@ class MessageListState extends State<MessageList> {
         ServicePill(l10n.chatLoading),
     ];
     return MenuAnchor(
+      animated: Motion.of(context).chat,
       controller: _menu,
       childFocusNode: _focus,
       consumeOutsideTap: true,
@@ -780,41 +987,78 @@ class MessageListState extends State<MessageList> {
                   // Смуга показувала б місце у вікні, а не в чаті, і ривок нею — U13.
                   behavior: ScrollConfiguration.of(context)
                       .copyWith(scrollbars: false),
-                  child: CustomScrollView(
-                    controller: _scroll,
-                    center: _newer,
-                    physics: const ClampingScrollPhysics(),
-                    slivers: <Widget>[
-                      _sliver(older, key: ObjectKey(_newer)),
-                      _sliver(newer, key: _newer),
-                    ],
+                  child: AfterLayout(
+                    key: _laid,
+                    onLayout: _closeUp,
+                    child: CustomScrollView(
+                      controller: _scroll,
+                      center: _newer,
+                      physics: const ClampingScrollPhysics(),
+                      slivers: <Widget>[
+                        _sliver(older, key: ObjectKey(_newer)),
+                        _sliver(newer, key: _newer),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-            if (!_follows)
-              Positioned(
-                right: 12,
-                bottom: 12,
+            Positioned.fill(child: DustLayer(_dust)),
+            Positioned(top: 4, left: 0, right: 0, child: _floatingDate()),
+            Positioned(
+              right: 12,
+              bottom: 12,
+              child: Appearing(
+                visible: !_follows,
                 child: _ToEnd(
                   unread: _chat.info?.unread ?? 0,
                   onPressed: toEnd,
                 ),
               ),
+            ),
           ],
         ),
       ),
     );
   }
 
-  static Widget _sliver(List<Widget> rows, {required Key key}) =>
-      SliverList.builder(
-        key: key,
-        addAutomaticKeepAlives: false,
-        addSemanticIndexes: false,
-        itemCount: rows.length,
-        itemBuilder: (_, int index) => rows[index],
-      );
+  /// Та сама дата, що в рядку з нею: зчитувачу екрана вона не потрібна двічі.
+  Widget _floatingDate() => IgnorePointer(
+    child: ExcludeSemantics(
+      child: ListenableBuilder(
+        listenable: Listenable.merge(<Listenable>[_topDate, _dateShown]),
+        builder: (BuildContext context, _) => Appearing(
+          visible: _dateShown.value && _topDate.value != null,
+          from: 1,
+          child: ServicePill(dateText(_topDate.value ?? 0)),
+        ),
+      ),
+    ),
+  );
+
+  Widget _sliver(List<Widget> rows, {required Key key}) => SliverList.builder(
+    key: key,
+    addAutomaticKeepAlives: false,
+    // Межу малювання кожен рядок має сам: `MovingRow`.
+    addRepaintBoundaries: false,
+    addSemanticIndexes: false,
+    itemCount: rows.length,
+    itemBuilder: (_, int index) => switch (rows[index]) {
+      final _Row row => MovingRow(
+        key: ValueKey<(String, Key?)>(('row', row.key)),
+        mover: _mover,
+        id: row.messages.first.id,
+        child: row,
+      ),
+      final Widget row => RepaintBoundary(
+        key: switch (row.key) {
+          null => null,
+          final Key key => ValueKey<(String, Key)>(('row', key)),
+        },
+        child: row,
+      ),
+    },
+  );
 
   Widget _row(int index) {
     final List<Message> messages = _window.messages;
@@ -836,9 +1080,12 @@ class MessageListState extends State<MessageList> {
           ? _selected
           : null,
       flashed: album.any((Message m) => m.id == _flashed),
-      picked: widget.picked == null
-          ? null
-          : album.every((Message m) => widget.picked!.contains(m.id)),
+      picked: switch (widget.picked) {
+        null => null,
+        final Set<int> picked => album.any(
+          (Message m) => picked.contains(m.id),
+        ),
+      },
       list: this,
     );
   }
@@ -875,7 +1122,7 @@ class _Row extends StatefulWidget {
   final int? selected;
   final bool flashed;
 
-  /// Чи вибрано рядок цілком; `null` — зараз не вибирають.
+  /// Чи вибрано його; `null` — зараз не вибирають.
   final bool? picked;
   final MessageListState list;
 
@@ -889,6 +1136,12 @@ class _RowState extends State<_Row> {
     super.initState();
     _enter();
   }
+
+  VoidCallback? _reply() => widget.list.widget
+      .actions(widget.messages.first)
+      .where((MessageAction action) => action.icon == AppIcon.reply)
+      .firstOrNull
+      ?.run;
 
   /// Місце в альбомі одне на всіх: гортаючи до будь-якого з них, показуємо його весь.
   void _enter() {
@@ -914,9 +1167,16 @@ class _RowState extends State<_Row> {
   }
 
   @override
-  void dispose() {
+  void activate() {
+    super.activate();
+    _enter();
+  }
+
+  /// Ще до кінця кадру: місце рядків питають і посеред розкладання, а цього вже немає.
+  @override
+  void deactivate() {
     _leave(widget.messages);
-    super.dispose();
+    super.deactivate();
   }
 
   @override
@@ -926,45 +1186,74 @@ class _RowState extends State<_Row> {
     final Message message = messages.first;
     final int quoted = message.reply?.id ?? 0;
     void menu(int id, Offset at) => widget.list._openMenu(id, at);
+    final Widget bubble = MessageBubble(
+      message: message,
+      peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
+      album: <AlbumPart>[
+        if (messages.length > 1)
+          for (final Message message in messages)
+            (
+              message: message,
+              moving: chat.movingOf(message.id),
+              commands: chat.commandsFor(message),
+              selected: widget.selected == message.id,
+              onMenu: (Offset at) => menu(message.id, at),
+            ),
+      ],
+      read:
+          messages.last.id > 0 && messages.last.id <= (chat.info?.readOut ?? 0),
+      inGroup: chat.kind == ChatKind.group,
+      joinedUp: widget.joinedUp,
+      joinedDown: widget.joinedDown,
+      selected: widget.selected != null,
+      flashed: widget.flashed,
+      onMenu: (Offset at) => menu(widget.selected ?? message.id, at),
+      onQuote: quoted == 0 ? null : () => widget.list.goTo(quoted),
+      pictures: chat.pictures,
+      stickers: chat.stickers,
+      voices: chat.voices,
+      films: chat.films,
+      chat: chat.chat,
+      moving: chat.movingOf(message.id),
+      commands: chat.commandsFor(message),
+      onUnguard: asksUnguard(chat, message)
+          ? (bool yes) => chat.duties.answerUnprotect(message.id, yes: yes)
+          : null,
+    );
     return PickRow(
       picked: widget.picked,
       onPick: ({required bool range}) => range
           ? chat.picks.upTo(chat.window.messages, messages)
           : chat.picks.toggle(messages),
-      child: MessageBubble(
-        message: message,
-        peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
-        album: <AlbumPart>[
-          if (messages.length > 1)
-            for (final Message message in messages)
-              (
-                message: message,
-                moving: chat.movingOf(message.id),
-                commands: chat.commandsFor(message),
-                selected: widget.selected == message.id,
-                onMenu: (Offset at) => menu(message.id, at),
-              ),
-        ],
-        read:
-            messages.last.id > 0 &&
-            messages.last.id <= (chat.info?.readOut ?? 0),
-        inGroup: chat.kind == ChatKind.group,
-        joinedUp: widget.joinedUp,
-        joinedDown: widget.joinedDown,
-        selected: widget.selected != null,
-        flashed: widget.flashed,
-        onMenu: (Offset at) => menu(widget.selected ?? message.id, at),
-        onQuote: quoted == 0 ? null : () => widget.list.goTo(quoted),
-        pictures: chat.pictures,
-        stickers: chat.stickers,
-        voices: chat.voices,
-        films: chat.films,
-        chat: chat.chat,
-        moving: chat.movingOf(message.id),
-        commands: chat.commandsFor(message),
-        onUnguard: asksUnguard(chat, message)
-            ? (bool yes) => chat.duties.answerUnprotect(message.id, yes: yes)
-            : null,
+      child: SwipeReply(
+        find: _reply,
+        child: PickSlot(picked: widget.picked, child: bubble),
+      ),
+    );
+  }
+}
+
+/// Риска, під якою — те, чого людина ще не бачила.
+class _UnreadLine extends StatelessWidget {
+  const _UnreadLine();
+
+  /// Скільки лишити над першим непрочитаним, коли чат відкривається на ньому.
+  static const double space = 44;
+
+  @override
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    return Semantics(
+      header: true,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        color: look.color(ColorRole.unreadBarBg),
+        child: Text(
+          AppLocalizations.of(context).chatUnreadLine,
+          textAlign: TextAlign.center,
+          style: look.text(TextRole.service, ColorRole.unreadBarFg),
+        ),
       ),
     );
   }

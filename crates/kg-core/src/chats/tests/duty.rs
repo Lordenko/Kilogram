@@ -80,6 +80,8 @@ fn full() -> Full {
         manager: None,
         allowed: Allowed::All(true),
         unique: 0,
+        online: 0,
+        dress: crate::net::Dress::default(),
     }
 }
 

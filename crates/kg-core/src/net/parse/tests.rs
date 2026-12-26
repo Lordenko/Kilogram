@@ -272,9 +272,13 @@ fn nothing_of_a_one_time_photo_is_kept() {
     let kept = parsed(raw.clone());
     assert_eq!(kept.content, Content::Photo.code());
     assert!(!kept.tl.is_empty() && kept.text == "підпис");
+    (raw.mentioned, raw.media_unread) = (true, true);
+    assert!(parsed(raw.clone()).flags & message_flags::MENTION != 0);
     photo.ttl_seconds = Some(0x7fff_ffff);
     raw.media = Some(photo.into());
     let gone = parsed(raw);
+    // Побачити рядок — ще не відкрити саме фото.
+    assert!(gone.flags & message_flags::MENTION == 0);
     assert_eq!(gone.content, Content::OneTime.code());
     assert!(gone.tl.is_empty() && gone.text.is_empty() && gone.detail.is_empty());
     assert!(gone.flags & message_flags::ONE_TIME != 0);

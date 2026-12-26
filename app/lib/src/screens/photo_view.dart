@@ -8,6 +8,7 @@ import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/photo_zoom.dart';
 import '../widgets/window_layer.dart';
 import 'film_view.dart';
 
@@ -22,16 +23,32 @@ class PhotoView extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge(<Listenable>[chat, chat.pictures]),
-    builder: (BuildContext context, _) => switch (chat.viewed) {
-      Message(file: Media(kind: MediaKind.video || MediaKind.gif)) &&
-          final Message message =>
-        FilmLayer(chat: chat, message: message),
-      final Message message => _layer(context, message),
-      null => const SizedBox.shrink(),
+    builder: (BuildContext context, _) {
+      final Message? message = chat.viewed;
+      if (message case Message(
+        file: Media(kind: MediaKind.video || MediaKind.gif),
+      )) {
+        return FilmLayer(chat: chat, message: message);
+      }
+      final Media? media = message?.file;
+      return PhotoZoom(
+        pictures: chat.pictures,
+        id: message?.id,
+        ratio: media == null ? 1 : photoPlace(media).ratio,
+        // Стерте, поки на нього дивились, зникає одразу, а секретне — завжди.
+        leaves: (int id) =>
+            chat.kind != ChatKind.secret && chat.window[id] != null,
+        builder: (BuildContext context, Widget Function(Widget) fly) =>
+            _layer(context, message!, fly),
+      );
     },
   );
 
-  Widget _layer(BuildContext context, Message message) {
+  Widget _layer(
+    BuildContext context,
+    Message message,
+    Widget Function(Widget picture) fly,
+  ) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Pictures pictures = chat.pictures;
     final int id = message.id;
@@ -53,10 +70,12 @@ class PhotoView extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          InteractiveViewer(
-            maxScale: _maxScale,
-            child: SizedBox.expand(
-              child: MessagePicture(pictures: pictures, id: id, full: true),
+          fly(
+            InteractiveViewer(
+              maxScale: _maxScale,
+              child: SizedBox.expand(
+                child: MessagePicture(pictures: pictures, id: id, full: true),
+              ),
             ),
           ),
           if (!ready)

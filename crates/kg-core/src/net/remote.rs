@@ -210,7 +210,7 @@ impl Cover {
 }
 
 /// Розмір фото: назва, сторони, байти.
-fn photo_size(size: &enums::PhotoSize) -> Option<(&str, i32, i32, i32)> {
+pub(super) fn photo_size(size: &enums::PhotoSize) -> Option<(&str, i32, i32, i32)> {
     match size {
         enums::PhotoSize::Size(s) => Some((&s.r#type, s.w, s.h, s.size)),
         enums::PhotoSize::Progressive(s) => {
@@ -220,7 +220,7 @@ fn photo_size(size: &enums::PhotoSize) -> Option<(&str, i32, i32, i32)> {
     }
 }
 
-fn tiny(sizes: &[enums::PhotoSize]) -> Vec<u8> {
+pub(super) fn tiny(sizes: &[enums::PhotoSize]) -> Vec<u8> {
     let stripped = sizes.iter().find_map(|size| match size {
         enums::PhotoSize::PhotoStrippedSize(s) if s.bytes.len() <= TINY_MAX => Some(&s.bytes),
         _ => None,

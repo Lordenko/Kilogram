@@ -1,6 +1,7 @@
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/people.dart';
 import '../core/core_client.dart';
 import '../design/design_view.dart';
 import '../design/generated.dart';
@@ -10,6 +11,8 @@ import '../design/parts/avatar.dart';
 import '../design/parts/badge.dart';
 import '../design/parts/trust_badge.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/activity.dart';
+import '../motion/pop.dart';
 import 'chat_texts.dart';
 import 'delivery_icon.dart';
 import 'folder_tags.dart';
@@ -26,6 +29,7 @@ class ChatRowTile extends StatefulWidget {
     this.about,
     this.typing = '',
     this.tags = const <RowTag>[],
+    this.act,
     super.key,
   });
 
@@ -42,6 +46,9 @@ class ChatRowTile extends StatefulWidget {
 
   /// Хто зараз набирає; порожнє — ніхто.
   final String typing;
+
+  /// Що саме робить; `null` — нічого.
+  final TypingAct? act;
 
   /// Цей чат відкрито.
   final bool open;
@@ -89,6 +96,9 @@ class _ChatRowTileState extends State<ChatRowTile> {
         if (row.more.trust != Trust.none) trustText(l10n, row.more.trust),
         if (row.unread > 0) l10n.chatUnread(row.unread),
         if (row.unread == 0 && row.marked) l10n.chatMarkedUnread,
+        if (row.more.mentions > 0) l10n.chatMentions(row.more.mentions),
+        if (row.more.reactions > 0) l10n.chatStirReactions(row.more.reactions),
+        if (_isOnline(context)) l10n.presenceOnline,
         if (preview.isNotEmpty) preview.toString(),
         if (time.isNotEmpty) time,
         if (_hasState(row)) deliveryText(l10n, row.delivery, read: row.read),
@@ -123,6 +133,7 @@ class _ChatRowTileState extends State<ChatRowTile> {
                 topic: topic,
                 tags: widget.tags,
                 preview: preview,
+                act: widget.typing.isEmpty ? null : widget.act,
                 time: time,
                 tone: Tone(over: _over, active: widget.open),
               ),
@@ -132,6 +143,10 @@ class _ChatRowTileState extends State<ChatRowTile> {
       ),
     );
   }
+
+  /// Лише для зчитувача екрана: сама крапка стежить за людиною сама.
+  bool _isOnline(BuildContext context) =>
+      PeopleScope.of(context)?.isOnline(widget.row.chat) ?? false;
 
   /// Сьогодні — година, цього тижня — день, далі — дата.
   static String _time(AppLocalizations l10n, int date) {
@@ -197,7 +212,11 @@ class ChatRowBack extends StatelessWidget {
                 : null,
             borderRadius: corners,
           ),
-          child: child,
+          child: PressWave(
+            color: look.color(ColorRole.windowBgRipple),
+            corners: corners,
+            child: child,
+          ),
         ),
       ),
     );
@@ -259,6 +278,7 @@ class _RowPieces extends Pieces {
     required this.topic,
     required this.tags,
     required this.preview,
+    required this.act,
     required this.time,
     required this.tone,
   });
@@ -268,6 +288,7 @@ class _RowPieces extends Pieces {
   final Topic? topic;
   final List<RowTag> tags;
   final _Preview preview;
+  final TypingAct? act;
   final String time;
 
   @override
@@ -281,6 +302,7 @@ class _RowPieces extends Pieces {
           row.kind,
           chatTitle(l10n, row.kind, row.title),
           photo: row.more.photo,
+          dot: tone,
         );
 
   @override
@@ -294,9 +316,12 @@ class _RowPieces extends Pieces {
     DesignFlag.isMuted => row.more.muted,
     DesignFlag.isOpen => tone.active,
     DesignFlag.isOut => row.out,
-    DesignFlag.hasUnread => row.unread > 0 || row.marked,
+    DesignFlag.hasUnread => _stirs || row.unread > 0 || row.marked,
     _ => false,
   };
+
+  /// Є на що відповісти саме людині.
+  bool get _stirs => row.more.mentions > 0 || row.more.reactions > 0;
 
   @override
   String? text(DesignField field) => switch (field) {
@@ -331,36 +356,44 @@ class _RowPieces extends Pieces {
         ChatKind.bot => _icon(look, AppIcon.bot, ColorRole.listIcon),
         _ => null,
       },
-      DesignNode.preview => Text.rich(
-        TextSpan(
-          children: <InlineSpan>[
-            // Іконки для цього немає, а без слова рядок скидався б на надіслане.
-            if (_hasState(row) && row.delivery == Delivery.failed)
-              TextSpan(
-                text: '${l10n.messageFailed} · ',
-                style: TextStyle(color: look.color(ColorRole.listDraft, tone)),
-              ),
-            if (preview.who.isNotEmpty)
-              TextSpan(
-                text: '${preview.who}: ',
-                style: TextStyle(
-                  color: look.color(
-                    preview.draft ? ColorRole.listDraft : ColorRole.listService,
-                    tone,
+      DesignNode.preview => ActivityLine(
+        act: act,
+        color: look.color(ColorRole.listService, tone),
+        child: Text.rich(
+          TextSpan(
+            children: <InlineSpan>[
+              // Іконки для цього немає, а без слова рядок скидався б на надіслане.
+              if (_hasState(row) && row.delivery == Delivery.failed)
+                TextSpan(
+                  text: '${l10n.messageFailed} · ',
+                  style: TextStyle(
+                    color: look.color(ColorRole.listDraft, tone),
                   ),
                 ),
+              if (preview.who.isNotEmpty)
+                TextSpan(
+                  text: '${preview.who}: ',
+                  style: TextStyle(
+                    color: look.color(
+                      preview.draft
+                          ? ColorRole.listDraft
+                          : ColorRole.listService,
+                      tone,
+                    ),
+                  ),
+                ),
+              TextSpan(
+                text: preview.what,
+                style: preview.named
+                    ? TextStyle(color: look.color(ColorRole.listService, tone))
+                    : null,
               ),
-            TextSpan(
-              text: preview.what,
-              style: preview.named
-                  ? TextStyle(color: look.color(ColorRole.listService, tone))
-                  : null,
-            ),
-          ],
+            ],
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: look.text(TextRole.listText, ColorRole.listText, tone),
         ),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: look.text(TextRole.listText, ColorRole.listText, tone),
       ),
       DesignNode.delivery when _hasState(row) => DeliveryIcon(
         delivery: row.delivery,
@@ -368,10 +401,17 @@ class _RowPieces extends Pieces {
         tone: tone,
         inList: true,
       ),
-      DesignNode.unread when row.unread > 0 || row.marked => CountBadge(
-        count: row.unread,
-        muted: row.more.muted,
-        tone: tone,
+      DesignNode.unread when _stirs || row.unread > 0 || row.marked => Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 4,
+        children: <Widget>[
+          if (row.more.reactions > 0)
+            StirBadge(icon: AppIcon.reaction, tone: tone),
+          if (row.more.mentions > 0)
+            StirBadge(icon: AppIcon.mention, tone: tone),
+          if (row.unread > 0 || row.marked)
+            CountBadge(count: row.unread, muted: row.more.muted, tone: tone),
+        ],
       ),
       DesignNode.mute when row.more.muted => _icon(
         look,

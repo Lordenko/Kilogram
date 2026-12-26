@@ -35,13 +35,13 @@ fn flagged(chat: i64, id: i32, flags: u32) -> Message {
 /// (згадок, реакцій), яких ще не бачили.
 fn stirred(chats: &Chats<'_>, chat: i64) -> (u32, u32) {
     let header = chats.header(chat).unwrap().unwrap();
-    (header.mentions, header.reactions)
+    (header.stirs.mentions, header.stirs.reactions)
 }
 
 /// Серверу йде сам фрагмент, а показують його рядком без схованого — і після того, як дійшло, теж.
 #[test]
 fn a_fragment_waits_with_its_message() {
-    with("quote", |chats| {
+    with("fragment", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
         let quote = Quote {
             text: "сховане слово".into(),
@@ -204,7 +204,7 @@ fn mentions_and_reactions_are_counted_until_seen() {
         // Те саме вдруге лічильника не рухає.
         apply(chats, &changes);
         assert_eq!(stirred(chats, GROUP), (2, 1));
-        // Сервер порахував до 101: 102 прийшло, поки він відповідав.
+        // Сервер порахував до 101: решта прийшла, поки він відповідав.
         let told = Dialog {
             chat: GROUP,
             top: 101,
@@ -214,8 +214,10 @@ fn mentions_and_reactions_are_counted_until_seen() {
             marked: false,
             pinned: false,
             archived: false,
-            mentions: 1,
-            reactions: 1,
+            stirs: Stirs {
+                mentions: 1,
+                reactions: 0,
+            },
             lives: 86_400,
         };
         apply(chats, &[Change::Dialog(told)]);
@@ -225,8 +227,8 @@ fn mentions_and_reactions_are_counted_until_seen() {
         let ids = vec![101, 103];
         apply(chats, &[Change::Opened { ids, date: None }]);
         assert_eq!(stirred(chats, GROUP), (1, 0));
-        let ids = vec![102, 102, 777];
-        let touched = apply(chats, &[Change::Looked { chat: GROUP, ids }]);
+        let saw = |id| Change::SeenHere { chat: GROUP, id };
+        let touched = apply(chats, &[saw(102), saw(102), saw(777)]);
         assert!(touched.messages.contains_key(&(GROUP, 102)));
         assert_eq!(stirred(chats, GROUP), (0, 0));
         // Видалене й перечитане вже побаченим теж не рахується.
@@ -261,7 +263,7 @@ fn mentions_and_reactions_are_counted_until_seen() {
 fn a_topic_counts_its_own_mentions() {
     with("topic-mentions", |chats| {
         super::rooms::forum(chats);
-        let topic = |chats: &Chats<'_>| chats.topic(TOPIC).unwrap().unwrap().mentions;
+        let topic = |chats: &Chats<'_>| chats.topic(TOPIC).unwrap().unwrap().stirs.mentions;
         let said = Message {
             topic: TOPIC.topic,
             ..flagged(TOPIC.chat, 900, message_flags::MENTION)
@@ -400,8 +402,8 @@ fn a_mention_shows_a_hushed_chat() {
         );
         assert_eq!(tags(chats), [(GROUP, 2)]);
         // Прочитали згадку — і чату в папці знову немає.
-        let ids = vec![101];
-        let touched = apply(chats, &[Change::Looked { chat: GROUP, ids }]);
+        let (chat, id) = (GROUP, 101);
+        let touched = apply(chats, &[Change::SeenHere { chat, id }]);
         assert!(touched.list && tags(chats).is_empty());
     });
 }

@@ -4,6 +4,7 @@ import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/sparks.dart';
 import '../screens/chat_texts.dart';
 import 'forwarded.dart' show ChatLinks;
 import 'plain.dart';
@@ -105,6 +106,20 @@ class _PollViewState extends State<PollView> {
   @override
   void didUpdateWidget(PollView old) {
     super.didUpdateWidget(old);
+    bool isRight(Poll poll) => poll.answers.any(
+      (PollAnswer answer) => answer.chosen && answer.correct,
+    );
+    // Вгадала щойно: відповідь, яку вже бачили, вдруге не святкуємо.
+    if (isRight(_poll) &&
+        !old.poll.answers.any((PollAnswer answer) => answer.chosen)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final RenderObject? box = mounted ? context.findRenderObject() : null;
+        if (box is RenderBox) {
+          Sparks.of(context)
+              ?.celebrate(box.localToGlobal(box.size.center(Offset.zero)));
+        }
+      });
+    }
     if (widget.onVote == null) {
       _picked.clear();
     }

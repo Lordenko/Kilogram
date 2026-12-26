@@ -259,7 +259,11 @@ void main() {
       WidgetTester tester,
     ) async {
       final _Core core = await _openPerson(tester);
-      expect(await _menu(tester), <String>[_l10n.dutyCard, _l10n.secretStart]);
+      expect(await _menu(tester), <String>[
+        _l10n.dutyCard,
+        _l10n.dressTitle,
+        _l10n.secretStart,
+      ]);
       await _tap(tester, find.text(_l10n.secretStart));
       expect(find.text(_l10n.secretStartNote('Оля')), findsOneWidget);
       expect(core.take(), isEmpty);
@@ -276,6 +280,7 @@ void main() {
       expect(find.text(_l10n.secretStarting), findsOneWidget);
       expect(await _menu(tester), <String>[
         _l10n.dutyCard,
+        _l10n.dressTitle,
       ], reason: 'one at a time');
     });
 
@@ -328,7 +333,11 @@ void main() {
       );
       expect(find.text(_l10n.chatFailedOffline), findsOneWidget);
       expect(find.text(_l10n.secretStarting), findsNothing);
-      expect(await _menu(tester), <String>[_l10n.dutyCard, _l10n.secretStart]);
+      expect(await _menu(tester), <String>[
+        _l10n.dutyCard,
+        _l10n.dressTitle,
+        _l10n.secretStart,
+      ]);
     });
 
     testWidgets('is only for a person one can write to', (

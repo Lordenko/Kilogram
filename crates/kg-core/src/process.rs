@@ -17,6 +17,7 @@ use kg_vault::{ARENA_CAPACITY, Leftover, LinuxHost, Vault};
 
 use crate::daemon::{Daemon, End, Ended, Start};
 use crate::phone::{camera, sound};
+use crate::scheme::Taste;
 use crate::window::{self, Window};
 use crate::{dialog, net, scheme};
 
@@ -38,8 +39,8 @@ const OWN_ENV: &[&str] = &[
 /// Що стирання лишило: новому образу від старого (`AUDIT.md` D62). На диск не записати — саме він
 /// і відмовив.
 const LEFTOVER: &str = "KG_LEFTOVER";
-/// Система темна: новому образу від старого, доки не відповів портал.
-const DARK: &str = "KG_DARK";
+/// Чого просила система ([`Taste`]): новому образу від старого, доки не відповів портал.
+const TASTE: &str = "KG_TASTE";
 const LEFT_STORE: &str = "store";
 const LEFT_HEADER: &str = "header";
 
@@ -127,12 +128,12 @@ pub fn run() -> ExitCode {
         Ok(Ended {
             end: End::Restart(left),
             window,
-            dark,
+            taste,
             killed: _killed,
         }) => {
             let mut environment = clean_environment();
             environment.extend(left.map(|left| (LEFTOVER.into(), leftover_name(left).into())));
-            environment.extend(dark.then(|| (DARK.into(), "1".into())));
+            environment.extend(taste.name().map(|name| (TASTE.into(), name.into())));
             window::restart(environment, window.as_ref()).into()
         }
         // Уже працює, можливо у фоні: другий запуск — прохання показати вікно.
@@ -177,8 +178,8 @@ fn start() -> Result<Ended, Fatal> {
         known.into_iter().find(|left| name == leftover_name(*left))
     });
     let window = Window::inherit();
-    let dark = std::env::var_os(DARK).is_some();
-    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER && *name != DARK;
+    let taste = Taste::named(std::env::var_os(TASTE).as_deref());
+    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER && *name != TASTE;
     if std::env::vars_os().any(|(name, _)| foreign(&name)) {
         return Err(window::restart(clean_environment(), window.as_ref()).into());
     }
@@ -227,7 +228,7 @@ fn start() -> Result<Ended, Fatal> {
         status,
         left,
         window,
-        dark,
+        taste,
     };
     Daemon::new(start)?.run()
 }
@@ -247,7 +248,7 @@ fn allowed(name: &std::ffi::OsStr) -> bool {
     UI_ENV_ALLOWED.iter().chain(OWN_ENV).any(|v| *v == name)
 }
 
-/// Без [`LEFTOVER`] і [`DARK`]: про них каже лише образ, що щойно замінив себе.
+/// Без [`LEFTOVER`] і [`TASTE`]: про них каже лише образ, що щойно замінив себе.
 fn clean_environment() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(name, _)| allowed(name))

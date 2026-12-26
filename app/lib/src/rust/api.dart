@@ -5,6 +5,7 @@
 
 import 'api/act.dart';
 import 'api/duty.dart';
+import 'api/scene.dart';
 import 'api/talk.dart';
 import 'api/warm.dart';
 import 'frb_generated.dart';
@@ -1989,6 +1990,9 @@ class FromCore {
   /// Повернення в чат.
   final WarmInfo? warm;
 
+  /// Вигляд чату, люди в мережі, рух.
+  final SceneInfo? scene;
+
   /// Дію з паролем зроблено.
   final GuardDoneInfo? guardDone;
 
@@ -2105,6 +2109,7 @@ class FromCore {
     this.duty,
     this.act,
     this.warm,
+    this.scene,
     this.guardDone,
     this.guardRefused,
     this.reserve,
@@ -2170,6 +2175,7 @@ class FromCore {
       duty.hashCode ^
       act.hashCode ^
       warm.hashCode ^
+      scene.hashCode ^
       guardDone.hashCode ^
       guardRefused.hashCode ^
       reserve.hashCode ^
@@ -2237,6 +2243,7 @@ class FromCore {
           duty == other.duty &&
           act == other.act &&
           warm == other.warm &&
+          scene == other.scene &&
           guardDone == other.guardDone &&
           guardRefused == other.guardRefused &&
           reserve == other.reserve &&

@@ -9,6 +9,7 @@ import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
 import 'design_panel.dart';
 import 'lock_look_panel.dart';
+import 'motion_panel.dart';
 
 /// «Вигляд»: світла, темна чи як у системі, і дизайн чатів. Сам цей екран дизайн не міняє: звідси
 /// мусить бути шлях назад (інваріант 14).
@@ -20,6 +21,7 @@ class LookView extends StatefulWidget {
     required this.lockLook,
     required this.lockColors,
     required this.onLockLook,
+    required this.onMotion,
     required this.onBack,
     super.key,
   });
@@ -39,6 +41,7 @@ class LookView extends StatefulWidget {
 
   /// `null` — попередня зміна ще записується.
   final ValueChanged<List<int>>? onLockLook;
+  final ValueChanged<MotionOff> onMotion;
   final VoidCallback onBack;
 
   @override
@@ -82,6 +85,7 @@ class _LookViewState extends State<LookView> {
               ),
           ],
         ),
+        MotionPanel(onChanged: widget.onMotion),
         // Сам «Вигляд» дизайн не міняє, тож пробу видно лише на чатах.
         DesignPanel(
           designs: designs,

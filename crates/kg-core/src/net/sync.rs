@@ -28,6 +28,7 @@ pub(crate) use self::duty::Manager;
 pub(crate) use self::duty::{
     Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Postponed,
 };
+pub(crate) use self::scene::{SceneTold, SceneWork};
 use self::search::Searching;
 pub(crate) use self::search::{Found, Search, SearchWork};
 pub(super) use self::talk::TalkAsk;
@@ -36,10 +37,12 @@ use self::talk::{Talk, reply_to};
 use super::files::Uploaded;
 use super::marks;
 use super::parse::{self, bare};
+use super::scene as look;
 use super::secret::{self, SecretWork};
 
 mod act;
 mod duty;
+mod scene;
 mod search;
 mod talk;
 
@@ -119,6 +122,8 @@ pub(crate) enum Work {
     Duty(DutyWork),
     /// Звук, очищення, вихід, переходи, скарга й запрошення в папки.
     Act(ActWork),
+    /// Вигляд чату й скільки людей у мережі.
+    Scene(SceneWork),
 }
 
 /// Яку частину історії забрати.
@@ -191,6 +196,8 @@ pub(crate) enum Told {
     Duty(Box<DutyTold>),
     /// Переходи, хто прочитав, скарга, посилання й запрошення.
     Act(Box<ActTold>),
+    /// Хто в мережі й вигляд чату.
+    Scene(Box<SceneTold>),
 }
 
 /// Що саме спитано. За цим розбирається відповідь.
@@ -241,12 +248,10 @@ pub(super) enum Kind {
     Card,
     /// Хто ховається за @ім'ям.
     Names,
-    /// «Згадку побачено»: про це каже екран, а не людина.
-    Looks,
     Other,
 }
 
-const KINDS: [Kind; 18] = [
+const KINDS: [Kind; 17] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -263,7 +268,6 @@ const KINDS: [Kind; 18] = [
     Kind::Ads,
     Kind::Card,
     Kind::Names,
-    Kind::Looks,
     Kind::Other,
 ];
 
@@ -289,6 +293,7 @@ impl Work {
             Self::Talk(work) => work.kind(),
             Self::Duty(work) => work.kind(),
             Self::Act(work) => work.kind(),
+            Self::Scene(work) => work.kind(),
             _ => Kind::Other,
         }
     }
@@ -315,7 +320,6 @@ impl Work {
             Self::Secret(work) => !matches!(work, SecretWork::Group(_)),
             Self::Talk(work) => work.lasts(),
             Self::Duty(work) => work.lasts(),
-            Self::Act(work) => work.lasts(),
             _ => false,
         }
     }
@@ -385,8 +389,6 @@ pub(super) struct Sync {
     listing: Option<Listing>,
     works: VecDeque<Queued>,
     numbered: u32,
-    /// Номер «згадку побачено», яке пішло останнім.
-    looking: u32,
     peeks: BTreeSet<i64>,
     /// Одне невідоме ім'я псує всю відповідь: тоді питаємо по одному.
     peek_one: bool,
@@ -440,7 +442,6 @@ impl Sync {
             listing: (!snapshot.listed).then(Listing::new),
             works: VecDeque::new(),
             numbered: 0,
-            looking: 0,
             peeks: BTreeSet::new(),
             peek_one: false,
             pins: BTreeSet::new(),
@@ -643,6 +644,9 @@ impl Sync {
                     return;
                 }
             }
+            Work::Scene(new) => self
+                .works
+                .retain(|q| !matches!(&q.work, Work::Scene(old) if new.replaces(old))),
             Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) | Work::Heard { .. } => {}
         }
         // Скільки ненадісланого й секретного, обмежує база, а «прочитано» — одне на розмову.
@@ -852,9 +856,6 @@ impl Sync {
                     return Some(found);
                 }
             } else if let Some(body) = self.request(&work, file) {
-                if matches!(work, Work::Act(ActWork::Looked { .. })) {
-                    self.looking = number;
-                }
                 return Some((Ask::Work(number), body));
             }
             self.works.remove(index);
@@ -1183,6 +1184,7 @@ impl Sync {
             Work::Talk(work) => return self.talk_request(work),
             Work::Duty(work) => return self.duty_request(work),
             Work::Act(work) => return self.act_request(work),
+            Work::Scene(work) => return self.scene_request(work),
             Work::Typing(room) => functions::messages::SetTyping {
                 peer: self.input(room.chat)?,
                 top_msg_id: (room.topic != 0).then_some(room.topic),
@@ -1589,7 +1591,10 @@ impl Sync {
                     self.peeks
                         .extend(chat.filter(|chat| !self.hidden.contains(chat)));
                 }
-                other if self.overhear(other) || self.overhear_duty(other) => {}
+                other
+                    if self.overhear(other)
+                        || self.overhear_scene(other)
+                        || self.overhear_duty(other) => {}
                 other => {
                     self.changes
                         .extend(parse::edited_topic(other).map(Change::TopicStale));
@@ -1609,7 +1614,13 @@ impl Sync {
         }
     }
 
+    /// Людина, про яку сказали поза чатами: ми самі.
+    pub(super) fn know(&mut self, user: &enums::User) {
+        self.peers(std::slice::from_ref(user), &[]);
+    }
+
     fn peers(&mut self, users: &[enums::User], chats: &[enums::Chat]) {
+        self.saw(users.iter().filter_map(look::seen));
         let users = users.iter().filter_map(parse::user);
         for peer in users.chain(chats.iter().filter_map(parse::chat)) {
             let (chat, hash, hidden) = (peer.id, peer.hash, peer.flags & peer_flags::HIDDEN != 0);
@@ -1700,6 +1711,7 @@ impl Sync {
                 }
                 return;
             }
+            (Work::Scene(work), Ok(body)) => return self.scene_done(work, &body),
             (_, Ok(_)) => return self.done(&queued.work),
             (_, Err(e)) => Some(e),
         };
@@ -1910,6 +1922,13 @@ impl Sync {
             Work::Act(work) => {
                 self.act_failed(work, why);
                 match work.blames() {
+                    Some(chat) => (chat, 0),
+                    None => return,
+                }
+            }
+            Work::Scene(work) => {
+                self.scene_failed(work);
+                match work.blamed() {
                     Some(chat) => (chat, 0),
                     None => return,
                 }

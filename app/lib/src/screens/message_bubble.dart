@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show RenderViewportBase;
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/chats.dart';
@@ -21,6 +22,9 @@ import '../design/parts/app_icon.dart';
 import '../design/parts/avatar.dart';
 import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/dust.dart' show BubbleSpot;
+import '../motion/motion.dart';
+import '../motion/sparks.dart';
 import '../widgets/bleed.dart';
 import '../widgets/meta_text.dart';
 import 'chat_texts.dart';
@@ -112,11 +116,14 @@ class MessageBubble extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         excludeFromSemantics: true,
+        onTap: _storm(context),
         onSecondaryTapUp: (TapUpDetails tap) => onMenu(tap.globalPosition),
         onLongPressStart: (LongPressStartDetails press) =>
             onMenu(press.globalPosition),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
+          duration: Motion.of(context).chat
+              ? const Duration(milliseconds: 200)
+              : Duration.zero,
           padding: EdgeInsets.only(
             top: look.metric(
               joinedUp ? Metric.bubbleGapJoined : Metric.bubbleGap,
@@ -137,6 +144,23 @@ class MessageBubble extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// Повідомлення з самих емодзі від натиску розсипає їх на весь чат.
+  VoidCallback? _storm(BuildContext context) {
+    final String? emoji = message.content == Content.text
+        ? soleEmoji(message.text)
+        : null;
+    return emoji == null
+        ? null
+        : () {
+            final RenderBox? area = context
+                .findAncestorRenderObjectOfType<RenderViewportBase>();
+            if (area != null) {
+              Sparks.of(context)
+                  ?.storm(emoji, area.localToGlobal(Offset.zero) & area.size);
+            }
+          };
   }
 
   Widget _service(AppLocalizations l10n, Look look) {
@@ -265,7 +289,7 @@ class MessageBubble extends StatelessWidget {
               constraints: BoxConstraints(
                 maxWidth: look.metric(Metric.bubbleMaxWidth),
               ),
-              child: _bubble(context, l10n, look),
+              child: BubbleSpot(child: _bubble(context, l10n, look)),
             ),
           ),
         ),
@@ -754,7 +778,14 @@ class _Meta extends StatelessWidget {
               l10n.messageFailed,
               style: over
                   ? style
-                  : style.copyWith(color: look.color(ColorRole.dangerFg)),
+                  : style.copyWith(
+                      color: look.seen(
+                        ColorRole.dangerFg,
+                        on: ColorRole.bubbleBg,
+                        or: ColorRole.bubbleDate,
+                        tone: tone,
+                      ),
+                    ),
             ),
           ),
         if (message.more.pinned)

@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 mod act;
 #[path = "ui_stub/duty.rs"]
 mod duty;
+#[path = "ui_stub/scene.rs"]
+mod scene;
 #[path = "ui_stub/talk.rs"]
 mod talk;
 
@@ -189,7 +191,10 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 Some(message) => message,
                 None => {
                     let frame = match talk::command(command, rest)? {
-                        None => duty::command(command, rest)?,
+                        None => match duty::command(command, rest)? {
+                            None => scene::command(command, rest)?,
+                            frame => frame,
+                        },
                         frame => frame,
                     };
                     let frame = match frame {
@@ -615,6 +620,9 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
         if m.once != Once::No {
             say!(told, "stage {id} {:?} {}", m.once, m.detail)?;
         }
+        if m.stirs {
+            say!(told, "stirs {id}")?;
+        }
         talk::tell_more(told, m)?;
         duty::tell_more(told, m)?;
         act::tell_more(told, m)?;
@@ -725,6 +733,9 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 for row in &list.rows {
                     let (chat, unread, title) = (row.chat, row.unread, &row.title);
                     say!(told, "row {chat} {unread} {title} | {}", row.text)?;
+                    if row.mentions > 0 || row.reactions > 0 {
+                        say!(told, "stirred {chat} {} {}", row.mentions, row.reactions)?;
+                    }
                 }
                 let (total, loading) = (list.total, list.loading);
                 say!(told, "chats {total} {} {loading}", list.rows.len())?;
@@ -743,6 +754,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 }
             }
             ToUi::Talk(news) => talk::tell(told, &news)?,
+            ToUi::Scene(news) => scene::tell(told, news)?,
             ToUi::Duty(news) => duty::tell(told, &news)?,
             ToUi::Act(news) => act::tell(told, &news)?,
             ToUi::History(history) => {

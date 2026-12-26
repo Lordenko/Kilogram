@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/motion.dart';
 
 /// Обриси бульбашок, доки чат вантажиться (F444), — від низу, як стоятимуть самі повідомлення.
 ///
@@ -43,9 +44,7 @@ class _ChatOutlinesState extends State<ChatOutlines> {
     liveRegion: true,
     child: AnimatedOpacity(
       opacity: _shown ? 1 : 0,
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : ChatOutlines._fade,
+      duration: Motion.of(context).chat ? ChatOutlines._fade : Duration.zero,
       child: CustomPaint(
         painter: _Bubbles(Look.of(context)),
         size: Size.infinite,

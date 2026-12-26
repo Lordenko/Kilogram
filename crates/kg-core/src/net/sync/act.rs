@@ -1,7 +1,7 @@
 //! Дії над чатами й повідомленнями: звук, очищення, вихід, автовидалення, переходи, хто прочитав,
 //! скарга, посилання й запрошення в папки. Частина [`Sync`].
 //!
-//! Усе це людина просить прямо, крім «побачено» ([`ActWork::Looked`]): його каже екран.
+//! Усе це людина просить прямо.
 
 use grammers_mtsender::RpcError;
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
@@ -38,11 +38,6 @@ pub(crate) enum ActWork {
     },
     /// Позначити непрочитаним.
     Mark(i64),
-    /// Людина побачила згадки чи реакції цих повідомлень.
-    Looked {
-        chat: i64,
-        ids: Vec<i32>,
-    },
     /// Усі згадки (`mentions`) чи реакції розмови побачено.
     AllLooked {
         room: Room,
@@ -208,15 +203,9 @@ impl std::fmt::Debug for ActTold {
 impl ActWork {
     pub(super) const fn kind(&self) -> Kind {
         match self {
-            // Про побачене каже екран, а не людина: його пауза решті заважати не мусить.
-            Self::Looked { .. } => Kind::Looks,
             Self::Mark(_) => Kind::Read,
             _ => Kind::Other,
         }
-    }
-
-    pub(super) const fn lasts(&self) -> bool {
-        matches!(self, Self::Looked { .. })
     }
 
     /// Чи `old` уже ні до чого.
@@ -318,25 +307,6 @@ const fn dated(message: &enums::Message) -> Option<i32> {
 impl Sync {
     /// Те, що до черги не йде: `true` — уже зроблено.
     pub(super) fn add_act(&mut self, new: &ActWork) -> bool {
-        // Побачене поспіль — одним запитом: гортають швидше, ніж сервер відповідає.
-        // Те, що вже в дорозі, не доповнюємо: сервер почув би лише старе, а побаченим стало б усе.
-        if let ActWork::Looked { chat, ids } = new {
-            let sent = self.looking;
-            for queued in self.works.iter_mut().filter(|q| q.number != sent) {
-                if let Work::Act(ActWork::Looked {
-                    chat: old,
-                    ids: all,
-                }) = &mut queued.work
-                    && old == chat
-                    && all.len().saturating_add(ids.len()) <= kg_ipc::MESSAGES_MAX
-                {
-                    all.extend(ids);
-                    all.sort_unstable();
-                    all.dedup();
-                    return true;
-                }
-            }
-        }
         self.works
             .retain(|q| !matches!(&q.work, Work::Act(old) if new.replaces(old)));
         false
@@ -371,15 +341,6 @@ impl Sync {
                 peer: self.input_dialog(*chat)?,
             }
             .to_bytes(),
-            ActWork::Looked { chat, ids } => {
-                let id = ids.clone();
-                match self.input_channel(*chat) {
-                    Some(channel) => channels::ReadMessageContents { channel, id }.to_bytes(),
-                    // Каналу не знаємо, а його номери в особистих чатах означали б інше.
-                    None if bare(*chat).is_some() => return None,
-                    None => messages::ReadMessageContents { id }.to_bytes(),
-                }
-            }
             ActWork::AllLooked {
                 room,
                 mentions: true,
@@ -597,11 +558,6 @@ impl Sync {
             ActWork::Mark(chat) => {
                 let (chat, on) = (*chat, true);
                 self.changes.push(Change::Marked { chat, on });
-                return false;
-            }
-            ActWork::Looked { chat, ids } => {
-                let (chat, ids) = (*chat, ids.clone());
-                self.changes.push(Change::Looked { chat, ids });
                 return false;
             }
             ActWork::AllLooked { room, mentions } => {

@@ -208,10 +208,10 @@ final class MessageMore {
     this.pinned = false,
     this.canForward = false,
     this.canPin = false,
-    this.fresh = false,
     this.rank = '',
     this.reactions = const <Reaction>[],
     this.poll,
+    this.stirs = false,
   });
 
   /// 0 — без теми.
@@ -226,13 +226,13 @@ final class MessageMore {
   /// Закріпити чи відкріпити.
   final bool canPin;
 
-  /// Згадка чи реакція, якої людина ще не бачила.
-  final bool fresh;
-
   /// Звання автора в групі; порожнє — немає (F73).
   final String rank;
   final List<Reaction> reactions;
   final Poll? poll;
+
+  /// Згадка чи реакція, якої людина ще не бачила.
+  final bool stirs;
 }
 
 /// Подробиці відкритого чату.
@@ -289,6 +289,8 @@ final class ChatRowMore {
     this.photo = 0,
     this.acts = const ChatActs(),
     this.tags = const <int>[],
+    this.mentions = 0,
+    this.reactions = 0,
   });
 
   /// Група з темами: відкривати список тем, а не історію.
@@ -306,6 +308,10 @@ final class ChatRowMore {
 
   /// Папки, теги яких тут показати.
   final List<int> tags;
+
+  /// Скількох згадок і реакцій на своє людина ще не бачила.
+  final int mentions;
+  final int reactions;
 }
 
 /// Тема групи.
@@ -355,6 +361,8 @@ final class TopicRow {
     this.date = 0,
     this.unread = 0,
     this.draft = '',
+    this.mentions = 0,
+    this.reactions = 0,
   });
 
   final Topic info;
@@ -367,6 +375,8 @@ final class TopicRow {
   final int date;
   final int unread;
   final String draft;
+  final int mentions;
+  final int reactions;
 }
 
 /// Папка.

@@ -179,9 +179,6 @@ abstract interface class ActClient {
   /// До першого повідомлення від [date], секунд від епохи. Відповідь — [PlaceFound].
   void seekDate(Room room, int date);
 
-  /// Повідомлення зі згадкою чи реакцією побачено.
-  bool saw(int chat, List<int> ids);
-
   /// Відповідь — [WhoChanged].
   void askWho(int chat, int id);
 

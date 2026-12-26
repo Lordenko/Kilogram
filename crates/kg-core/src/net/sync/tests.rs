@@ -4,6 +4,7 @@ use super::*;
 
 mod act;
 mod duty;
+mod scene;
 mod secret;
 mod talk;
 

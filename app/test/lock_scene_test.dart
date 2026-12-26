@@ -8,6 +8,8 @@ import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/lock_view.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 Future<void> _show(
   WidgetTester tester, {
   UnlockFailed? failure,
@@ -142,6 +144,7 @@ void main() {
   testWidgets('the weight swings after every refusal, and stops', (
     WidgetTester tester,
   ) async {
+    moves(on: true);
     await _show(tester);
     expect(_turn(tester), 0);
     // Чому відмовлено, з руху не видно: однаковий для всіх (інваріант 6).
@@ -157,7 +160,6 @@ void main() {
     expect(turns.single, isNot(0));
   });
 
-  // На Linux прохання системи сюди ще не доходить (`AUDIT.md` D105).
   testWidgets('nothing swings where the system asks for less motion', (
     WidgetTester tester,
   ) async {

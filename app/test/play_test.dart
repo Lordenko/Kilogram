@@ -213,9 +213,7 @@ Future<_Core> _open(
   tester.platformDispatcher.localesTestValue = <Locale>[const Locale('en')];
   addTearDown(tester.platformDispatcher.clearLocalesTestValue);
   if (calm) {
-    tester.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    moves(on: false);
   }
   final _Core core = _Core();
   await tester.pumpWidget(KilogramApp(core: core));
@@ -942,6 +940,8 @@ void main() {
   });
 
   group('a sticker', () {
+    setUp(() => moves(on: true));
+
     late List<String> frames;
 
     setUp(() {

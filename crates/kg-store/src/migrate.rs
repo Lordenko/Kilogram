@@ -72,9 +72,13 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_14,
     },
-    // 15 — дії над чатами (фаза 5).
+    // 15 — згадки, реакції й вигляд чату (фаза 5, «Вигляд і рух»).
     Migration {
         sql: crate::chats::MIGRATION_15,
+    },
+    // 16 — дії над чатами (фаза 5).
+    Migration {
+        sql: crate::chats::MIGRATION_16,
     },
 ];
 
@@ -156,8 +160,10 @@ mod tests {
         "0d172b749c9349170ba6d2996df69324b7b3e39adbef13780d421dfac816b680",
         // 14 — аватари, «Сховище й аватари» фази 4.
         "f88b9499a787337b2bf70f18961cd01288b07fbc81bb3732d1a8942307c8b86b",
-        // 15 — дії над чатами, «Дії» фази 5.
-        "62d7a9d96db0efb0ca9c614ef9f4474095172fe2ea60388e97c9608f431b8e8d",
+        // 15 — згадки, реакції й вигляд чату, «Вигляд і рух» фази 5.
+        "44c30619c50537d9cfd3ade3f072c43cf89bd718ad3bdb286a656dc1be47de46",
+        // 16 — дії над чатами, «Дії» фази 5.
+        "7da66f2471660cce66ca28d1a32e8674ac2da2413f4522765715edde1f44b777",
     ];
 
     #[test]

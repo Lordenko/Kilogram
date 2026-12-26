@@ -20,6 +20,7 @@ import '../content/forwarded.dart';
 import '../core/binding.dart' as clipboard;
 import '../core/core_client.dart';
 import '../design/design_view.dart';
+import '../design/dressed.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/app_icon.dart';
@@ -29,6 +30,7 @@ import '../design/parts/icon_action.dart';
 import '../design/parts/menu_entry.dart';
 import '../design/parts/trust_badge.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/motion.dart';
 import '../widgets/cancel_button.dart';
 import '../widgets/countdown.dart';
 import '../widgets/message_field.dart';
@@ -36,6 +38,7 @@ import '../widgets/screen_body.dart';
 import 'ask_panel.dart';
 import 'attach_panel.dart';
 import 'chat_slots.dart';
+import 'chat_status.dart';
 import 'chat_texts.dart';
 import 'forward_bar.dart';
 import 'link_panel.dart';
@@ -137,7 +140,8 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
       ..onDelay = _delay
       ..onLink = copy;
     _chat.texts.addListener(_onPickText);
-    widget.chats.typists.addListener(_rebuild);
+    widget.chats.typists.addListener(_onStatus);
+    widget.chats.people.addListener(_onStatus);
     _chat.once.addListener(_onCover);
     _attachment.addListener(_onAttachment);
     _text.addListener(_rebuild);
@@ -160,7 +164,8 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
       ..onDelay = null
       ..onLink = null;
     _chat.texts.removeListener(_onPickText);
-    widget.chats.typists.removeListener(_rebuild);
+    widget.chats.typists.removeListener(_onStatus);
+    widget.chats.people.removeListener(_onStatus);
     _chat.once.removeListener(_onCover);
     _attachment.removeListener(_onAttachment);
     _text.dispose();
@@ -171,6 +176,24 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
   }
 
   void _rebuild() => setState(() {});
+
+  /// Чи є що сказати під назвою: сам рядок оновлюється без решти чату.
+  bool _hasStatus = false;
+
+  bool get _hasStatusNow =>
+      chatStatus(AppLocalizations.of(context), widget.chats, _chat) != null;
+
+  void _onStatus() {
+    if (_hasStatusNow != _hasStatus) {
+      setState(() => _hasStatus = !_hasStatus);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _hasStatus = _hasStatusNow;
+  }
 
   void _onChange() {
     if (_chat.picks.isOn != _picking) {
@@ -200,7 +223,7 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
         _chat.answer(message, spot: spot);
       }
     }
-    setState(() {});
+    setState(() => _hasStatus = _hasStatusNow);
   }
 
   /// Чи має [question] сенс на теперішньому кроці.
@@ -824,31 +847,35 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
           for (final ChatSlot strip in chatStrips) ?strip(context, _chat),
         ],
       ),
-      DesignNode.messages: (_) => Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          const ChatBack(),
-          ChatLinks(
-            chat: _chat,
-            onChat: (int chat, String title) =>
-                widget.chats.goToChat(chat, title: title),
-            // Клац будь-де в розмові знімає виділене; права кнопка лишає — вона по меню.
-            child: Listener(
-              onPointerDown: (PointerDownEvent down) {
-                if (down.buttons == kPrimaryButton) {
-                  _chat.texts.clear();
-                }
-              },
-              child: MessageList(
-                key: _list,
-                chat: _chat,
-                actions: _actions,
-                picked: _chat.picks.ids,
+      DesignNode.messages: (_) => DressedChat(
+        chats: widget.chats,
+        chat: _chat,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            const ChatBack(),
+            ChatLinks(
+              chat: _chat,
+              onChat: (int chat, String title) =>
+                  widget.chats.goToChat(chat, title: title),
+              // Клац будь-де в розмові знімає виділене; права кнопка лишає — вона по меню.
+              child: Listener(
+                onPointerDown: (PointerDownEvent down) {
+                  if (down.buttons == kPrimaryButton) {
+                    _chat.texts.clear();
+                  }
+                },
+                child: MessageList(
+                  key: _list,
+                  chat: _chat,
+                  actions: _actions,
+                  picked: _chat.picks.ids,
+                ),
               ),
             ),
-          ),
-          UnseenButtons(chat: _chat),
-        ],
+            UnseenButtons(chat: _chat),
+          ],
+        ),
       ),
       // Мале вікно чи великий шрифт: низ прокручується, а не витісняє повідомлення.
       DesignNode.composer: (BuildContext context) => Material(
@@ -868,22 +895,8 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
     }),
   );
 
-  /// Хто набирає, а в темі — ще й чия вона.
-  (String, ColorRole)? _status(AppLocalizations l10n) {
-    final String typing = typingText(
-      l10n,
-      widget.chats.typists.of(_chat.chat, topic: _chat.topic),
-    );
-    return typing.isNotEmpty
-        ? (typing, ColorRole.headerStatusActive)
-        : _chat.topic != 0
-        ? (_chat.title, ColorRole.headerStatus)
-        : null;
-  }
-
   Widget _header(AppLocalizations l10n, Look look, String title) {
     final SecretInfo? secret = _chat.secret;
-    final (String, ColorRole)? status = _status(l10n);
     final bool isSecret = _chat.kind == ChatKind.secret;
     return Semantics(
       container: true,
@@ -917,13 +930,9 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
                 overflow: TextOverflow.ellipsis,
                 style: look.text(TextRole.headerStatus, ColorRole.headerStatus),
               )
-            else if (status case (final String text, final ColorRole color))
-              DesignNode.status: (_) => Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: look.text(TextRole.headerStatus, color),
-              ),
+            else if (_hasStatus)
+              DesignNode.status: (_) =>
+                  ChatStatus(chats: widget.chats, chat: _chat),
             // У видаленого акаунта назви немає, і дзвонити нікому.
             if (_chat.kind == ChatKind.person && _chat.title.isNotEmpty)
               DesignNode.callButtons: (_) => ListenableBuilder(
@@ -1013,6 +1022,13 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
           label: l10n.dutyPollNew,
           onPressed: () => _chat.openSheet(const PollSheet()),
         ),
+      // Решті чатів вигляд міняють не звідси: ядро однаково відмовило б.
+      if (_chat.kind == ChatKind.person)
+        MenuEntry(
+          icon: AppIcon.palette,
+          label: l10n.dressTitle,
+          onPressed: () => _chat.openSheet(const OutfitSheet()),
+        ),
       if (_chat.secret?.hasPrint ?? false)
         MenuEntry(
           icon: AppIcon.lock,
@@ -1047,6 +1063,7 @@ class _ChatViewState extends State<ChatView> implements ChatHost {
     return items.isEmpty
         ? null
         : MenuAnchor(
+            animated: Motion.of(context).chat,
             consumeOutsideTap: true,
             semanticLabel: l10n.chatActions,
             menuChildren: items,

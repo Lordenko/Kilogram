@@ -92,6 +92,9 @@ impl World {
                 let id = word.parse().ok()?;
                 self.letter(chat, id)?;
                 self.reacted(chat, id, more, None);
+                if self.letter(chat, id)?.out {
+                    self.scenery.fresh.insert((chat, id));
+                }
                 let update = self.reactions_update(chat, id)?;
                 self.push_updates(vec![update]);
             }
@@ -256,9 +259,8 @@ impl World {
         });
         raw.results = results.collect();
         raw.can_see_list = true;
-        let mut chats = self.chats.iter();
-        let unseen = chats.find(|c| c.id == chat);
-        if unseen.is_some_and(|c| c.acts.reactions.contains(&id)) {
+        // Хто й чим відреагував, коли власник цього ще не бачив.
+        if self.scenery.fresh.contains(&(chat, id)) {
             raw.recent_reactions = Some(self.who_reacted(chat, id)?);
         }
         Some(raw.into())
@@ -671,6 +673,7 @@ impl World {
             (full.noforwards_my_enabled, full.noforwards_peer_enabled) = guards;
             full.has_scheduled = world.has_later(chat);
             full.unofficial_security_risk = world.chats.iter().any(|c| c.id == chat && c.duty.scam);
+            world.dress_card(&mut full);
             let full = types::users::UserFull {
                 full_user: full.into(),
                 chats: Vec::new(),
@@ -696,6 +699,7 @@ impl World {
                         &[0; 4],
                     ])?;
                     full.participants_count = Some(1200);
+                    full.online_count = world.crowd(chat);
                     let all = types::ChatReactionsAll {
                         allow_custom: false,
                     };

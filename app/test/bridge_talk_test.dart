@@ -103,6 +103,7 @@ void main() {
     final MessageMore message = messageMoreFrom(
       const rust.MessageMore(
         topic: 5,
+        stirs: true,
         marks: <rust.MarkInfo>[],
         origin: rust.OriginInfo(name: 'name', chat: -9),
         pinned: true,
@@ -126,11 +127,10 @@ void main() {
             mine: false,
           ),
         ],
-        fresh: true,
       ),
     );
     expect(message.topic, 5);
-    expect(message.fresh, isTrue);
+    expect(message.stirs, isTrue);
     expect(message.marks, isEmpty);
     expect((message.origin!.name, message.origin!.chat), ('name', -9));
     expect(
@@ -209,6 +209,8 @@ void main() {
               text: 'text',
               date: 4,
               unread: 5,
+              mentions: 6,
+              reactions: 7,
               draft: 'draft',
             ),
           ],

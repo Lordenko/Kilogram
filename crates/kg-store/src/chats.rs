@@ -32,10 +32,11 @@ mod mute;
 mod places;
 mod read;
 pub(crate) mod secret;
+mod stirs;
 mod topics;
 mod write;
 
-pub(crate) use acts::MIGRATION_15;
+pub(crate) use acts::MIGRATION_16;
 pub use acts::{Quote, Unseen};
 pub(crate) use extra::MIGRATION as MIGRATION_9;
 pub use extra::{Answer, Extra, Mark, Poll, Reaction, Votes, answer_flags, poll_flags};
@@ -52,6 +53,8 @@ pub use secret::{
     Unsent, secret_id, secret_number,
 };
 pub(crate) use secret::{MIGRATION_5, MIGRATION_10};
+pub(crate) use stirs::MIGRATION as MIGRATION_15;
+pub use stirs::Stirs;
 pub use topics::{Topic, TopicRow, topic_flags};
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
@@ -357,10 +360,10 @@ pub mod message_flags {
     pub const UNHEARD: u32 = 1 << 11;
     /// Закріплене. Число — ще й у частковому індексі `tg_message_pinned` і його запитах.
     pub const PINNED: u32 = 1 << 12;
-    /// До нас звертаються, а ми цього ще не бачили.
+    /// Чуже, у якому згадано нас, і ми його ще не бачили.
     pub const MENTION: u32 = 1 << 13;
-    /// На наше відреагували, а ми цього ще не бачили.
-    pub const REACTED: u32 = 1 << 14;
+    /// Своє з реакцією, якої ми ще не бачили.
+    pub const STIRRED: u32 = 1 << 14;
     /// Усе, з чого видно вид вмісту. У рядку секретного чату прапорці — відкрита колонка, тож туди
     /// вони не пишуться: вид знає лише запечатане (інваріант 16, `AUDIT.md` S83).
     pub(super) const KIND: u32 = ONE_TIME | OPENABLE | SPENT | WHOLE;
@@ -494,16 +497,14 @@ pub struct Dialog {
     pub read_out: i32,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Згадки й реакції, яких не бачили.
+    pub stirs: Stirs,
     /// Позначено непрочитаним руками.
     pub marked: bool,
     /// Закріплено.
     pub pinned: bool,
     /// В архіві.
     pub archived: bool,
-    /// Скільки згадок, яких ще не бачили.
-    pub mentions: u32,
-    /// Скільки реакцій на наше, яких ще не бачили.
-    pub reactions: u32,
     /// Скільки живуть нові повідомлення, секунд; 0 — завжди.
     pub lives: i32,
 }
@@ -782,6 +783,13 @@ pub enum Change {
         /// Номери.
         ids: Vec<i32>,
     },
+    /// Згадку чи реакцію в повідомленні людина побачила тут, і сервер про це ще не знає.
+    SeenHere {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+    },
     /// Чуже голосове прослухано тут, і сервер про це ще не знає.
     HeardHere {
         /// Чат.
@@ -789,7 +797,7 @@ pub enum Change {
         /// Номер.
         id: i32,
     },
-    /// Сервер прийняв наше «прослухано» або відмовив назавжди.
+    /// Сервер прийняв наше «прослухано» чи «побачено» або відмовив назавжди.
     HeardTold {
         /// Чат.
         chat: i64,
@@ -917,7 +925,7 @@ pub enum Change {
         min: bool,
         /// Усі.
         all: Vec<Reaction>,
-        /// Чи є серед них нова для нас; `None` — сервер не сказав.
+        /// Чи є серед них така, якої ми ще не бачили; `None` — сервер не сказав.
         fresh: Option<bool>,
     },
     /// Копіювати й пересилати з приватного чату заборонено чи знову можна.
@@ -989,14 +997,7 @@ pub enum Change {
     FolderOrder(Vec<i32>),
     /// Чи показувати теги папок.
     Tags(bool),
-    /// Згадки й реакції цих повідомлень людина побачила.
-    Looked {
-        /// Чат.
-        chat: i64,
-        /// Номери.
-        ids: Vec<i32>,
-    },
-    /// Те саме про всі згадки чи реакції розмови.
+    /// Усі згадки чи реакції розмови людина побачила.
     AllLooked {
         /// Розмова.
         room: Room,

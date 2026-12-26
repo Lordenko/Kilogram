@@ -51,6 +51,11 @@ class HeardDuty extends Heard implements DutyClient {}
 
 class HeardAct extends Heard implements ActClient {}
 
+class HeardScene extends Heard implements SceneClient {
+  @override
+  List<int> dressColors(List<int> colors, {Coat? paint, Wall? wall}) => colors;
+}
+
 abstract class Heard {
   final List<String> asked = <String>[];
   final List<Invocation> calls = <Invocation>[];
@@ -119,3 +124,11 @@ abstract class Heard {
     return taken;
   }
 }
+
+/// Чи просить система обходитись без анімацій.
+void moves({required bool on}) =>
+    TestWidgetsFlutterBinding.ensureInitialized()
+        .platformDispatcher
+        .accessibilityFeaturesTestValue = FakeAccessibilityFeatures(
+      disableAnimations: !on,
+    );

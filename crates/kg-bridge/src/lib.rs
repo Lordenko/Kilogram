@@ -10,6 +10,7 @@
 //! - `guard` — екран безпеки: паролі й пристрої, так само;
 //! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
 //! - `designs` — перевірка дизайну і його зображення пікселями;
+//! - `scene` — вигляд чату, люди в мережі й рух, так само (`api::scene`);
 //! - `films` — відео: годинник і кадри;
 //! - `once` — кадр одноразового фото;
 //! - `moving` — рухомі стікери: кадри за годинником, `play` — голосові й запис у типи Dart;
@@ -58,6 +59,8 @@ mod once;
 mod pictures;
 #[cfg(target_os = "linux")]
 mod play;
+#[cfg(target_os = "linux")]
+mod scene;
 #[cfg(target_os = "linux")]
 mod screens;
 #[cfg(target_os = "linux")]

@@ -102,6 +102,8 @@ fn row(row: kg_ipc::ChatRow) -> api::ChatRowInfo {
             photo: row.photo,
             acts: acts::can(row.acts),
             tags: row.tags,
+            mentions: row.mentions,
+            reactions: row.reactions,
         },
     }
 }
@@ -227,10 +229,10 @@ pub(crate) fn message(message: kg_ipc::Message) -> api::MessageInfo {
             pinned: message.pinned,
             can_forward: message.can_forward,
             can_pin: message.can_pin,
-            fresh: message.fresh,
             rank: message.extra.rank,
             reactions: duty::reactions(message.extra.reactions),
             poll: message.extra.poll.map(duty::poll),
+            stirs: message.stirs,
         },
     }
 }

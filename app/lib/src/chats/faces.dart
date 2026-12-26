@@ -90,6 +90,9 @@ class Faces {
   Timer? _again;
   bool _disposed = false;
 
+  /// Останнє фото чату [chat], яке тут показували; 0 — жодного.
+  int lastOf(int chat) => _faces[chat]?._wanted ?? 0;
+
   /// Фото [photo] чату [chat] стало на екран; [scale] — пікселів екрана на один логічний,
   /// [tapped] — людина прийшла саме до нього, [old] — номер відтоді міг змінитись.
   Face want(

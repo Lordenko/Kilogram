@@ -3,7 +3,7 @@
 use super::write::Writer;
 use super::{
     BTreeMap, BTreeSet, CHANNELS_BELOW, Chats, Draft, GENERAL, Message, OptionalExtension, Quote,
-    Room, Shown, SqlRow, StoreError, Touched, message_flags, params, peer_flags,
+    Room, Shown, SqlRow, Stirs, StoreError, Touched, message_flags, params, peer_flags,
 };
 
 /// Стан теми: [`Topic::flags`].
@@ -37,14 +37,12 @@ pub struct Topic {
     pub read_out: i32,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Згадки й реакції, яких не бачили.
+    pub stirs: Stirs,
     /// Закріплено.
     pub pinned: bool,
     /// До якого часу мовчить; `None` — як уся група.
     pub muted: Option<i32>,
-    /// Скільки згадок, яких ще не бачили.
-    pub mentions: u32,
-    /// Скільки реакцій на наше, яких ще не бачили.
-    pub reactions: u32,
 }
 
 /// Рядок списку тем.
@@ -77,8 +75,10 @@ fn topic(chat: i64, r: &SqlRow<'_>) -> rusqlite::Result<Topic> {
         unread: r.get(8)?,
         pinned: r.get(9)?,
         muted: r.get(10)?,
-        mentions: r.get(11)?,
-        reactions: r.get(12)?,
+        stirs: Stirs {
+            mentions: r.get(11)?,
+            reactions: r.get(12)?,
+        },
     })
 }
 
@@ -306,11 +306,25 @@ impl Writer<'_> {
         self.touched.unsure_topics.remove(&room);
         let old = self.known(room)?;
         // Повідомлення, новіші за названі сервером, прийшли, поки він відповідав.
-        let sql = "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?4 AND id > ?5)
+        let sql = "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?4 AND id > ?5),
+                 count(*) FILTER (WHERE id > ?4 AND flags & ?6 <> 0),
+                 count(*) FILTER (WHERE id > ?4 AND flags & ?7 <> 0)
              FROM tg_message WHERE space = ?1 AND chat = ?2 AND topic = ?3";
-        let place = params![self.space, room.chat, room.topic, new.top, new.read_in];
-        let (highest, extra) = self.tx.prepare_cached(sql)?.query_row(place, |r| {
-            Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?))
+        let place = params![
+            self.space,
+            room.chat,
+            room.topic,
+            new.top,
+            new.read_in,
+            message_flags::MENTION,
+            message_flags::STIRRED
+        ];
+        let (highest, extra, stirs) = self.tx.prepare_cached(sql)?.query_row(place, |r| {
+            let later = Stirs {
+                mentions: r.get(2)?,
+                reactions: r.get(3)?,
+            };
+            Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?, later))
         })?;
         self.tx
             .prepare_cached(
@@ -339,8 +353,8 @@ impl Writer<'_> {
                 new.read_out,
                 new.unread.saturating_add(extra),
                 new.muted,
-                new.mentions,
-                new.reactions,
+                new.stirs.mentions.saturating_add(stirs.mentions),
+                new.stirs.reactions.saturating_add(stirs.reactions),
             ])?;
         self.topic_pinned(room, new.pinned)?;
         // Прочитане без зв'язку сервер ще не знає.

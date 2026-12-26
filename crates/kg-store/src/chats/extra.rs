@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::read::{Shown, listing};
 use super::write::Writer;
-use super::{Chats, Message, OptionalExtension, StoreError, params};
+use super::{Chats, Message, OptionalExtension, StoreError, message_flags, params};
 
 /// Міграція 7. `mine` — котра з наших ця реакція: більша — новіша, `NULL` — не наша. `voters` —
 /// `NULL`: сервер не каже, доки не проголосуєш. `option` — чим відповідь називає сервер.
@@ -416,13 +416,22 @@ impl Writer<'_> {
         &mut self,
         chat: i64,
         id: i32,
-        min: bool,
-        all: &[Reaction],
+        (min, all): (bool, &[Reaction]),
+        fresh: Option<bool>,
     ) -> Result<(), StoreError> {
         if !self.has(chat, id)? {
+            // Старе, якого тут немає: скільки таких тепер, знає сервер.
+            if fresh == Some(true) {
+                self.doubt_stirs(chat, 0);
+            }
             return Ok(());
         }
         self.set_reactions(chat, id, min, all)?;
+        if let Some(fresh) = fresh {
+            let flag = message_flags::STIRRED;
+            let now = self.unseen(chat, id, if fresh { flag } else { 0 })?;
+            self.set_stirs(chat, id, flag, now)?;
+        }
         self.touch(chat, id);
         Ok(())
     }

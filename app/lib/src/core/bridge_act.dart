@@ -87,10 +87,6 @@ class BridgeAct implements ActClient {
       rust.seekDate(chat: room.chat, topic: room.topic, date: date);
 
   @override
-  bool saw(int chat, List<int> ids) =>
-      rust.sawMessages(chat: chat, ids: Int64List.fromList(ids));
-
-  @override
   void askWho(int chat, int id) => rust.askWho(chat: chat, id: id);
 
   @override

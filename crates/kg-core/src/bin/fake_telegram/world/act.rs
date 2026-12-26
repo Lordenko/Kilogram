@@ -14,9 +14,6 @@ pub struct ChatActs {
     pub lives: Option<i32>,
     /// Ми — власник.
     pub owned: bool,
-    /// Згадки й реакції, яких власник акаунта ще не бачив.
-    pub mentions: BTreeSet<i32>,
-    pub reactions: BTreeSet<i32>,
 }
 
 /// Чим акаунт відповідає понад листування.
@@ -53,16 +50,6 @@ impl World {
     /// Рядок від того, хто керує.
     pub(super) fn act_command(&mut self, command: &str, chat: i64, rest: &str) -> Option<()> {
         match command {
-            // Відреагували на наше: `love <чат> <номер> <емодзі>`.
-            "love" => {
-                let (id, emoji) = rest.split_once(' ')?;
-                let id = id.parse().ok()?;
-                self.letter(chat, id)?;
-                self.chat(chat)?.acts.reactions.insert(id);
-                self.reacted(chat, id, emoji, None);
-                let update = self.reactions_update(chat, id)?;
-                self.push_updates(vec![update]);
-            }
             "own" => self.chat(chat)?.acts.owned = true,
             // Публічне ім'я чату.
             "name" => self.chat(chat)?.talk.name = Some(rest.to_owned()),
@@ -254,19 +241,23 @@ impl World {
     }
 
     /// Згадки й реакції, яких ще не бачили.
-    fn unseen(&mut self, chat: i64, mentions: bool) -> Option<&mut BTreeSet<i32>> {
-        let acts = &mut self.chat(chat)?.acts;
-        Some(if mentions {
-            &mut acts.mentions
+    fn unseen(&self, chat: i64, mentions: bool) -> BTreeSet<i32> {
+        if mentions {
+            let new = |l: &&Letter| l.chat == chat && l.mentioned && !l.heard;
+            self.letters.iter().filter(new).map(|l| l.id).collect()
         } else {
-            &mut acts.reactions
-        })
+            let fresh = self.scenery.fresh.iter();
+            fresh
+                .filter(|(at, _)| *at == chat)
+                .map(|(_, id)| *id)
+                .collect()
+        }
     }
 
     /// Вікно від найновішого, як і в історії: `add_offset` від'ємний — новіші за `offset_id`.
     fn window(&mut self, chat: i64, mentions: bool, at: (i32, i32, i32)) -> Option<Vec<u8>> {
         let (from, shift, limit) = at;
-        let all = self.unseen(chat, mentions)?.clone();
+        let all = self.unseen(chat, mentions);
         let what = if mentions { "mentions" } else { "reactions" };
         say(&format!("asked {what} {chat} {from} {shift}"));
         let passed = all.iter().filter(|id| from != 0 && **id >= from).count();
@@ -303,7 +294,8 @@ impl World {
                 body,
                 |world, r: functions::messages::ReadMentions| {
                     let chat = number(&r.peer)?;
-                    world.unseen(chat, true)?.clear();
+                    let own = world.letters.iter_mut().filter(|l| l.chat == chat);
+                    own.filter(|l| l.mentioned).for_each(|l| l.heard = true);
                     say(&format!("looked {chat} mentions"));
                     Some(affected(world.flow(chat).pts(), 0))
                 },
@@ -315,34 +307,12 @@ impl World {
                 body,
                 |world, r: functions::messages::ReadReactions| {
                     let chat = number(&r.peer)?;
-                    world.unseen(chat, false)?.clear();
+                    world.scenery.fresh.retain(|(at, _)| *at != chat);
                     say(&format!("looked {chat} reactions"));
                     Some(affected(world.flow(chat).pts(), 0))
                 },
             )
         })
-        .or_else(|| {
-            self.on(
-                "opened",
-                body,
-                |world, r: functions::channels::ReadMessageContents| {
-                    let chat = channel_number(&r.channel)?;
-                    for id in &r.id {
-                        world.look(chat, *id);
-                    }
-                    Some(true.to_bytes())
-                },
-            )
-        })
-    }
-
-    /// Власник побачив згадку чи реакцію в цьому повідомленні.
-    pub(super) fn look(&mut self, chat: i64, id: i32) {
-        if let Some(chat) = self.chat(chat) {
-            chat.acts.mentions.remove(&id);
-            chat.acts.reactions.remove(&id);
-        }
-        say(&format!("looked {chat} {id}"));
     }
 
     /// Хто прочитав, хто відреагував, скарга й посилання.

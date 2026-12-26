@@ -70,12 +70,6 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
                     date => Seek::Date(date.parse().unwrap_or(1)),
                 },
             },
-            "looked" => {
-                let chat = w.number();
-                all = Numbers::pack(&w.numbers());
-                let ids = numbers(&all)?;
-                ActAsk::Seen { chat, ids }
-            }
             "who" => ActAsk::Who {
                 chat: w.number(),
                 id: w.number(),
@@ -142,7 +136,7 @@ pub fn tell_more(told: &mut impl Write, m: &Message) -> io::Result<()> {
     if let Some(reply) = &m.reply {
         writeln!(told, "replies {} {} {}", m.id, reply.id, reply.text)?;
     }
-    if m.fresh {
+    if m.stirs {
         writeln!(told, "fresh {}", m.id)?;
     }
     Ok(())

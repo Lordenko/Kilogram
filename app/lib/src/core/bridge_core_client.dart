@@ -7,6 +7,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import '../rust/api.dart' as rust;
 import '../rust/api/act.dart' as rust show ActInfo;
 import '../rust/api/duty.dart' as rust show DutyInfo;
+import '../rust/api/scene.dart' as rust show SceneInfo;
 import '../rust/api/talk.dart' as rust show TalkInfo, showChats;
 import '../rust/api/warm.dart'
     as rust
@@ -14,6 +15,7 @@ import '../rust/api/warm.dart'
 import '../rust/frb_generated.dart';
 import 'bridge_act.dart';
 import 'bridge_duty.dart';
+import 'bridge_scene.dart';
 import 'bridge_talk.dart';
 import 'core_client.dart';
 
@@ -114,6 +116,9 @@ class BridgeCoreClient implements CoreClient {
 
   @override
   ActClient get acts => const BridgeAct();
+
+  @override
+  SceneClient get scene => const BridgeScene();
 
   @override
   void showChats({
@@ -711,6 +716,11 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (message.act case final rust.ActInfo info) {
     if (actNews(info) case final ActNews news) {
       return ActChanged(news);
+    }
+  }
+  if (message.scene case final rust.SceneInfo info) {
+    if (sceneEvent(info) case final CoreEvent event) {
+      return event;
     }
   }
   if (message.secretReady case final rust.SecretReadyInfo info) {
