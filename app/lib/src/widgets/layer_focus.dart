@@ -9,6 +9,7 @@ class LayerFocus extends StatefulWidget {
     required this.first,
     required this.onClose,
     required this.child,
+    this.leaves = false,
     super.key,
   });
 
@@ -17,6 +18,9 @@ class LayerFocus extends StatefulWidget {
   final FocusNode first;
   final VoidCallback onClose;
   final Widget child;
+
+  /// Шар уже закрито, і видно лише, як він зникає: фокус вернув той, хто його закрив.
+  final bool leaves;
 
   @override
   State<LayerFocus> createState() => _LayerFocusState();
@@ -44,7 +48,7 @@ class _LayerFocusState extends State<LayerFocus> {
   @override
   void deactivate() {
     final FocusNode? before = _before;
-    if (_scope.hasFocus) {
+    if (_scope.hasFocus && !widget.leaves) {
       // Після кадру: доти його забрала б сама зміна дерева.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (before?.context?.mounted ?? false) {
@@ -72,6 +76,7 @@ class _LayerFocusState extends State<LayerFocus> {
 
   @override
   Widget build(BuildContext context) => BlockSemantics(
+    blocking: !widget.leaves,
     child: Semantics(
       container: true,
       explicitChildNodes: true,

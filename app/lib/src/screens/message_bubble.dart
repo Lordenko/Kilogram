@@ -40,6 +40,7 @@ class MessageBubble extends StatelessWidget {
     required this.selected,
     required this.flashed,
     required this.onMenu,
+    required this.onHold,
     required this.onQuote,
     required this.pictures,
     required this.moving,
@@ -72,6 +73,9 @@ class MessageBubble extends StatelessWidget {
 
   /// Відкрити меню в точці екрана.
   final ValueChanged<Offset> onMenu;
+
+  /// Затиснули й тримають.
+  final VoidCallback onHold;
 
   /// `null` — перейти до цитати нема куди.
   final VoidCallback? onQuote;
@@ -118,8 +122,7 @@ class MessageBubble extends StatelessWidget {
         excludeFromSemantics: true,
         onTap: _storm(context),
         onSecondaryTapUp: (TapUpDetails tap) => onMenu(tap.globalPosition),
-        onLongPressStart: (LongPressStartDetails press) =>
-            onMenu(press.globalPosition),
+        onLongPress: onHold,
         child: AnimatedContainer(
           duration: Motion.of(context).chat
               ? const Duration(milliseconds: 200)

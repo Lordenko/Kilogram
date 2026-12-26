@@ -25,6 +25,7 @@ typedef AlbumPart = ({
   /// На ньому стоїть клавіатура.
   bool selected,
   ValueChanged<Offset> onMenu,
+  VoidCallback onHold,
 });
 
 /// Усе, що вміст бульбашки знає про своє повідомлення.

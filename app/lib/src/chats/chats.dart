@@ -1294,6 +1294,9 @@ class OpenChat extends ChangeNotifier {
       duties.sheet != null ||
       acts.isOpen;
 
+  /// Над чатом — повідомлення у фокусі: усе під ним розмито, і нового там не прочитати.
+  bool get isHazed => duties.sheet is LiftSheet;
+
   Room get room => Room(chat, topic: topic);
 
   void start() => _openCore(_at);
