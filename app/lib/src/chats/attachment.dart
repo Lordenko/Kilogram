@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
+import 'marks.dart';
 import 'pictures.dart';
 
 /// Один із вибраних файлів.
@@ -20,6 +21,9 @@ class PickedFile {
   ui.Image? get preview => _preview;
 
   bool get isVideo => file.length > 0;
+
+  /// Свій підпис; порожній — спільний, із поля чату.
+  Marked caption = Marked.empty;
 
   /// Фото й відео, у яких камера пише місце зйомки. Де ядро впізнало їх саме, воно каже про це, а
   /// тут — решта: назва — лише здогад, але вмісту інших видів ядро не розбирає.
@@ -43,6 +47,13 @@ class Attachment extends ChangeNotifier {
   bool _asking = false;
   List<PickedFile> _files = <PickedFile>[];
   bool _asPhoto = true;
+  bool _hd = false;
+
+  /// Місця тих, що підуть під спойлером.
+  final Set<int> _spoilers = <int>{};
+
+  /// Файли тримають над вікном.
+  bool _held = false;
   OnceLimit? _once;
   bool _sending = false;
   FileMoving? _moving;
@@ -61,6 +72,9 @@ class Attachment extends ChangeNotifier {
       _files.isNotEmpty &&
       (!_complete || _files.any((PickedFile file) => file._checking));
   bool get isAsking => _asking;
+
+  /// Кинути сюди файли можна просто зараз.
+  bool get isAimed => _held && !_asking && _files.isEmpty;
   bool get isSending => _sending;
   FileMoving? get moving => _moving;
 
@@ -97,6 +111,28 @@ class Attachment extends ChangeNotifier {
       )
       .length;
 
+  /// Фото довшою стороною до 2560 пікселів, а не 1280; відео й так іде своїми.
+  bool get hd => _hd;
+  bool get canHd => asPhoto && !onlyVideos;
+
+  /// Чи ховати файл [place] під спойлером; без нього — усі.
+  bool isSpoiler([int? place]) => place == null
+      ? _shown.every((PickedFile file) => _spoilers.contains(file.file.place))
+      : _spoilers.contains(place);
+
+  void setSpoiler({required bool on, int? place}) {
+    for (final PickedFile file in _shown) {
+      if (place == null || file.file.place == place) {
+        on ? _spoilers.add(file.file.place) : _spoilers.remove(file.file.place);
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Чи задовгий котрийсь зі своїх підписів.
+  bool get isTooLong =>
+      _files.any((PickedFile file) => file.caption.text.length > captionMax);
+
   /// Одноразовим буває лише одне фото чи відео.
   bool get canOnce => asPhoto && _files.length == 1;
 
@@ -105,6 +141,11 @@ class Attachment extends ChangeNotifier {
 
   set asPhoto(bool value) {
     _asPhoto = value;
+    notifyListeners();
+  }
+
+  set hd(bool value) {
+    _hd = value;
     notifyListeners();
   }
 
@@ -119,6 +160,23 @@ class Attachment extends ChangeNotifier {
       _core.pickFiles();
       notifyListeners();
     }
+  }
+
+  /// Узяти картинку з буфера обміну.
+  void paste() {
+    if (!_asking && _files.isEmpty) {
+      _asking = true;
+      _core.panel.pastePicture();
+      notifyListeners();
+    }
+  }
+
+  /// Файли тримають над вікном чи вже кинули: кинуте ядро бере саме й далі каже про нього так само,
+  /// як про вибране в діалозі.
+  void drag(DragStep step) {
+    _held = step == DragStep.over;
+    _asking = _asking || step == DragStep.dropped && _files.isEmpty;
+    notifyListeners();
   }
 
   void cancel() {
@@ -196,17 +254,31 @@ class Attachment extends ChangeNotifier {
     String text, {
     required int reply,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   }) {
     final bool taken = _core.sendPicked(
       chat,
       text,
       reply: reply,
-      photos: <int>[
-        if (asPhoto)
-          for (final PickedFile file in _shown) file.file.place,
+      looks: <PickedLook>[
+        for (final PickedFile file in _files)
+          PickedLook(
+            file.file.place,
+            photo: asPhoto && file._preview != null,
+            // Одноразове й так закрите, доки його не відкриють.
+            spoiler:
+                asPhoto &&
+                once == null &&
+                file._preview != null &&
+                _spoilers.contains(file.file.place),
+            text: file.caption.text,
+            marks: file.caption.marks,
+          ),
       ],
+      hd: _hd,
       once: once,
       marks: marks,
+      quiet: quiet,
     );
     _sending = taken;
     notifyListeners();
@@ -237,6 +309,8 @@ class Attachment extends ChangeNotifier {
     }
     _files = <PickedFile>[];
     _asPhoto = true;
+    _hd = false;
+    _spoilers.clear();
     _once = null;
     _sending = false;
     _moving = null;

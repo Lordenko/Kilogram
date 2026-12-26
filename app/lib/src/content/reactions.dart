@@ -5,17 +5,18 @@ import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
+import 'emoji.dart';
 import 'forwarded.dart' show ChatLinks;
 import 'scene.dart';
 
-/// Реакція словами: картинки свого емодзі ще немає (AUDIT.md D126).
+/// Реакція словами: для зчитувача екрана.
 String reactionText(AppLocalizations l10n, ReactionMark mark) => mark.paid
     ? l10n.dutyReactionStar
     : mark.emoji.isEmpty
     ? l10n.dutyReactionCustom
     : mark.emoji;
 
-/// Самі позначки: емодзі, а для свого — місце під картинку.
+/// Самі позначки: емодзі чи картинка свого.
 class ReactionFace extends StatelessWidget {
   const ReactionFace(this.mark, {required this.style, super.key});
 
@@ -23,7 +24,9 @@ class ReactionFace extends StatelessWidget {
   final TextStyle style;
 
   @override
-  Widget build(BuildContext context) => mark.emoji.isEmpty
+  Widget build(BuildContext context) => mark.custom != 0
+      ? EmojiFace(mark.custom, text: '', style: style)
+      : mark.emoji.isEmpty
       ? AppIconView(
           mark.paid ? AppIcon.verifiedStar : AppIcon.reaction,
           color: style.color,

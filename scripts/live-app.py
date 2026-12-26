@@ -16,6 +16,7 @@
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
     python3 scripts/live-app.py target/live-app --media    # стікери, альбом, голосові; потрібні ffmpeg і PipeWire
     python3 scripts/live-app.py target/live-app --films    # GIF, відео, кружечок, одноразове відео; те саме
+    python3 scripts/live-app.py target/live-app --panel    # стікери, буфер, перетягування, перегляд; те саме й GTK 3
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
@@ -40,6 +41,7 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -61,8 +63,8 @@ LIAR = -1_000_000_000_003
 # Група з темами.
 CLUB = -1_000_000_000_050
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
-    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "right": 114, "menu": 135, "esc": 9, "d": 40,
-    "pageup": 112}
+    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "left": 113, "right": 114, "menu": 135, "esc": 9,
+    "d": 40, "v": 55, "pageup": 112}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопки QR-коду, проксі,
 # блокування, безпеки й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
 LOCK, SECURITY, NOTE_FIELD = 3, 4, 5
@@ -158,8 +160,91 @@ class Desktop:
         subprocess.run(["wl-copy"], input=text, text=True, check=True, timeout=5,
                        env=os.environ | {"WAYLAND_DISPLAY": self.display})
 
+    def copy_file(self, path, kind):
+        """Кладе в буфер обміну байти файла під видом `kind`."""
+        with open(path, "rb") as data:
+            subprocess.run(["wl-copy", "--type", kind], stdin=data, check=True, timeout=5,
+                           env=os.environ | {"WAYLAND_DISPLAY": self.display})
+
     def stop(self):
         os.kill(self.pid, signal.SIGTERM)
+
+
+class Mouse:
+    """Миша вкладеного композитора: `zwlr_virtual_pointer_v1` без бібліотек. Перетягування інакше не
+    почати: композитор дає його лише тому, хто тримає натиснуту кнопку. Місця — у точках знімка."""
+
+    MANAGER = "zwlr_virtual_pointer_manager_v1"
+
+    def __init__(self, desktop):
+        self.desktop = desktop
+        monitor = next(m for m in json.loads(desktop.hypr("-j", "monitors")) if m["name"] == "kilogram")
+        self.left, self.top, self.scale = monitor["x"], monitor["y"], monitor["scale"]
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.connect(f"{os.environ['XDG_RUNTIME_DIR']}/{desktop.display}")
+        # Реєстр — об'єкт 2, кінець переліку — 3.
+        self.send(1, 1, struct.pack("I", 2))
+        self.send(1, 0, struct.pack("I", 3))
+        name = self.find()
+        text = self.MANAGER.encode() + b"\0"
+        text += b"\0" * (-len(text) % 4)
+        self.send(2, 0, struct.pack("II", name, len(self.MANAGER) + 1) + text + struct.pack("II", 1, 4))
+        self.send(4, 0, struct.pack("II", 0, 5))
+
+    def send(self, to, what, body=b""):
+        self.socket.sendall(struct.pack("II", to, (8 + len(body)) << 16 | what) + body)
+
+    def find(self):
+        data, found = b"", None
+        while True:
+            data += self.socket.recv(65536)
+            while len(data) >= 8:
+                who, head = struct.unpack_from("II", data)
+                if len(data) < head >> 16:
+                    break
+                body, data = data[8:head >> 16], data[head >> 16:]
+                if who == 3:
+                    assert found is not None, "композитор не дає віртуальної миші"
+                    return found
+                if who == 2 and head & 0xFFFF == 0:
+                    name, length = struct.unpack_from("II", body)
+                    if body[8:7 + length].decode() == self.MANAGER:
+                        found = name
+
+    def now(self):
+        return int(time.monotonic() * 1000) & 0xFFFFFFFF
+
+    def to(self, x, y):
+        """Кроками: перетягування й наведення бачать лише рух."""
+        x, y, steps = self.left + x / self.scale, self.top + y / self.scale, 8
+        for n in range(1, steps + 1):
+            at = json.loads(self.desktop.hypr("-j", "cursorpos"))
+            left = steps + 1 - n
+            dx, dy = (x - at["x"]) / left, (y - at["y"]) / left
+            self.send(5, 0, struct.pack("Iii", self.now(), int(dx * 256), int(dy * 256)))
+            self.send(5, 4)
+            time.sleep(0.03)
+
+    def button(self, down, code=0x110):
+        self.send(5, 2, struct.pack("III", self.now(), code, int(down)))
+        self.send(5, 4)
+        time.sleep(0.06)
+
+    def click(self, x, y, times=1):
+        self.to(x, y)
+        for _ in range(times):
+            self.button(True)
+            self.button(False)
+        pause(0.5)
+
+    def drag(self, one, two):
+        self.to(*one)
+        self.button(True)
+        self.to(*two)
+        pause(0.5)
+
+    def drop(self):
+        self.button(False)
 
 
 def pause(seconds):
@@ -1469,6 +1554,190 @@ def films(app, server, sound, report):
     app.shot("f9-storage")
 
 
+# Чужа програма, з якої тягнуть файли: GTK 3, бо в ній це п'ять рядків.
+DRAGGED = """
+import sys, gi
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk
+window, box = Gtk.Window(title="drag"), Gtk.EventBox()
+window.add(box)
+box.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [Gtk.TargetEntry.new("text/uri-list", 0, 0)], Gdk.DragAction.COPY)
+box.connect("drag-data-get", lambda _w, _c, data, _i, _t: data.set_uris(sys.argv[1:]))
+box.connect("drag-end", lambda *_: Gtk.main_quit())
+window.show_all()
+Gtk.main()
+"""
+
+
+def panel(app, desktop, server, sound, report):
+    """Стікери, GIF і емодзі з панелі, картинка з буфера, файл із чужого вікна, перегляд."""
+    shots = app.shots
+
+    def doc(where, mime, size, path):
+        server.say(f"doc {where} 2 {mime} {size} {path}")
+        return int(server.expect(f"doc {where} "))
+
+    def face(name, color, side=512):
+        path = shots / f"{name}.webp"
+        subprocess.run(["magick", "-size", f"{side}x{side}", "xc:none", "-fill", color, "-draw",
+                        f"circle {side // 2},{side // 2} {side // 2},{side // 12}", path], check=True)
+        return path
+
+    def size():
+        return next(c["size"] for c in json.loads(desktop.hypr("-j", "clients")) if c["class"] == CLASS)
+
+    server.say("set 70 stickers added Котики")
+    server.say("set 72 emoji added Личка")
+    doc(70, "image/webp", "512x512", face("cat", "orange"))
+    doc(70, "application/x-tgsticker", "512x512", vector(shots / "vector.tgs"))
+    doc(72, "image/webp", "100x100", face("face", "red", 100))
+    gif = made(shots / "gif.mp4", "-f lavfi -i testsrc2=s=320x180:r=30:d=2 -c:v libx264 -preset ultrafast "
+                                  "-pix_fmt yuv420p")
+    server.say(f"kept saved {doc(0, 'video/mp4', 'gif:320x180:2', gif)}")
+    enter(app, server)
+    mouse = Mouse(desktop)
+
+    # Смайлик — праворуч у полі, над ним — вкладки, а під ними набори.
+    mouse.click(1746, 993)
+    server.expect("asked set 72")
+    pause(1)
+    app.shot("n1-panel")
+    mouse.click(896, 618)
+    server.expect("asked saved ")
+    pause(0.5)
+    mouse.click(760, 760)
+    server.expect("sent 5 ")
+    pause(1.5)
+    assert moving(app, "n2-gif"), "надісланий GIF стоїть"
+    mouse.click(808, 618)
+    server.expect("asked set 70")
+    pause(0.5)
+    mouse.click(880, 702)
+    pause(1)
+    app.shot("n3-set")
+    mouse.click(905, 878)
+    server.expect("sent 5 ")
+    mouse.to(1500, 300)
+    pause(1.5)
+    assert moving(app, "n4-sticker"), "надісланий стікер стоїть"
+    # Після вибору мишею людина пише далі: фокус лишається в полі.
+    mouse.click(720, 618)
+    mouse.click(1440, 702)
+    mouse.click(727, 842)
+    app.keys("5", "8", "enter")
+    said = server.expect("sent 5 ")
+    assert said.endswith("58") and not said.endswith(" 58"), f"емодзі й текст: {said}"
+    pause(1)
+    app.shot("n5-face")
+    # Набране в пошуку не мусить лишитись після блокування.
+    mouse.click(1300, 618)
+    app.keys(*NOTE)
+    pause(1)
+    mouse.click(1822, 618)
+    print("панель: GIF, стікер і власний емодзі надіслано")
+
+    pasted, dropped = shots / "paste.png", shots / "dropped.jpg"
+    picture(pasted, "orange", NOTE)
+    picture(dropped, "green", NOTE)
+    desktop.copy_file(pasted, "image/png")
+    mouse.click(1000, 993)
+    app.keys("v", mods="CTRL")
+    pause(1.5)
+    app.shot("n6-pasted")
+    # Четверта позначка — спойлер.
+    mouse.click(1284, 906)
+    app.shot("n7-spoiler")
+    mouse.click(1835, 993)
+    server.expect("covered 5 ")
+    print("буфер: картинку вставлено й надіслано під спойлером")
+
+    (shots / "drag.py").write_text(DRAGGED)
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_RUNTIME_DIR") if k in os.environ}
+    env |= {"WAYLAND_DISPLAY": desktop.display, "GDK_BACKEND": "wayland", "GTK_USE_PORTAL": "0"}
+    with open(shots / "drag.log", "wb") as log:
+        source = subprocess.Popen(["python3", shots / "drag.py", f"file://{dropped}"], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    try:
+        wait("чуже вікно", lambda: len(json.loads(desktop.hypr("-j", "clients"))) == 2)
+        pause(1)
+        mouse.drag((1400, 500), (400, 500))
+        app.shot("n8-over")
+        mouse.drop()
+        assert source.wait(10) == 0, "чужа програма не дочекалась кінця перетягування"
+    finally:
+        source.kill()
+    pause(1.5)
+    app.shot("n9-dropped")
+    mouse.click(1835, 993)
+    server.expect("sent 5 ")
+    pause(1)
+    print("перетягування: файл дійшов до ядра й пішов у чат")
+
+    # Два фото: відкрити друге, перегорнути на перше, збільшити, скопіювати.
+    for name, color in (("one", "orange"), ("two", "cyan")):
+        picture(shots / f"{name}.jpg", color, NOTE)
+        server.say(f"photo 5 2 640x400 {shots / name}.jpg")
+        server.expect("gave ")
+        pause(1)
+    mouse.click(1000, 700)
+    pause(0.7)
+    app.shot("n10-second")
+    app.keys("left")
+    pause(0.7)
+    app.shot("n11-first")
+    mouse.click(700, 500, times=2)
+    app.shot("n12-zoom")
+    mouse.click(1526, 100)
+    kinds = desktop.pasted("-l").split()
+    assert kinds == ["image/png", SECRET_HINT], f"у буфері {kinds}"
+    before = size()
+    mouse.click(1727, 100)
+    wait("повний екран", lambda: size() != before)
+    mouse.to(960, 540)
+    pause(0.5)
+    app.keys("esc")
+    wait("знову у вікні", lambda: size() == before)
+    print("фото: гортається, збільшується, копіюється, на повний екран")
+
+    film = shots / "film.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=120",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=120", "-c:v", "libx264", "-preset",
+                    "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", film], check=True, stdin=subprocess.DEVNULL)
+    picture(pathlib.Path(f"{film}.jpg"), "purple", NOTE)
+    server.say(f"special 5 2 video/mp4 film:640x360:120 {film}")
+    pause(2)
+    mouse.click(1000, 720)
+    wait("звук відео", sound.plays)
+    pause(1)
+    # Праворуч унизу — швидкість, лівіше — гучність; угорі — маленьке вікно.
+    mouse.click(1544, 962)
+    wait("звук швидшого", sound.plays)
+    mouse.click(1350, 962)
+    wait("звук тихішого", sound.plays)
+    app.shot("n13-faster")
+    mouse.click(1630, 100)
+    mouse.to(500, 700)
+    pause(1)
+    assert sound.plays() and moving(app, "n14-small"), "у маленькому вікні відео стоїть"
+    print("відео: швидше, тихіше й у маленькому вікні")
+
+    # Блокування посеред відео, панелі й вставленої картинки.
+    mouse.click(1746, 993)
+    desktop.copy_file(pasted, "image/png")
+    mouse.click(1000, 993)
+    app.keys("v", mods="CTRL")
+    pause(1.5)
+    app.shot("n15-before")
+    assert app.leaks(), "пошук не бачить картинки, яку щойно вставлено"
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_screen()
+    app.shot("n16-locked")
+    assert not helpers(app) and not sound.plays(), "відео грає після блокування"
+    report("ядро після блокування посеред відео й вкладення", app.leaks())
+    app.unlock()
+
+
 def background(app, ui, report):
     """З акаунтом закрите вікно лишає заблоковане ядро у фоні, а другий запуск повертає екран."""
     wait("смерть UI закритого вікна", lambda: not pathlib.Path(f"/proc/{ui}").exists(), 5)
@@ -1622,6 +1891,7 @@ def main():
     parser.add_argument("--calls", action="store_true", help="дзвінок із рушієм target/calls; збірка розробника")
     parser.add_argument("--media", action="store_true", help="стікери, альбом і голосові; збірка розробника")
     parser.add_argument("--films", action="store_true", help="відео, кружечок і GIF; збірка розробника")
+    parser.add_argument("--panel", action="store_true", help="стікери, вкладення й перегляд; збірка розробника")
     options = parser.parse_args()
     release, shots = options.release, options.shots.resolve()
     shots.mkdir(parents=True, exist_ok=True)
@@ -1641,7 +1911,8 @@ def main():
 
     begin = time.time()
     talks = options.chats or options.accounts or options.design or options.calls or options.notes
-    talks = talks or options.media or options.films
+    heard = options.media or options.films or options.panel
+    talks = talks or heard
     server = Server(shots / "server.txt", options.calls) if talks else None
     desktop, app, room, notices, run, sound, more = Desktop(shots), None, None, None, None, None, {}
     if server:
@@ -1650,13 +1921,13 @@ def main():
         more["KG_DEV_CHIP"] = "1"
     if options.calls:
         more["KG_DEV_CALL"] = str(ROOT / "target/calls/kilogram-call")
-    if options.calls or options.media or options.films:
+    if options.calls or heard:
         # Власний каталог сеансу: у ньому є вікно, але немає PipeWire людини.
         run = pathlib.Path(tempfile.mkdtemp(prefix="kg-live-", dir=os.environ["XDG_RUNTIME_DIR"]))
         (run / desktop.display).symlink_to(run.parent / desktop.display)
         more["XDG_RUNTIME_DIR"] = str(run)
     try:
-        if options.media or options.films:
+        if heard:
             sound = Sound(run)
         if options.notes:
             notices = Notices(desktop)
@@ -1703,6 +1974,8 @@ def main():
             media(app, server, sound, report)
         elif options.films:
             films(app, server, sound, report)
+        elif options.panel:
+            panel(app, desktop, server, sound, report)
         elif server:
             chats(app, desktop, server, report)
         else:

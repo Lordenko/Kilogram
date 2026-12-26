@@ -93,15 +93,7 @@ class StickerFace extends StatelessWidget {
   Widget _face() {
     final int id = message.id;
     if (stickers.frameOf(id) case final StickerFrame frame) {
-      return RepaintBoundary(
-        child: FittedBox(
-          child: SizedBox(
-            width: frame.width.toDouble(),
-            height: frame.height.toDouble(),
-            child: Texture(textureId: frame.texture),
-          ),
-        ),
-      );
+      return StickerFrameView(frame: frame);
     }
     final ui.Image? image =
         pictures[(id, PictureSize.small)] ?? pictures[(id, PictureSize.tiny)];
@@ -109,6 +101,24 @@ class StickerFace extends StatelessWidget {
         ? _Words(message: message, trouble: stickers.troubleOf(id))
         : RawImage(image: image, filterQuality: FilterQuality.medium);
   }
+}
+
+/// Кадр стікера, який рухається.
+class StickerFrameView extends StatelessWidget {
+  const StickerFrameView({required this.frame, super.key});
+
+  final StickerFrame frame;
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: FittedBox(
+      child: SizedBox(
+        width: frame.width.toDouble(),
+        height: frame.height.toDouble(),
+        child: Texture(textureId: frame.texture),
+      ),
+    ),
+  );
 }
 
 /// Доки стікера немає — його емодзі; без FFmpeg відеостікера не буде, і про це сказано.

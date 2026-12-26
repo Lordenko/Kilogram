@@ -14,11 +14,17 @@ enum FilmUse {
   /// Саме, без звуку, по колу.
   gif,
 
+  /// Так само, але в панелі: лише та GIF, на яку вказують.
+  peek,
+
   /// У бульбашці, зі звуком; дограло — знову обкладинка.
   round,
 
   /// На все вікно; дограло — лишається останній кадр.
   viewer,
+
+  /// Маленьким поверх чатів: грає далі, коли людина пішла в інший чат.
+  small,
 
   /// Одноразове: останній кадр треба ще й замалювати (інваріант 15).
   once,
@@ -39,7 +45,7 @@ class Film {
   Film._(
     this.chat,
     this._id,
-    this.use,
+    this._use,
     this._side,
     FilmTake take, {
     required this._loops,
@@ -47,7 +53,7 @@ class Film {
        _take = take.take;
 
   final int chat;
-  final FilmUse use;
+  FilmUse _use;
   final int _side;
   final int _place;
 
@@ -69,7 +75,12 @@ class Film {
   /// Уже прибрали: кадр зникне разом із цим.
   Future<void>? _hidden;
 
+  /// Звідки воно: лише в маленького, щоб було що розгорнути знову.
+  Message? _source;
+
   int get id => _id;
+  FilmUse get use => _use;
+  Message? get source => _source;
 
   /// Його вже немає, з якої б причини не було.
   bool get isGone => _hidden != null;
@@ -84,7 +95,10 @@ class Film {
   /// Іде чи ось-ось піде.
   bool get isOn => _state == FilmState.waiting || _state == FilmState.playing;
 
-  bool get _loud => use != FilmUse.gif;
+  bool get _loud => use != FilmUse.gif && use != FilmUse.peek;
+
+  /// Людина має де змінити гучність і швидкість.
+  bool get _isTuned => use == FilmUse.viewer || use == FilmUse.small;
 }
 
 /// Усі відео на екрані. Зі звуком — одне: інше ядро спинило б однаково. Пікселів тут немає: їх
@@ -125,6 +139,16 @@ class Films extends ChangeNotifier {
   double _scale = 1;
   bool _disposed = false;
 
+  /// Гучність, у відсотках, і швидкість: одні на всі відео, які людина відкриває.
+  int _volume = 100;
+
+  /// До якої вернеться вимкнений звук.
+  int _loudness = 100;
+  VoiceSpeed _speed = VoiceSpeed.usual;
+
+  int get volume => _volume;
+  VoiceSpeed get speed => _speed;
+
   /// Місце змінилось; решту каже сам [Films].
   Listenable get clock => _clock;
 
@@ -134,6 +158,10 @@ class Films extends ChangeNotifier {
 
   /// Те, що зі звуком: воно на екрані саме одне.
   Film? get loud => _films.where((Film film) => film._loud).firstOrNull;
+
+  /// Маленьке поверх чатів.
+  Film? get small =>
+      _films.where((Film film) => film.use == FilmUse.small).firstOrNull;
 
   /// Місце, мілісекунд від початку.
   int positionOf(Film film) =>
@@ -152,7 +180,12 @@ class Films extends ChangeNotifier {
     bool loops = false,
   }) {
     // Те саме чи інше: одне зі звуком уже було.
-    _stopAll((Film film) => film._loud || film.chat == chat && film._id == id);
+    _stopAll(
+      (Film film) =>
+          film._loud ||
+          film.use == FilmUse.peek ||
+          film.chat == chat && film._id == id,
+    );
     if (_troubles[(chat, id)] == PlayTrouble.off) {
       // Чекала на натиск, і ось він: у чаті її далі гратимуть із забраного.
       _troubles.remove((chat, id));
@@ -172,8 +205,10 @@ class Films extends ChangeNotifier {
       chat,
       id,
       from: 0,
-      loud: use != FilmUse.gif,
+      loud: use != FilmUse.gif && use != FilmUse.peek,
       side: pixels,
+      speed: use == FilmUse.viewer && !loops ? _speed : VoiceSpeed.usual,
+      volume: use == FilmUse.viewer ? _volume : 100,
     );
     if (take == null) {
       return null;
@@ -182,6 +217,60 @@ class Films extends ChangeNotifier {
     _films.add(film);
     _changed();
     return film;
+  }
+
+  /// GIF панелі, на яку вказують; `null` — ні на яку. Місце для неї — те, що лишає звук.
+  void peek(int? id) {
+    _stopAll((Film film) => film.use == FilmUse.peek && film._id != id);
+    if (id != null &&
+        loud == null &&
+        of(libraryChat, id) == null &&
+        !_troubles.containsKey((libraryChat, id))) {
+      _start(libraryChat, id, FilmUse.peek, gifSide, loops: true);
+    }
+  }
+
+  /// Згорнути відео з усього вікна в маленьке: воно грає далі, хоч би який чат відкрили.
+  void shrink(Film film, Message source) {
+    film
+      .._use = FilmUse.small
+      .._source = source;
+    _changed();
+  }
+
+  /// Назад на все вікно.
+  void enlarge(Film film) {
+    film
+      .._use = FilmUse.viewer
+      .._source = null;
+    _changed();
+  }
+
+  /// Змінити гучність: ядро починає з того самого місця, тож тягнуть повзунок — лише коли відпустили.
+  void setVolume(int volume) {
+    if (volume > 0) {
+      _loudness = volume;
+    }
+    _volume = volume;
+    _retune();
+  }
+
+  /// Вимкнути звук чи вернути таким, яким він був.
+  void toggleSound() => setVolume(_volume == 0 ? _loudness : 0);
+
+  /// Наступна швидкість по колу.
+  void speedUp() {
+    _speed = VoiceSpeed.values[(_speed.index + 1) % VoiceSpeed.values.length];
+    _retune();
+  }
+
+  void _retune() {
+    for (final Film film in _films.toList()) {
+      if (film._isTuned && film.isOn) {
+        _again(film, positionOf(film));
+      }
+    }
+    notifyListeners();
   }
 
   void toggle(Film film) {
@@ -224,6 +313,8 @@ class Films extends ChangeNotifier {
       from: from,
       loud: film._loud,
       side: film._side,
+      speed: film._isTuned && !film._loops ? _speed : VoiceSpeed.usual,
+      volume: film._isTuned ? _volume : 100,
       instead: film._take,
     );
     if (take == null || take.place != film._place) {
@@ -291,7 +382,10 @@ class Films extends ChangeNotifier {
         FilmUse.gif => film.chat != chat || !wanted.containsKey(film._id),
         // Спинити його можна лише там, де він є.
         FilmUse.round => film.chat != chat || !seen.contains(film._id),
-        FilmUse.viewer || FilmUse.once => false,
+        FilmUse.peek ||
+        FilmUse.viewer ||
+        FilmUse.small ||
+        FilmUse.once => false,
       },
     );
     _troubles.removeWhere(
@@ -299,7 +393,8 @@ class Films extends ChangeNotifier {
           !why.isFinal && (film.$1 != chat || !wanted.containsKey(film.$2)),
     );
     for (final int id in wanted.keys) {
-      if (_films.where((Film film) => !film._loud).length >= _gifs) {
+      if (_films.where((Film film) => film.use == FilmUse.gif).length >=
+          _gifs) {
         return;
       }
       if (of(chat, id) == null && !_troubles.containsKey((chat, id))) {
@@ -311,8 +406,18 @@ class Films extends ChangeNotifier {
   /// Довша сторона анімації в чаті.
   static const double gifSide = 360;
 
-  /// Чат закрито чи його не видно.
-  void leave() => _stopAll((Film film) => film.use != FilmUse.once);
+  /// Чат закрито чи його не видно. З [keepsSmall] маленьке лишається: його видно й над іншим чатом.
+  void leave({bool keepsSmall = false}) => _stopAll(
+    (Film film) => switch (film.use) {
+      FilmUse.once => false,
+      FilmUse.small => !keepsSmall,
+      _ => true,
+    },
+  );
+
+  /// Про стерте в чаті [chat] ядро більше не скаже: показувати далі не можна.
+  void forget(int chat) =>
+      _stopAll((Film film) => film.use == FilmUse.small && film.chat == chat);
 
   /// Людина записує голосове: динаміки поруч із мікрофоном записались би теж.
   void hush() => _stopAll((Film film) => film._loud);
@@ -385,7 +490,7 @@ class Films extends ChangeNotifier {
   void _over(Film film, PlayTrouble? trouble) {
     if (trouble != null) {
       unawaited(stop(film));
-      if (film.use == FilmUse.gif) {
+      if (!film._loud) {
         // Її ніхто не просив: обкладинка з «грати» каже досить, а чому — скаже шар на все вікно. З
         // вимкненим автозавантаженням так само: натиск забере й обкладинку, й саму анімацію.
         _troubles[(film.chat, film._id)] = trouble;
@@ -401,7 +506,11 @@ class Films extends ChangeNotifier {
     switch (film.use) {
       case FilmUse.round:
         unawaited(stop(film));
-      case FilmUse.gif || FilmUse.viewer || FilmUse.once:
+      case FilmUse.gif ||
+          FilmUse.peek ||
+          FilmUse.viewer ||
+          FilmUse.small ||
+          FilmUse.once:
         film
           .._at = film._length
           .._state = FilmState.over;

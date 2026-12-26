@@ -11,6 +11,7 @@ import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/film_view.dart';
 import 'package:kilogram/src/screens/once_view.dart';
 import 'package:kilogram/src/widgets/screen_body.dart';
+import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
 
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
@@ -50,6 +51,8 @@ class _Core extends FakeCoreClient {
     required bool loud,
     required int side,
     bool tapped = false,
+    VoiceSpeed speed = VoiceSpeed.usual,
+    int volume = 100,
     int? instead,
   }) {
     final int place =
@@ -64,6 +67,8 @@ class _Core extends FakeCoreClient {
     shown[++take] = place;
     commands.add(
       'film $id $from $side${loud ? ' loud' : ''}'
+      '${speed == VoiceSpeed.usual ? '' : ' ×${speed.times}'}'
+      '${volume == 100 ? '' : ' $volume%'}'
       '${instead == null ? '' : ' instead'}',
     );
     return (take: take, place: place);
@@ -263,7 +268,7 @@ void main() {
       expect(find.text('1:05'), findsOneWidget);
       await _tap(tester, find.byType(FilmFace));
       expect(core.said(), <String>['film 1 0 1280 loud']);
-      expect(find.byType(FilmLayer), findsOneWidget);
+      expect(find.byType(FilmStage), findsOneWidget);
       expect(find.byType(Texture), findsNothing);
       await _emit(tester, core, _shown(1));
       expect(frames, <String>['show 0']);
@@ -284,7 +289,7 @@ void main() {
       // Канал той самий: показувати його вдруге нема чого.
       expect(frames, <String>['show 0']);
 
-      await tester.tapAt(tester.getCenter(find.byType(Slider)));
+      await tester.tapAt(tester.getCenter(find.byType(Slider).first));
       await tester.pump();
       expect(core.said().single, startsWith('film 1 325'));
 
@@ -292,7 +297,7 @@ void main() {
       expect(core.said(), <String>['stop']);
       expect(frames, <String>['show 0', 'hide 0']);
       expect(find.byType(Texture), findsNothing);
-      expect(find.byType(FilmLayer), findsNothing);
+      expect(find.byType(FilmStage), findsNothing);
     });
 
     testWidgets('that plays keeps the profile open, and only while it plays', (
@@ -402,7 +407,7 @@ void main() {
       expect(core.said(), <String>['stop']);
       expect(frames, isEmpty);
       // Причина видна й там, і в чаті: шар закриває його цілком.
-      final Finder layer = find.byType(FilmLayer);
+      final Finder layer = find.byType(WindowLayer);
       final Finder why = find.descendant(
         of: layer,
         matching: find.text(_l10n.playFailedNoDecoder),
@@ -525,7 +530,7 @@ void main() {
     expect(find.text('1:05 ●'), findsOneWidget);
     await _tap(tester, find.byType(RoundFace));
     expect(core.said(), <String>['film 1 0 240 loud']);
-    expect(find.byType(FilmLayer), findsNothing);
+    expect(find.byType(FilmStage), findsNothing);
     await _emit(tester, core, _shown(1));
     expect(find.byType(Texture), findsOneWidget);
     core.at = 1000;

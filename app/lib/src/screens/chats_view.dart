@@ -4,6 +4,7 @@ import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../chats/faces.dart';
 import '../chats/forwarding.dart';
+import '../chats/library.dart';
 import '../chats/search.dart';
 import '../chats/topics.dart';
 import '../core/core_client.dart';
@@ -24,6 +25,7 @@ import 'chat_sheets.dart';
 import 'chat_texts.dart';
 import 'chat_view.dart';
 import 'devices_view.dart';
+import 'film_window.dart';
 import 'folder_places.dart';
 import 'main_menu.dart';
 import 'once_view.dart';
@@ -173,23 +175,32 @@ class _ChatsViewState extends State<ChatsView> {
   }
 
   @override
-  Widget build(BuildContext context) => FaceScope(
-    faces: widget.chats.faces,
-    child: Scaffold(
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: Listenable.merge(<Listenable>[
-            widget.chats,
-            widget.safety,
-          ]),
-          builder: (BuildContext context, Widget? child) => LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints box) =>
-                _panes(context, box.biggest),
+  Widget build(BuildContext context) {
+    widget.chats.library.look(
+      scale: MediaQuery.devicePixelRatioOf(context),
+      calm: MediaQuery.disableAnimationsOf(context),
+    );
+    return FaceScope(
+      faces: widget.chats.faces,
+      child: LibraryScope(
+        library: widget.chats.library,
+        child: Scaffold(
+          body: SafeArea(
+            child: ListenableBuilder(
+              listenable: Listenable.merge(<Listenable>[
+                widget.chats,
+                widget.safety,
+              ]),
+              builder: (BuildContext context, Widget? child) => LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints box) =>
+                    _panes(context, box.biggest),
+              ),
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _panes(BuildContext context, Size size) {
     final Look look = Look.of(context);
@@ -238,6 +249,10 @@ class _ChatsViewState extends State<ChatsView> {
                     _shown(chat, visible: !needsList),
                   ],
                 ),
+        ),
+        Positioned.fill(
+          key: const ValueKey<String>('film'),
+          child: FilmWindow(chats: widget.chats),
         ),
         // Поверх обох частин: фото займає все вікно.
         if (open != null)

@@ -12,6 +12,7 @@ import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../screens/chat_texts.dart';
 import 'scene.dart';
+import 'veil.dart';
 
 /// Фото від краю до краю, підпис під ним.
 BubbleContent photoContent(BuildContext context, MessageScene scene) {
@@ -21,8 +22,7 @@ BubbleContent photoContent(BuildContext context, MessageScene scene) {
     // Кнопки тут — для миші й зчитувача екрана: за Tab довелося б обходити кожне повідомлення.
     block: ExcludeFocus(
       child: PhotoBox(
-        id: scene.message.id,
-        media: media,
+        message: scene.message,
         minWidth: caption.isEmpty ? 0 : captionMin,
         pictures: scene.pictures,
         moving: scene.moving,
@@ -108,8 +108,7 @@ class MessagePicture extends StatelessWidget {
 /// Фото в бульбашці.
 class PhotoBox extends StatelessWidget {
   const PhotoBox({
-    required this.id,
-    required this.media,
+    required this.message,
     required this.pictures,
     required this.moving,
     required this.commands,
@@ -117,8 +116,7 @@ class PhotoBox extends StatelessWidget {
     super.key,
   });
 
-  final int id;
-  final Media media;
+  final Message message;
 
   /// Вужче фото лишає поля по боках.
   final double minWidth;
@@ -128,14 +126,14 @@ class PhotoBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ({double width, double ratio}) place = photoPlace(media);
+    final ({double width, double ratio}) place = photoPlace(message.file!);
     final double width = math.max(place.width, minWidth);
     return SizedBox(
       width: width,
       child: AspectRatio(
         aspectRatio: width * place.ratio / place.width,
         child: PhotoFace(
-          id: id,
+          message: message,
           pictures: pictures,
           moving: moving,
           commands: commands,
@@ -148,7 +146,7 @@ class PhotoBox extends StatelessWidget {
 /// Саме фото, яким би не було місце під нього: картинка, поступ, «ще раз».
 class PhotoFace extends StatelessWidget {
   const PhotoFace({
-    required this.id,
+    required this.message,
     required this.pictures,
     required this.moving,
     required this.commands,
@@ -156,19 +154,24 @@ class PhotoFace extends StatelessWidget {
     super.key,
   });
 
-  final int id;
+  final Message message;
   final Pictures pictures;
   final FileMoving? moving;
   final MediaCommands commands;
   final BoxFit fit;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: pictures,
-    builder: (BuildContext context, _) => _photo(context),
+  Widget build(BuildContext context) => SpoilerVeil(
+    message: message,
+    pictures: pictures,
+    child: ListenableBuilder(
+      listenable: pictures,
+      builder: (BuildContext context, _) => _photo(context),
+    ),
   );
 
   Widget _photo(BuildContext context) {
+    final int id = message.id;
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Color back = Look.of(context).color(ColorRole.windowBgOver);
     final FileTrouble? trouble = pictures[(id, PictureSize.small)] == null

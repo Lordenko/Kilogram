@@ -29,6 +29,7 @@ class _Core extends FakeCoreClient {
 
   final List<String> commands = <String>[];
   final List<Mark> marks = <Mark>[];
+  List<PickedLook> looks = const <PickedLook>[];
 
   @override
   final HeardTalk talk = HeardTalk();
@@ -68,6 +69,7 @@ class _Core extends FakeCoreClient {
     int topic = 0,
     int reply = 0,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   }) {
     commands.add('text $text');
     return true;
@@ -119,17 +121,25 @@ class _Core extends FakeCoreClient {
     int chat,
     String text, {
     int reply = 0,
-    List<int> photos = const <int>[],
+    List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
+    bool hd = false,
+    bool quiet = false,
   }) {
+    this.looks = looks;
+    final List<int> photos = <int>[
+      for (final PickedLook look in looks)
+        if (look.photo) look.place,
+    ];
     final String what = switch (photos) {
       [] => 'file',
       [0] => 'photo',
       _ => 'photos $photos',
     };
     commands.add(
-      '$what $reply $text${once == null ? '' : ' once ${once.seconds}'}',
+      '$what $reply $text${once == null ? '' : ' once ${once.seconds}'}'
+      '${hd ? ' hd' : ''}${quiet ? ' quiet' : ''}',
     );
     this.marks
       ..clear()
@@ -1308,6 +1318,46 @@ void main() {
       expect(core.take(), <String>['photos [0, 2] 0 look']);
       await _emit(tester, core, const FileMoved(_chat, 0));
       expect(find.text(_l10n.attachCount(3)), findsNothing);
+    });
+
+    testWidgets('each of several has its own caption and look', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await several(tester);
+      await _emit(tester, core, PickedPicture(_pixels(30, 20)));
+      await _emit(tester, core, PickedPicture(_pixels(31, 20), place: 2));
+      await _decoded(tester, _image(31));
+      expect(find.text(_l10n.attachCaptionHint), findsOneWidget);
+      Finder tile(int number) => find.bySemanticsLabel(
+        '${_l10n.attachCaptionOf(number)}, file ${number - 1}',
+      );
+      Finder caption(int number) => find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is MessageField &&
+            widget.label == _l10n.attachCaptionOf(number),
+      );
+      await _tap(tester, tile(3));
+      await tester.enterText(
+        find.descendant(of: caption(3), matching: find.byType(EditableText)),
+        'third',
+      );
+      await tester.pump();
+      await _tap(tester, chip(_l10n.attachSpoilerOf(3)));
+      // Файла, який піде файлом, під спойлер не сховаєш.
+      await _tap(tester, tile(2));
+      expect(chip(_l10n.attachSpoilerOf(2)), findsNothing);
+      expect(caption(3), findsNothing);
+      await _tap(tester, tile(2));
+      await _tap(tester, chip(_l10n.attachHd));
+      await _type(tester, 'all');
+      await _enter(tester);
+      expect(core.take(), <String>['photos [0, 2] 0 all hd']);
+      expect(
+        <(String, bool)>[
+          for (final PickedLook look in core.looks) (look.text, look.spoiler),
+        ],
+        <(String, bool)>[('', false), ('', false), ('third', true)],
+      );
     });
 
     testWidgets('several can all go as files', (WidgetTester tester) async {

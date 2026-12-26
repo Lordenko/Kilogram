@@ -12,7 +12,9 @@ use kg_ipc::{
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
-use crate::{calls, chats, designs, duty, films, guard, moving, play, screens, system, talk, warm};
+use crate::{
+    calls, chats, designs, duty, films, guard, moving, panel, play, screens, system, talk, warm,
+};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -193,6 +195,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     design_checked: None,
     design_not_picked: None,
     lock_look: None,
+    panel: None,
     note: None,
 };
 
@@ -274,6 +277,7 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Talk(news) => event.talk = Some(talk::info(news)),
         ToUi::Warm(news) => event.warm = Some(warm::info(news)),
         ToUi::Duty(news) => event.duty = Some(duty::info(news)),
+        ToUi::Panel(news) => event.panel = Some(panel::info(news)),
         ToUi::Gone { chat, ids } => {
             moving::gone(chat, &ids);
             event.gone = Some(GoneInfo { chat, ids });

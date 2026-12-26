@@ -6,12 +6,14 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api.dart' as rust;
 import '../rust/api/duty.dart' as rust show DutyInfo;
+import '../rust/api/panel.dart' as rust show PanelInfo;
 import '../rust/api/talk.dart' as rust show TalkInfo, showChats;
 import '../rust/api/warm.dart'
     as rust
     show RoomInfo, SpotInfo, WarmInfo, standAt;
 import '../rust/frb_generated.dart';
 import 'bridge_duty.dart';
+import 'bridge_panel.dart';
 import 'bridge_talk.dart';
 import 'core_client.dart';
 
@@ -111,6 +113,9 @@ class BridgeCoreClient implements CoreClient {
   DutyClient get duty => const BridgeDuty();
 
   @override
+  PanelClient get panel => const BridgePanel();
+
+  @override
   void showChats({
     required int first,
     required int count,
@@ -142,12 +147,14 @@ class BridgeCoreClient implements CoreClient {
     int topic = 0,
     int reply = 0,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   }) => rust.sendText(
     chat: chat,
     topic: topic,
     reply: reply,
     text: text,
     marks: marksTo(marks),
+    quiet: quiet,
   );
 
   @override
@@ -231,22 +238,37 @@ class BridgeCoreClient implements CoreClient {
     int chat,
     String text, {
     int reply = 0,
-    List<int> photos = const <int>[],
+    List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
+    bool hd = false,
+    bool quiet = false,
   }) => rust.sendPicked(
     chat: chat,
     reply: reply,
     text: text,
     marks: marksTo(marks),
-    photos: photos,
-    once: switch (once) {
-      null => null,
-      OnceLimit.view => rust.OnceLimit.view,
-      OnceLimit.three => rust.OnceLimit.three,
-      OnceLimit.ten => rust.OnceLimit.ten,
-      OnceLimit.thirty => rust.OnceLimit.thirty,
-    },
+    looks: <rust.PickedLook>[
+      for (final PickedLook look in looks)
+        rust.PickedLook(
+          place: look.place,
+          photo: look.photo,
+          spoiler: look.spoiler,
+          text: look.text,
+          marks: marksTo(look.marks),
+        ),
+    ],
+    how: rust.PickedHow(
+      hd: hd,
+      quiet: quiet,
+      once: switch (once) {
+        null => null,
+        OnceLimit.view => rust.OnceLimit.view,
+        OnceLimit.three => rust.OnceLimit.three,
+        OnceLimit.ten => rust.OnceLimit.ten,
+        OnceLimit.thirty => rust.OnceLimit.thirty,
+      },
+    ),
   );
 
   @override
@@ -301,14 +323,20 @@ class BridgeCoreClient implements CoreClient {
     required bool loud,
     required int side,
     bool tapped = false,
+    VoiceSpeed speed = VoiceSpeed.usual,
+    int volume = 100,
     int? instead,
   }) => switch (rust.playFilm(
     chat: chat,
     id: id,
-    from: from,
-    loud: loud,
-    side: side,
-    tapped: tapped,
+    how: rust.FilmHow(
+      from: from,
+      loud: loud,
+      side: side,
+      tapped: tapped,
+      speed: _speedTo(speed),
+      volume: volume,
+    ),
     instead: instead,
   )) {
     final rust.FilmTake film => (take: film.take, place: film.place),
@@ -330,16 +358,7 @@ class BridgeCoreClient implements CoreClient {
     int id, {
     required int from,
     required VoiceSpeed speed,
-  }) => rust.playVoice(
-    chat: chat,
-    id: id,
-    from: from,
-    speed: switch (speed) {
-      VoiceSpeed.usual => rust.VoiceSpeed.usual,
-      VoiceSpeed.fast => rust.VoiceSpeed.fast,
-      VoiceSpeed.twice => rust.VoiceSpeed.double,
-    },
-  );
+  }) => rust.playVoice(chat: chat, id: id, from: from, speed: _speedTo(speed));
 
   @override
   void stopVoice() => rust.stopVoice();
@@ -700,6 +719,11 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       return DutyChanged(news);
     }
   }
+  if (message.panel case final rust.PanelInfo info) {
+    if (panelNews(info) case final PanelNews news) {
+      return PanelChanged(news);
+    }
+  }
   if (message.secretReady case final rust.SecretReadyInfo info) {
     return SecretReady(from: info.with_, chat: info.chat);
   }
@@ -766,7 +790,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
             info.id,
             width: info.width,
             height: info.height,
-            kind: _mediaKind(info.kind),
+            kind: mediaKindFrom(info.kind),
             length: Duration(seconds: info.length),
             left: switch (info.seconds) {
               final int seconds => Duration(seconds: seconds),
@@ -1006,8 +1030,9 @@ Media _media(rust.MediaInfo info) => Media(
   size: info.size,
   picture: info.picture,
   save: info.save,
-  tiny: _pixels(info.tinyWidth, info.tinyHeight, info.tiny),
-  kind: _mediaKind(info.kind),
+  spoiler: info.spoiler,
+  tiny: pixelsFrom(info.tinyWidth, info.tinyHeight, info.tiny),
+  kind: mediaKindFrom(info.kind),
   voice: switch (info.voice) {
     final rust.VoiceInfo voice => Voice(
       seconds: voice.seconds,
@@ -1025,7 +1050,7 @@ Media _media(rust.MediaInfo info) => Media(
   },
 );
 
-MediaKind _mediaKind(rust.MediaKind kind) => switch (kind) {
+MediaKind mediaKindFrom(rust.MediaKind kind) => switch (kind) {
   rust.MediaKind.file => MediaKind.file,
   rust.MediaKind.picture => MediaKind.picture,
   rust.MediaKind.sticker => MediaKind.sticker,
@@ -1035,6 +1060,12 @@ MediaKind _mediaKind(rust.MediaKind kind) => switch (kind) {
   rust.MediaKind.video => MediaKind.video,
   rust.MediaKind.round => MediaKind.round,
   rust.MediaKind.gif => MediaKind.gif,
+};
+
+rust.VoiceSpeed _speedTo(VoiceSpeed speed) => switch (speed) {
+  VoiceSpeed.usual => rust.VoiceSpeed.usual,
+  VoiceSpeed.fast => rust.VoiceSpeed.fast,
+  VoiceSpeed.twice => rust.VoiceSpeed.double,
 };
 
 /// Без причини ядро теж не каже «не вийшло», але назвати її людині треба.
@@ -1051,7 +1082,7 @@ PlayTrouble _playTrouble(rust.PlayTroubleWhy? why) => switch (why) {
 };
 
 /// `null` — картинки немає.
-Pixels? _pixels(int width, int height, Uint8List rgba) =>
+Pixels? pixelsFrom(int width, int height, Uint8List rgba) =>
     width == 0 || height == 0
     ? null
     : Pixels(width: width, height: height, rgba: rgba);
@@ -1070,7 +1101,7 @@ ReturnEvent? _returnEvent(rust.WarmInfo info) {
 }
 
 CoreEvent _picture(rust.PictureInfo info) {
-  final Pixels? pixels = _pixels(info.width, info.height, info.rgba);
+  final Pixels? pixels = pixelsFrom(info.width, info.height, info.rgba);
   return switch (info.of) {
     rust.PictureKind.picked => PickedPicture(pixels, place: info.id),
     rust.PictureKind.message when pixels != null => PictureArrived(
@@ -1088,7 +1119,7 @@ CoreEvent _picture(rust.PictureInfo info) {
 }
 
 CoreEvent _face(rust.FaceInfo info) =>
-    switch (_pixels(info.width, info.height, info.rgba)) {
+    switch (pixelsFrom(info.width, info.height, info.rgba)) {
       final Pixels pixels => FaceArrived(info.chat, info.photo, pixels),
       null => FaceFailed(
         info.chat,

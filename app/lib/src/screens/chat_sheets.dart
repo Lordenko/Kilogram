@@ -21,6 +21,7 @@ import 'chat_texts.dart';
 import 'duty_strips.dart';
 import 'later_sheet.dart';
 import 'poll_maker.dart';
+import 'stock_actions.dart';
 
 /// Ім'я так, як його пишуть усюди.
 String _public(String name) => '@$name';
@@ -53,6 +54,7 @@ class ChatSheets extends StatelessWidget {
       FactsSheet() => (l10n.dutyFacts, _facts(l10n)),
       LaterSheet() => (l10n.dutyLater, <Widget>[LaterList(chat: chat)]),
       DelaySheet() => (l10n.dutyDelay, <Widget>[DelayPicker(chat: chat)]),
+      KitSheet() => (l10n.stockSet, <Widget>[KitView(chat: chat)]),
       PollSheet() => (l10n.dutyPollNew, <Widget>[PollMaker(chat: chat)]),
       PollCloseSheet(:final int id) => (
         l10n.dutyPollClose,
