@@ -2,6 +2,7 @@
 
 use flutter_rust_bridge::frb;
 
+use super::act::{ChatActs, ReplySpot};
 use super::duty::{PollInfo, ReactionInfo, TrustKind};
 use super::{ChatKind, ChatRefusedWhy, ContentKind, DeliveryState, MessageInfo, send};
 use crate::marks::pack;
@@ -164,6 +165,14 @@ pub struct ChatMore {
     pub trust: TrustKind,
     /// Номер фото; 0 — немає.
     pub photo: i64,
+    /// Що з ним можна зробити.
+    pub acts: ChatActs,
+    /// Скільки згадок, яких ще не бачили.
+    pub mentions: u32,
+    /// Скільки реакцій на свої повідомлення, яких ще не бачили.
+    pub reactions: u32,
+    /// Скільки живуть нові повідомлення, секунд; 0 — завжди.
+    pub lives: u32,
 }
 
 /// Подробиці рядка списку чатів.
@@ -179,6 +188,10 @@ pub struct ChatRowMore {
     pub trust: TrustKind,
     /// Так само.
     pub photo: i64,
+    /// Що з ним можна зробити.
+    pub acts: ChatActs,
+    /// Папки, теги яких тут показати.
+    pub tags: Vec<i32>,
     /// Скільки разів тут згадали людину, а вона ще не бачила.
     pub mentions: u32,
     /// Скільки реакцій на її повідомлення вона ще не бачила.
@@ -349,8 +362,8 @@ pub struct DraftInfo {
     pub chat: i64,
     /// Тема; 0 — без теми.
     pub topic: i32,
-    /// На яке повідомлення відповідь; 0 — ні на яке.
-    pub reply: i64,
+    /// На що відповідь.
+    pub reply: ReplySpot,
     /// Текст; порожній — чернетки немає.
     pub text: String,
     /// Його оформлення.
@@ -614,19 +627,6 @@ pub fn order_folders(ids: Vec<i32>) -> bool {
     kg_ipc::Numbers::new(&ids).is_ok_and(|ids| folders(kg_ipc::FolderAsk::Order(ids)))
 }
 
-/// В архів чи з нього.
-#[frb(sync)]
-pub fn archive_chat(chat: i64, on: bool) {
-    arrange(kg_ipc::ChatAct::Archive { chat, on });
-}
-
-/// Закріпити чат у цьому списку чи відкріпити.
-#[frb(sync)]
-pub fn pin_chat(place: ChatPlace, chat: i64, on: bool) {
-    let view = view(place);
-    arrange(kg_ipc::ChatAct::Pin { view, chat, on });
-}
-
 /// Усі закріплені чати списку, від верхнього. `false` — їх забагато.
 #[frb(sync)]
 pub fn order_pinned_chats(place: ChatPlace, chats: Vec<i64>) -> bool {
@@ -665,11 +665,7 @@ pub fn unpin_all(chat: i64) {
 /// Переслати повідомлення одного чату. `false` — їх забагато.
 #[frb(sync)]
 pub fn forward_messages(from: i64, to: i64, topic: i32, ids: Vec<i64>, look: ForwardLook) -> bool {
-    let bare = match look {
-        ForwardLook::Whole => kg_ipc::Bare::Whole,
-        ForwardLook::NoAuthor => kg_ipc::Bare::Author,
-        ForwardLook::NoCaption => kg_ipc::Bare::Caption,
-    };
+    let bare = bare(look);
     let ids = kg_ipc::Numbers::pack(&ids);
     kg_ipc::Numbers::new(&ids).is_ok_and(|ids| {
         talk(kg_ipc::TalkAsk::Forward {
@@ -684,11 +680,17 @@ pub fn forward_messages(from: i64, to: i64, topic: i32, ids: Vec<i64>, look: For
 
 /// Набране й не надіслане; порожній текст — стерте. `false` — задовгий.
 #[frb(sync)]
-pub fn save_draft(chat: i64, topic: i32, reply: i64, text: String, marks: Vec<MarkInfo>) -> bool {
+pub fn save_draft(
+    chat: i64,
+    topic: i32,
+    reply: ReplySpot,
+    text: String,
+    marks: Vec<MarkInfo>,
+) -> bool {
     talk(kg_ipc::TalkAsk::Draft {
         chat,
         topic,
-        reply,
+        reply: reply.into(),
         marks: &pack(&text, marks),
         text: &text,
     })
@@ -762,7 +764,15 @@ fn seek(ask: kg_ipc::SearchAsk<'_>) -> bool {
     talk(kg_ipc::TalkAsk::Search(ask))
 }
 
-fn view(place: ChatPlace) -> kg_ipc::ChatView {
+pub(crate) const fn bare(look: ForwardLook) -> kg_ipc::Bare {
+    match look {
+        ForwardLook::Whole => kg_ipc::Bare::Whole,
+        ForwardLook::NoAuthor => kg_ipc::Bare::Author,
+        ForwardLook::NoCaption => kg_ipc::Bare::Caption,
+    }
+}
+
+pub(crate) const fn view(place: ChatPlace) -> kg_ipc::ChatView {
     match place.kind {
         ChatPlaceKind::All => kg_ipc::ChatView::All,
         ChatPlaceKind::Main => kg_ipc::ChatView::Main,

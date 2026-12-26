@@ -2,7 +2,9 @@
 //! про те кажемо: правка такого тексту стерла б його оформлення.
 
 use grammers_tl_types::{enums, types};
+use kg_e2e::chat::{Span, Style};
 use kg_ipc::{Mark, MarkKind, pack, unpack};
+use kg_store::chats::Quote;
 
 /// Чи можна показати адресу так, як вона є: знаками напрямку письма одну видають за іншу.
 fn is_plain(url: &str) -> bool {
@@ -69,6 +71,94 @@ pub(super) fn said(
         .filter_map(|mark| entity(mark, &user))
         .collect();
     (!all.is_empty()).then_some(all)
+}
+
+/// Оформлення фрагмента, на який відповідають: решти видів сервер у цитаті не бере.
+pub(super) fn quoted(quote: &Quote) -> Option<Vec<enums::MessageEntity>> {
+    let kept = |mark: &Mark| {
+        matches!(
+            mark.kind,
+            MarkKind::Bold
+                | MarkKind::Italic
+                | MarkKind::Underline
+                | MarkKind::Strike
+                | MarkKind::Spoiler
+                | MarkKind::Emoji
+        )
+    };
+    let marks = unpack(&quote.text, &quote.marks).unwrap_or_default();
+    let marks = marks.into_iter().filter(kept);
+    let all: Vec<_> = marks.filter_map(|mark| entity(mark, &|_| None)).collect();
+    (!all.is_empty()).then_some(all)
+}
+
+/// Мітки тексту, який написав співрозмовник секретного чату: чужі межі й адреси — ті самі правила,
+/// що й для хмарного.
+pub(crate) fn overheard(text: &str, spans: Vec<Span>) -> Vec<u8> {
+    let marks = spans.into_iter().filter_map(|span| {
+        let mut mark = Mark::plain(
+            MarkKind::Bold,
+            u16::try_from(span.start).ok()?,
+            u16::try_from(span.len).ok()?,
+        );
+        mark.kind = match span.style {
+            Style::Bold => MarkKind::Bold,
+            Style::Italic => MarkKind::Italic,
+            Style::Underline => MarkKind::Underline,
+            Style::Strike => MarkKind::Strike,
+            Style::Spoiler => MarkKind::Spoiler,
+            Style::Code => MarkKind::Code,
+            Style::Pre(language) => {
+                mark.detail = language;
+                MarkKind::Pre
+            }
+            Style::Quote => MarkKind::Quote,
+            Style::Link(url) if is_plain(&url) => {
+                mark.detail = url;
+                MarkKind::Link
+            }
+            Style::Link(_) => return None,
+            Style::Emoji(number) => {
+                mark.number = number;
+                MarkKind::Emoji
+            }
+            Style::Mention => MarkKind::Mention,
+            Style::Hashtag => MarkKind::Hashtag,
+            Style::Command => MarkKind::Command,
+            Style::Url => MarkKind::Url,
+            Style::Email => MarkKind::Email,
+            Style::Phone => MarkKind::Phone,
+            Style::Cashtag => MarkKind::Cashtag,
+            Style::Card => MarkKind::Card,
+        };
+        Some(mark)
+    });
+    pack(text, marks.collect()).0
+}
+
+/// Навпаки: оформлення свого тексту для секретного чату. Людини й цитати його протокол не несе.
+pub(crate) fn whispered(text: &str, marks: &[u8]) -> Vec<Span> {
+    let marks = unpack(text, marks).unwrap_or_default().into_iter();
+    let span = |mark: Mark| {
+        let style = match mark.kind {
+            MarkKind::Bold => Style::Bold,
+            MarkKind::Italic => Style::Italic,
+            MarkKind::Underline => Style::Underline,
+            MarkKind::Strike => Style::Strike,
+            MarkKind::Spoiler => Style::Spoiler,
+            MarkKind::Code => Style::Code,
+            MarkKind::Pre => Style::Pre(mark.detail),
+            MarkKind::Link => Style::Link(mark.detail),
+            MarkKind::Emoji => Style::Emoji(mark.number),
+            _ => return None,
+        };
+        Some(Span {
+            style,
+            start: mark.start.into(),
+            len: mark.len.into(),
+        })
+    };
+    marks.filter_map(span).collect()
 }
 
 fn entity(

@@ -1,4 +1,3 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
@@ -21,11 +20,7 @@ void main() {
   });
   tearDown(() => controller.dispose());
 
-  Future<void> show(
-    WidgetTester tester, {
-    int maxLength = 20,
-    bool canMark = true,
-  }) async {
+  Future<void> show(WidgetTester tester, {int maxLength = 20}) async {
     final FocusNode focus = FocusNode();
     addTearDown(focus.dispose);
     await tester.pumpWidget(
@@ -36,7 +31,6 @@ void main() {
             focusNode: focus,
             label: 'x',
             maxLength: maxLength,
-            canMark: canMark,
             onChanged: () => changes++,
             onSubmitted: () {
               sent.add(controller.text);
@@ -231,46 +225,5 @@ void main() {
     expect(asked['enableSuggestions'], isFalse);
     expect(asked['enableIMEPersonalizedLearning'], isFalse);
     expect(asked['autofill'], isNull);
-  });
-
-  testWidgets('no spoiler is promised where only words are sent', (
-    WidgetTester tester,
-  ) async {
-    // У вузькому вікні меню ховає останні пункти під «ще».
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(2400, 900);
-    addTearDown(tester.view.reset);
-    for (final bool canMark in <bool>[true, false]) {
-      await show(tester, canMark: canMark);
-      controller.text = 'secret';
-      await tester.pump();
-      final EditableTextState field = tester.state(find.byType(EditableText));
-      field.widget.controller.selection = const TextSelection(
-        baseOffset: 0,
-        extentOffset: 6,
-      );
-      field.widget.focusNode.requestFocus();
-      await tester.pump();
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await chord(
-        tester,
-        LogicalKeyboardKey.shiftLeft,
-        LogicalKeyboardKey.keyP,
-      );
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      expect(controller.value.marks.length, canMark ? 1 : 0);
-      await tester.tapAt(
-        tester.getTopLeft(find.byType(EditableText)) + const Offset(12, 8),
-        buttons: kSecondaryMouseButton,
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Copy'), findsOneWidget);
-      expect(
-        find.text(l10n.talkSpoiler),
-        canMark ? findsOneWidget : findsNothing,
-      );
-      field.hideToolbar();
-      await tester.pumpAndSettle();
-    }
   });
 }

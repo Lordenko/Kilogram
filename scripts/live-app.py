@@ -16,6 +16,7 @@
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
     python3 scripts/live-app.py target/live-app --media    # стікери, альбом, голосові; потрібні ffmpeg і PipeWire
     python3 scripts/live-app.py target/live-app --films    # GIF, відео, кружечок, одноразове відео; те саме
+    python3 scripts/live-app.py target/live-app --acts     # цитата мишею, вибір, пересилання, звук, видалення
     python3 scripts/live-app.py target/live-app --panel    # стікери, буфер, перетягування, перегляд; те саме й GTK 3
     python3 scripts/live-app.py target/live-app --looks    # «у мережі», тема, шпалери, риска, видалене
 
@@ -63,9 +64,11 @@ NEWS = -1_000_000_000_004
 LIAR = -1_000_000_000_003
 # Група з темами.
 CLUB = -1_000_000_000_050
+# Код кнопки з `linux/input-event-codes.h`.
+RIGHT_BUTTON = 273
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
     "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "left": 113, "right": 114, "menu": 135, "esc": 9,
-    "d": 40, "v": 55, "pageup": 112}
+    "c": 54, "d": 40, "v": 55, "pageup": 112}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопки QR-коду, проксі,
 # блокування, безпеки й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
 LOCK, SECURITY, NOTE_FIELD = 3, 4, 5
@@ -118,6 +121,7 @@ class Desktop:
                     return i
         found = wait("вкладений Hyprland", started)
         self.instance, self.pid, self.display = found["instance"], found["pid"], found["wl_socket"]
+        self.pointer = None
         time.sleep(1)
         try:
             # Кадри прихованого вікна зупиняє зовнішній композитор, а віртуальний екран малює сам.
@@ -133,6 +137,11 @@ class Desktop:
 
     def dispatch(self, call):
         dispatch(call, instance=self.instance)
+
+    @property
+    def mouse(self):
+        self.pointer = self.pointer or Mouse(self)
+        return self.pointer
 
     def lock_screen(self):
         """Блокує екран лише цього композитора.
@@ -359,6 +368,30 @@ class App:
         pause(0.2)
         self.keys(*tabs, mods=mods)
         pause(0.3)
+
+    def point(self, x, y):
+        """Веде вказівник: від лівого верхнього кута вікна, у логічних пікселях."""
+        mouse, (left, top) = self.desktop.mouse, self.window["at"]
+        mouse.to((left + x - mouse.left) * mouse.scale, (top + y - mouse.top) * mouse.scale)
+
+    def click(self, x, y, code=272):
+        self.point(x, y)
+        self.desktop.mouse.button(True, code)
+        self.desktop.mouse.button(False, code)
+        pause(0.4)
+
+    def choose(self, x, y, item):
+        """Меню правою кнопкою і пункт у ньому, від нуля: меню відкривається під вказівником."""
+        self.click(x, y, RIGHT_BUTTON)
+        self.click(x + 60, y + 18 + 24 * item)
+
+    def drag(self, start, end):
+        """Веде з натиснутою кнопкою."""
+        self.point(*start)
+        self.desktop.mouse.button(True)
+        self.point(*end)
+        self.desktop.mouse.button(False)
+        pause(0.4)
 
     def unlock(self):
         self.keys(*PASSWORD, "enter")
@@ -1005,6 +1038,88 @@ def secret(app, server, report):
     app.keys("enter")
     time.sleep(1)
     app.shot("s5-unlocked")
+
+
+def acts(app, desktop, server, report):
+    """Переслати десять у два чати, процитувати виділене мишею, вимкнути, очистити й видалити."""
+    for n in range(1, 11):
+        server.say(f"say 5 {n}. {NOTE} о шостій біля парку")
+    enter(app, server)
+    # Чат відкрився на рисці «непрочитані», і десяте не влізло: кругла кнопка веде в кінець.
+    app.click(886, 420)
+    while int(server.expect("read 5 ")) < 709:
+        pass
+    pause(1)
+    app.shot("a0-chat")
+    # Перше повідомлення — через меню «Вибрати», решта — натиском; рядок від рядка — 36 пікселів.
+    app.choose(490, 104, 5)
+    for n in range(1, 10):
+        app.click(490, 104 + 36 * n)
+    app.shot("a1-ten")
+    app.click(779, 28)
+    app.click(160, 118)
+    # Дві групи: над списком стоїть смуга пересилання.
+    app.click(180, 339)
+    app.click(180, 401)
+    app.shot("a2-where")
+    server.said("")
+    app.click(160, 118)
+    gone = [server.expect("forwarded 5 ").split() for _ in range(20)]
+    for chat in (LIAR, -6):
+        ids = [int(id) for id, to, _ in gone if to == f"{chat}/0"]
+        assert ids == list(range(700, 710)), f"у чат {chat} переслано не те: {ids}"
+    app.shot("a3-forwarded")
+    print("десять повідомлень — у двох чатах")
+    # «о шостій» у п'ятому повідомленні; зайвий пробіл у цитату не йде.
+    app.drag((461.5, 248), (519.5, 248))
+    app.shot("a4-words")
+    app.keys("c", mods="CTRL")
+    time.sleep(0.5)
+    copied = desktop.pasted("--no-newline")
+    assert copied.strip() == "о шостій", f"у буфері не виділене: {copied!r}"
+    app.click(490, 248, RIGHT_BUTTON)
+    app.shot("a5-menu")
+    app.keys("down", "enter")
+    pause(0.5)
+    app.keys("1", "enter")
+    said = server.expect("quoted ")
+    assert said == "5 704 18 о шостій", f"процитовано не те: {said}"
+    pause(0.5)
+    app.shot("a6-quoted")
+    print("виділене скопійовано й процитовано")
+    # Після відповіді Оля — другий рядок, під закріпленим.
+    app.choose(180, 192, 1)
+    app.shot("a7-mute")
+    app.click(320, 398)
+    assert server.expect("muted ") == f"5 {2**31 - 1}", "вимкнено не те"
+    app.choose(180, 192, 5)
+    app.shot("a8-clear")
+    app.click(496, 309)
+    assert server.expect("cleared ") == "5 false", "очищено не те"
+    server.expect("asked peek [5]")
+    pause(1)
+    app.shot("a9-cleared")
+    app.choose(180, 192, 6)
+    app.shot("b1-delete")
+    app.click(496, 309)
+    assert server.expect("dropped ") == "5 false", "видалено не те"
+    pause(1)
+    app.shot("b2-deleted")
+    print("чат вимкнено, очищено й видалено")
+    for _ in range(8):
+        server.say(f"say -6 {' '.join([NOTE] * 250)}")
+    pause(1)
+    app.click(180, 192)
+    pause(1)
+    app.drag((461.5, 248), (700, 300))
+    app.shot("b3-long")
+    assert app.leaks(), "пошук не бачить повідомлення в пам'яті ядра, поки воно на екрані"
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_screen()
+    app.shot("b4-locked")
+    report("ядро після блокування", app.leaks())
+    # Паніка блокує суворо, і з закритим вікном вийшло б і ядро: далі перевіряємо те, що лишається.
+    app.unlock()
 
 
 def design(app, desktop, server, report):
@@ -1663,7 +1778,7 @@ def panel(app, desktop, server, sound, report):
                                   "-pix_fmt yuv420p")
     server.say(f"kept saved {doc(0, 'video/mp4', 'gif:320x180:2', gif)}")
     enter(app, server)
-    mouse = Mouse(desktop)
+    mouse = desktop.mouse
 
     # Смайлик — праворуч у полі, над ним — вкладки, а під ними набори.
     mouse.click(1746, 993)
@@ -1958,6 +2073,7 @@ def main():
     parser.add_argument("--calls", action="store_true", help="дзвінок із рушієм target/calls; збірка розробника")
     parser.add_argument("--media", action="store_true", help="стікери, альбом і голосові; збірка розробника")
     parser.add_argument("--films", action="store_true", help="відео, кружечок і GIF; збірка розробника")
+    parser.add_argument("--acts", action="store_true", help="дії над повідомленнями й чатами; збірка розробника")
     parser.add_argument("--panel", action="store_true", help="стікери, вкладення й перегляд; збірка розробника")
     parser.add_argument("--looks", action="store_true", help="вигляд і рух чату; збірка розробника")
     options = parser.parse_args()
@@ -1980,7 +2096,7 @@ def main():
     begin = time.time()
     talks = options.chats or options.accounts or options.design or options.calls or options.notes
     heard = options.media or options.films or options.panel
-    talks = talks or heard or options.looks
+    talks = talks or heard or options.acts or options.looks
     server = Server(shots / "server.txt", options.calls) if talks else None
     desktop, app, room, notices, run, sound, more = Desktop(shots), None, None, None, None, None, {}
     if server:
@@ -2042,6 +2158,8 @@ def main():
             media(app, server, sound, report)
         elif options.films:
             films(app, server, sound, report)
+        elif options.acts:
+            acts(app, desktop, server, report)
         elif options.panel:
             panel(app, desktop, server, sound, report)
         elif options.looks:

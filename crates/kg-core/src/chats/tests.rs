@@ -12,6 +12,7 @@ use kg_ipc::TalkNews;
 use super::*;
 use crate::files::Label;
 
+mod acts;
 mod duty;
 mod held;
 mod scene;
@@ -226,6 +227,7 @@ fn row(chat: i64, id: i32) -> Row {
 
 fn dialog(chat: i64, top: i32, read_in: i32, unread: u32) -> Change {
     Change::Dialog(Dialog {
+        lives: 0,
         chat,
         top,
         read_in,
@@ -295,13 +297,14 @@ fn open(chat: i64, at: i64) -> Ask {
     Ask::Open {
         room: chat.into(),
         at,
+        peek: false,
     }
 }
 
 fn send(chat: i64, reply: i64, text: &str) -> Ask {
     Ask::Send {
         room: chat.into(),
-        reply,
+        reply: reply.into(),
         quiet: false,
         text: text.into(),
         marks: Vec::new(),
@@ -594,7 +597,7 @@ fn a_refused_letter_can_be_sent_again_or_removed() {
     assert!(matches!(answer.works.as_slice(), [Work::Send(out)] if out.random == 2));
     let answer = base.ask(Ask::Delete {
         chat: PERSON,
-        id,
+        ids: vec![id],
         for_all: false,
     });
     assert!(answer.works.contains(&Work::Cancel(2)));
@@ -635,7 +638,7 @@ fn what_is_not_allowed_never_reaches_the_server() {
         (
             Ask::Delete {
                 chat: CHANNEL,
-                id: 2,
+                ids: vec![2],
                 for_all: true,
             },
             forbidden,
@@ -643,7 +646,7 @@ fn what_is_not_allowed_never_reaches_the_server() {
         (
             Ask::Delete {
                 chat: CHANNEL,
-                id: 2,
+                ids: vec![2],
                 for_all: false,
             },
             forbidden,
@@ -651,7 +654,7 @@ fn what_is_not_allowed_never_reaches_the_server() {
         (
             Ask::Delete {
                 chat: PERSON,
-                id: 77,
+                ids: vec![77],
                 for_all: true,
             },
             Some(ChatRefusal::Gone),
@@ -659,7 +662,7 @@ fn what_is_not_allowed_never_reaches_the_server() {
         (
             Ask::Delete {
                 chat: PERSON,
-                id: i64::MAX,
+                ids: vec![i64::MAX],
                 for_all: true,
             },
             Some(ChatRefusal::Gone),
@@ -676,6 +679,7 @@ fn what_is_not_allowed_never_reaches_the_server() {
 #[test]
 fn what_can_be_done_with_a_message() {
     let header = |kind, chat, flags| Header {
+        lives: 0,
         chat,
         kind: ChatKind::code(kind),
         title: String::new(),
@@ -692,6 +696,7 @@ fn what_can_be_done_with_a_message() {
         face: 0,
     };
     let shown = |out, age, flags| Shown {
+        replacing: false,
         id: 3,
         date: NOW - age,
         sender: PERSON,
@@ -1160,7 +1165,8 @@ fn post(chat: i64, content: Content, text: &str) -> Ask {
     let envelope = Envelope {
         chat,
         topic: 0,
-        reply: 0,
+        reply: ReplyTo::default(),
+        edit: 0,
         text: text.into(),
         once: None,
         quiet: false,
@@ -1213,9 +1219,10 @@ fn picked_files_become_albums() {
         let (reply, text) = (7, "підпис".into());
         let answer = base.ask(Ask::Post {
             envelope: Envelope {
+                edit: 0,
                 chat: PERSON,
                 topic: 0,
-                reply,
+                reply: ReplyTo::from(reply),
                 text,
                 once: None,
                 quiet: false,
@@ -1348,6 +1355,7 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     // Набране раніше вже могло стати чернеткою: підписом до одноразового воно її стирає (S124).
     let chats = &mut base.db.chats(1, base.ring.as_ref());
     let typed = Draft {
+        quote: None,
         room: PERSON.into(),
         reply: 0,
         text: "підпис".into(),

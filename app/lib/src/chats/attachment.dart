@@ -226,7 +226,8 @@ class Attachment extends ChangeNotifier {
             _clear();
             return;
           }
-          _clear();
+          // Мовчки: між старим і новим вибором ніхто не мусить побачити, що не вибрано нічого.
+          _reset();
         }
         _files = <PickedFile>[..._files, PickedFile(event)];
       case PickedPicture(:final int place, :final Pixels? pixels):
@@ -260,11 +261,24 @@ class Attachment extends ChangeNotifier {
     notifyListeners();
   }
 
+  PickedLook _lookOf(PickedFile file) => PickedLook(
+    file.file.place,
+    photo: asPhoto && file._preview != null,
+    // Одноразове й так закрите, доки його не відкриють.
+    spoiler:
+        asPhoto &&
+        once == null &&
+        file._preview != null &&
+        _spoilers.contains(file.file.place),
+    text: file.caption.text,
+    marks: file.caption.marks,
+  );
+
   /// `false` — підпис задовгий: ядро нічого не отримало, і файли досі вибрано.
   bool send(
     int chat,
     String text, {
-    required int reply,
+    required ReplySpot reply,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
   }) {
@@ -272,25 +286,26 @@ class Attachment extends ChangeNotifier {
       chat,
       text,
       reply: reply,
-      looks: <PickedLook>[
-        for (final PickedFile file in _files)
-          PickedLook(
-            file.file.place,
-            photo: asPhoto && file._preview != null,
-            // Одноразове й так закрите, доки його не відкриють.
-            spoiler:
-                asPhoto &&
-                once == null &&
-                file._preview != null &&
-                _spoilers.contains(file.file.place),
-            text: file.caption.text,
-            marks: file.caption.marks,
-          ),
-      ],
+      looks: <PickedLook>[for (final PickedFile file in _files) _lookOf(file)],
       hd: _hd,
       once: once,
       marks: marks,
       quiet: quiet,
+    );
+    _sending = taken;
+    notifyListeners();
+    return taken;
+  }
+
+  /// Замінити вибраним файл повідомлення [id]; підпис — уже новий. `false` — як у [send].
+  bool replace(int chat, int id, Marked text) {
+    final bool taken = _core.acts.replaceFile(
+      chat,
+      id,
+      text.text,
+      marks: text.marks,
+      look: _lookOf(_files.first),
+      hd: _hd,
     );
     _sending = taken;
     notifyListeners();
@@ -315,6 +330,13 @@ class Attachment extends ChangeNotifier {
   }
 
   void _clear() {
+    _reset();
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void _reset() {
     _asking = false;
     for (final PickedFile file in _files) {
       file._preview?.dispose();
@@ -326,9 +348,6 @@ class Attachment extends ChangeNotifier {
     _once = null;
     _sending = false;
     _moving = null;
-    if (!_disposed) {
-      notifyListeners();
-    }
   }
 
   @override

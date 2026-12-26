@@ -2,6 +2,7 @@
 //! сирих об'єктів Telegram, ні шляхів тут немає (інваріант 17). Обсяг — вікно навколо видимого, а
 //! не вся історія.
 
+use crate::actions::chat_acts;
 use crate::duty::{Trust, read_trust, write_trust};
 use crate::extra::MessageExtra;
 use crate::marks::{Mark, marks_len, put_marks, read_marks};
@@ -21,6 +22,8 @@ pub const TINY_MAX: usize = 2048;
 pub(crate) const MESSAGE_PLACE: usize = 16;
 /// Рядків списку чатів в одному вікні.
 pub const CHAT_ROWS_MAX: u16 = 200;
+/// Найбільше тегів папок у рядку чату: більше в ньому й не вмістити.
+pub const ROW_TAGS_MAX: usize = 8;
 
 /// Яку частину списку чатів показати.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,9 +168,11 @@ pub enum Content {
     Guarded,
     /// Служебне: просять знову дозволити копіювати; подробиця `1` — відповіді вже не треба.
     GuardAsked,
+    /// Служебне: історію очищено. Сервер лишає його замість останнього стертого.
+    Cleared,
 }
 
-const CONTENTS: [Content; 28] = [
+const CONTENTS: [Content; 29] = [
     Content::Text,
     Content::Photo,
     Content::Video,
@@ -196,6 +201,7 @@ const CONTENTS: [Content; 28] = [
     Content::Screenshot,
     Content::Guarded,
     Content::GuardAsked,
+    Content::Cleared,
 ];
 
 /// Чи відкривали одноразове.
@@ -296,6 +302,10 @@ pub struct ChatRow {
     pub trust: Trust,
     /// Номер фото; 0 — немає.
     pub photo: i64,
+    /// Що з ним можна зробити: [`chat_acts`].
+    pub acts: u16,
+    /// Папки, чиї теги на ньому показати: до [`ROW_TAGS_MAX`].
+    pub tags: Vec<i32>,
 }
 
 /// Вікно списку чатів: рядки від `first` з `total`.
@@ -388,6 +398,14 @@ pub struct ChatInfo {
     pub trust: Trust,
     /// Номер фото; 0 — немає.
     pub photo: i64,
+    /// Що з ним можна зробити: [`chat_acts`].
+    pub acts: u16,
+    /// Скільки згадок, яких ще не бачили.
+    pub mentions: u32,
+    /// Скільки реакцій на свої повідомлення, яких ще не бачили.
+    pub reactions: u32,
+    /// Скільки живуть нові повідомлення, секунд; 0 — завжди.
+    pub lives: u32,
 }
 
 /// Від кого переслано.
@@ -609,6 +627,15 @@ pub(crate) fn write_delivery(body: &mut Vec<u8>, delivery: Delivery) -> Result<(
     Ok(())
 }
 
+fn read_acts(r: &mut Reader<'_>) -> Result<u16, WireError> {
+    let acts = r.u16()?;
+    if acts & !chat_acts::ALL == 0 {
+        Ok(acts)
+    } else {
+        Err(WireError::Value)
+    }
+}
+
 impl ChatRow {
     fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
@@ -633,6 +660,14 @@ impl ChatRow {
             draft: r.string(LINE_MAX)?,
             trust: read_trust(r)?,
             photo: r.i64()?,
+            acts: read_acts(r)?,
+            tags: {
+                let count = usize::from(r.u8()?);
+                if count > ROW_TAGS_MAX {
+                    return Err(WireError::Length);
+                }
+                (0..count).map(|_| r.i32()).collect::<Result<_, _>>()?
+            },
         })
     }
 
@@ -660,6 +695,12 @@ impl ChatRow {
         put_text(body, &self.draft, LINE_MAX)?;
         write_trust(body, self.trust)?;
         body.extend(self.photo.to_le_bytes());
+        body.extend(self.acts.to_le_bytes());
+        if self.tags.len() > ROW_TAGS_MAX {
+            return Err(WireError::Length);
+        }
+        body.push(u8::try_from(self.tags.len()).unwrap_or(u8::MAX));
+        body.extend(self.tags.iter().flat_map(|tag| tag.to_le_bytes()));
         Ok(())
     }
 }
@@ -687,7 +728,7 @@ impl ChatList {
 
 impl ChatInfo {
     pub(crate) const MAX: usize =
-        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 7 + TopicInfo::MAX + 8;
+        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 7 + TopicInfo::MAX + 8 + 14;
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
@@ -716,6 +757,10 @@ impl ChatInfo {
             can_leave: r.bool()?,
             trust: read_trust(r)?,
             photo: r.i64()?,
+            acts: read_acts(r)?,
+            mentions: r.u32()?,
+            reactions: r.u32()?,
+            lives: r.u32()?,
         })
     }
 
@@ -739,6 +784,10 @@ impl ChatInfo {
         body.extend(flags.map(u8::from));
         write_trust(body, self.trust)?;
         body.extend(self.photo.to_le_bytes());
+        body.extend(self.acts.to_le_bytes());
+        for number in [self.mentions, self.reactions, self.lives] {
+            body.extend(number.to_le_bytes());
+        }
         Ok(())
     }
 }
@@ -995,6 +1044,8 @@ pub(crate) mod samples {
             draft: "недописане".into(),
             trust: Trust::Fake,
             photo: -8,
+            acts: chat_acts::CLEAR | chat_acts::MARK,
+            tags: vec![3, -2],
         }
     }
 
@@ -1036,6 +1087,10 @@ pub(crate) mod samples {
             can_leave: true,
             trust: Trust::Scam,
             photo: 9,
+            acts: chat_acts::ALL,
+            mentions: 14,
+            reactions: 15,
+            lives: 86_400,
         }
     }
 
@@ -1158,10 +1213,11 @@ mod tests {
         assert_eq!(Content::Screenshot.code(), 25);
         assert_eq!(Content::Guarded.code(), 26);
         assert_eq!(Content::GuardAsked.code(), 27);
-        for code in 0..28 {
+        assert_eq!(Content::Cleared.code(), 28);
+        for code in 0..29 {
             assert_eq!(Content::from_code(code).map(Content::code), Some(code));
         }
-        assert_eq!(Content::from_code(28), None);
+        assert_eq!(Content::from_code(29), None);
         let kinds = [
             ChatKind::Person,
             ChatKind::Bot,

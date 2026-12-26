@@ -6,12 +6,14 @@
 
 use flutter_rust_bridge::frb;
 
+use self::act::{ActInfo, ReplySpot};
 use self::duty::DutyInfo;
 use self::scene::SceneInfo;
 use self::talk::{ChatMore, ChatPlace, ChatRowMore, MarkInfo, MessageMore, TalkInfo};
 use self::warm::WarmInfo;
 use crate::frb_generated::StreamSink;
 
+pub mod act;
 pub mod duty;
 pub mod panel;
 pub mod scene;
@@ -85,6 +87,8 @@ pub struct FromCore {
     pub talk: Option<TalkInfo>,
     /// Реакції, відкладене, реклама, картки, боти, посилання.
     pub duty: Option<DutyInfo>,
+    /// Переходи, хто прочитав, скарга, запрошення й теги папок.
+    pub act: Option<ActInfo>,
     /// Повернення в чат.
     pub warm: Option<WarmInfo>,
     /// Вигляд чату, люди в мережі, рух.
@@ -415,6 +419,8 @@ pub enum ContentKind {
     Guarded,
     /// Служебне: просять знову дозволити копіювати; подробиця `1` — відповіді вже не треба.
     GuardAsked,
+    /// Служебне: історію очищено.
+    Cleared,
 }
 
 /// Те саме, що `kg_ipc::Delivery`.
@@ -1643,13 +1649,13 @@ pub fn load_history(chat: i64, from: i64, newer: bool) {
     send(&kg_ipc::ToCore::Page { chat, from, newer });
 }
 
-/// Надіслати текст; `topic` — 0 чи тема, `reply` — 0 чи номер повідомлення, `quiet` — без звуку в
-/// тих, хто одержить. `false` — задовгий: ядру нічого не надіслано.
+/// Надіслати текст; `topic` — 0 чи тема, `quiet` — без звуку в тих, хто одержить. `false` —
+/// задовгий: ядру нічого не надіслано.
 #[frb(sync)]
 pub fn send_text(
     chat: i64,
     topic: i32,
-    reply: i64,
+    reply: ReplySpot,
     text: String,
     marks: Vec<MarkInfo>,
     quiet: bool,
@@ -1657,7 +1663,7 @@ pub fn send_text(
     send(&kg_ipc::ToCore::Send {
         chat,
         topic,
-        reply,
+        reply: reply.into(),
         quiet,
         marks: &crate::marks::pack(&text, marks),
         text: &text,
@@ -1832,7 +1838,7 @@ pub struct PickedHow {
 #[frb(sync)]
 pub fn send_picked(
     chat: i64,
-    reply: i64,
+    reply: ReplySpot,
     text: String,
     marks: Vec<MarkInfo>,
     looks: Vec<PickedLook>,
@@ -1849,7 +1855,7 @@ pub fn send_picked(
     {
         let sending = crate::pictures::Asked {
             chat,
-            reply,
+            to: crate::pictures::SendTo::New(reply.into()),
             caption: (crate::marks::pack(&text, marks), text),
             looks,
             hd,
@@ -2031,10 +2037,10 @@ pub fn record_voice() {
     play(kg_ipc::PlayAsk::Record);
 }
 
-/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке. `once` —
-/// послухати його можна буде лише раз.
+/// Досить: надіслати записане. `once` — послухати його можна буде лише раз.
 #[frb(sync)]
-pub fn send_voice(chat: i64, reply: i64, once: bool) {
+pub fn send_voice(chat: i64, reply: ReplySpot, once: bool) {
+    let reply = reply.into();
     play(kg_ipc::PlayAsk::SendRecord { chat, reply, once });
 }
 

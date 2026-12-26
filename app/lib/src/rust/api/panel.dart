@@ -5,6 +5,7 @@
 
 import '../api.dart';
 import '../frb_generated.dart';
+import 'act.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
@@ -48,11 +49,11 @@ void keepDoc({
   on_: on_,
 );
 
-/// Надіслати документ; `reply` — 0 чи номер повідомлення, `quiet` — без звуку в тих, хто одержить.
+/// Надіслати документ; `quiet` — без звуку в тих, хто одержить.
 void sendDoc({
   required PlatformInt64 chat,
   required int topic,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required PlatformInt64 doc,
   required bool quiet,
 }) => RustLib.instance.api.crateApiPanelSendDoc(

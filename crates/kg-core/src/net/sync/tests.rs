@@ -2,6 +2,7 @@ use grammers_tl_types::Identifiable;
 
 use super::*;
 
+mod act;
 mod duty;
 mod scene;
 mod secret;
@@ -161,6 +162,9 @@ fn refused(code: i32, name: &str, value: Option<u32>) -> RpcError {
 
 fn letter(random: i64, chat: i64) -> Outgoing {
     Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         num: 0,
         random,
         chat,
@@ -745,21 +749,22 @@ fn works_have_a_limit_and_the_last_wish_wins() {
         }));
     }
     assert_eq!(sync.works.len(), 3);
-    for id in 1..=200 {
+    for id in 1..=400 {
         sync.add(Work::Delete {
             chat: PERSON,
-            id,
+            ids: vec![id],
             for_all: true,
         });
     }
-    assert_eq!(sync.works.len(), WORKS_MAX);
+    // «Прочитано» межі не займає.
+    assert_eq!(sync.works.len(), WORKS_MAX + 1);
     let told = Told::Refused {
         chat: PERSON,
         why: ChatRefusal::TooMany,
         wait: 0,
         edit: 0,
     };
-    assert_eq!(sync.told(), vec![told; 200 - WORKS_MAX + 3]);
+    assert_eq!(sync.told(), vec![told; 400 - WORKS_MAX + 2]);
     // Без зв'язку лишається тільки те, що може зачекати.
     sync.offline();
     assert_eq!(sync.works.len(), 2);
@@ -778,7 +783,7 @@ fn a_deleted_message_is_named_by_its_chat() {
     for (chat, channel) in [(PERSON, None), (CHANNEL, Some(CHANNEL))] {
         sync.add(Work::Delete {
             chat,
-            id: 4,
+            ids: vec![4],
             for_all: false,
         });
         let (ask, body) = is_work(sync.next());

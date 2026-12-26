@@ -76,6 +76,20 @@ class MessageController extends ChangeNotifier {
     return true;
   }
 
+  /// Чи вибрано щось у полі.
+  bool get hasChosen => _text.selection.isValid && !_text.selection.isCollapsed;
+
+  /// Вибране в полі.
+  TextRange get chosen => _text.selection;
+
+  /// Посилання на [part]; `null` — прибрати.
+  void link(TextRange part, String? address) {
+    if (part.isValid && part.end <= text.length) {
+      _text.marks = withLink(_text.marks, address, part.start, part.end);
+      notifyListeners();
+    }
+  }
+
   bool get _isComposing =>
       _text.value.composing.isValid && !_text.value.composing.isCollapsed;
 
@@ -136,7 +150,7 @@ class MessageField extends StatefulWidget {
     required this.onChanged,
     required this.onSubmitted,
     required this.focusNode,
-    this.canMark = true,
+    this.onLink,
     this.onPastePicture,
     super.key,
   });
@@ -146,9 +160,6 @@ class MessageField extends StatefulWidget {
   static const int _nearLimit = 200;
 
   final MessageController controller;
-
-  /// Чи дійде оформлення. Де не дійде, його немає й тут: сховане спойлером прийшло б відкритим.
-  final bool canMark;
 
   /// Кому пишеш. Зразок каже лише «Написати повідомлення», а тут адресат обов'язковий і дизайн його
   /// не ховає (ARCHITECTURE.md §9.2): у порожньому полі — підказкою, а щойно є текст — рядком над
@@ -162,6 +173,9 @@ class MessageField extends StatefulWidget {
   final VoidCallback onChanged;
   final VoidCallback onSubmitted;
   final FocusNode focusNode;
+
+  /// Спитати адресу для вибраних слів; `null` — питати нема де.
+  final VoidCallback? onLink;
 
   /// Просять вставити, а тексту в буфері немає: може, там картинка. `null` — вона тут ні до чого.
   final VoidCallback? onPastePicture;
@@ -252,8 +266,15 @@ class _MessageFieldState extends State<MessageField> {
   /// Ті самі клавіші, що в Telegram Desktop.
   bool _markKey(LogicalKeyboardKey key) {
     final HardwareKeyboard keys = HardwareKeyboard.instance;
-    if (!widget.canMark || !keys.isControlPressed || keys.isAltPressed) {
+    if (!keys.isControlPressed || keys.isAltPressed) {
       return false;
+    }
+    if (key == LogicalKeyboardKey.keyK &&
+        !keys.isShiftPressed &&
+        widget.onLink != null &&
+        widget.controller.hasChosen) {
+      widget.onLink!();
+      return true;
     }
     final MarkKind? kind = keys.isShiftPressed
         ? switch (key) {
@@ -294,7 +315,15 @@ class _MessageFieldState extends State<MessageField> {
               paste();
             },
           ),
-        if (chosen && widget.canMark)
+        if (chosen && widget.onLink != null)
+          ContextMenuButtonItem(
+            label: l10n.actLinkWord,
+            onPressed: () {
+              field.hideToolbar();
+              widget.onLink!();
+            },
+          ),
+        if (chosen)
           for (final (MarkKind kind, String label) in <(MarkKind, String)>[
             (MarkKind.bold, l10n.talkBold),
             (MarkKind.italic, l10n.talkItalic),

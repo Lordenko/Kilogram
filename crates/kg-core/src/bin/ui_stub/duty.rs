@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use kg_ipc::{
     AboutAsk, AdAct, AdInfo, BotList, CardInfo, DutyAsk, DutyNews, LaterAsk, LinkAsk, Message,
-    NewPoll, Numbers, PollAsk, ReactAct, Reacting, ReactionMark, ToCore,
+    NewPoll, Numbers, PollAsk, ReactAct, Reacting, ReactionMark, ReplyTo, ToCore,
 };
 
 use super::talk::{Words, bold};
@@ -67,7 +67,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
                 number: 2,
                 chat,
                 topic,
-                reply: 0,
+                reply: ReplyTo::default(),
                 date,
                 marks: &marks,
                 text: w.0,

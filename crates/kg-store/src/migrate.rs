@@ -80,6 +80,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_16,
     },
+    // 17 — дії над чатами (фаза 5).
+    Migration {
+        sql: crate::chats::MIGRATION_17,
+    },
 ];
 
 /// Схема останньої версії: те саме, що дають усі кроки [`MIGRATIONS`] порожній базі. Згенеровано, руками
@@ -164,6 +168,8 @@ mod tests {
         "44c30619c50537d9cfd3ade3f072c43cf89bd718ad3bdb286a656dc1be47de46",
         // 16 — стікери, GIF і власні емодзі, «Стікери й вкладення» фази 5.
         "1581da896d3bbcfeca1a3f34398fdb7fedddfe663d23b4d26244393233563fb0",
+        // 17 — дії над чатами, «Дії» фази 5.
+        "7da66f2471660cce66ca28d1a32e8674ac2da2413f4522765715edde1f44b777",
     ];
 
     #[test]

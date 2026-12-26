@@ -1,7 +1,7 @@
 //! Папки: серверні, лише цього пристрою (від'ємний номер) і місце «усіх чатів» серед них (номер 0).
 //! Що в папці, вирішує запит, а не список номерів: чат потрапляє в неї й сам, за видом.
 
-use super::read::listed;
+use super::read::{listed, listing};
 use super::write::Writer;
 use super::{Chats, SqlRow, StoreError, Touched, params, peer_flags};
 
@@ -40,6 +40,8 @@ pub struct Folder {
     pub emoticon: String,
     /// [`folder_flags`].
     pub flags: u32,
+    /// Колір тегу; `None` — без тегу.
+    pub color: Option<i32>,
     /// Сирий об'єкт сервера: правка мусить зберегти те, чого ми не показуємо.
     pub tl: Vec<u8>,
     /// Чати й що з ними: −1 — вилучено, 0 — додано, більше — закріплено, більше — вище.
@@ -83,17 +85,17 @@ pub(super) const MUTED: &str = "coalesce(
 const HOW: &str = "LEFT JOIN tg_folder_chat c
         ON c.space = d.space AND c.folder = ?2 AND c.chat = d.chat";
 
-/// Чи чат `d` у папці з прапорцями `?3` о `?4`. Сказане прямо важить більше за вид. Секретний чат —
-/// там само, де його співрозмовник.
-fn belongs() -> String {
+/// Чи чат `d` у папці з прапорцями `flags` о `?4`. Сказане прямо важить більше за вид. Секретний чат
+/// — там само, де його співрозмовник. Де до людини звертаються, те видно, хоч чат і мовчить.
+fn belongs(flags: &str) -> String {
     format!(
         "CASE WHEN c.how IS NOT NULL THEN c.how >= 0 ELSE
-             ?3 & 0x1F0000 & coalesce((SELECT u.flags FROM tg_secret s JOIN tg_peer u
+             {flags} & 0x1F0000 & coalesce((SELECT u.flags FROM tg_secret s JOIN tg_peer u
                  ON u.space = s.space AND u.id = s.user
                  WHERE s.space = d.space AND s.chat = d.chat), p.flags) <> 0
-             AND NOT (?3 & {} <> 0 AND {MUTED} > ?4)
-             AND NOT (?3 & {} <> 0 AND d.unread = 0 AND d.marked = 0)
-             AND NOT (?3 & {} <> 0 AND d.archived) END",
+             AND NOT ({flags} & {} <> 0 AND {MUTED} > ?4 AND d.mentions = 0)
+             AND NOT ({flags} & {} <> 0 AND d.unread = 0 AND d.marked = 0)
+             AND NOT ({flags} & {} <> 0 AND d.archived) END",
         folder_flags::NO_MUTED,
         folder_flags::NO_READ,
         folder_flags::NO_ARCHIVED,
@@ -106,6 +108,7 @@ fn folder(r: &SqlRow<'_>) -> rusqlite::Result<(Folder, i32)> {
         title: r.get(1)?,
         emoticon: r.get(2)?,
         flags: r.get(3)?,
+        color: r.get(6)?,
         tl: r.get(5)?,
         chats: Vec::new(),
     };
@@ -113,7 +116,7 @@ fn folder(r: &SqlRow<'_>) -> rusqlite::Result<(Folder, i32)> {
 }
 
 const FOLDERS: &str =
-    "SELECT id, title, emoticon, flags, layer, tl FROM tg_folder WHERE space = ?1";
+    "SELECT id, title, emoticon, flags, layer, tl, color FROM tg_folder WHERE space = ?1";
 
 const MEMBERS: &str = "SELECT chat, how FROM tg_folder_chat WHERE space = ?1 AND folder = ?2
     ORDER BY how DESC, chat";
@@ -168,7 +171,7 @@ impl Chats<'_> {
              WHERE d.space = ?1 AND {} AND (d.unread > 0 OR d.marked)
                  AND {}",
             listed(),
-            belongs()
+            belongs("?3")
         ))?;
         rows.map(|row| {
             let (mut folder, layer) = row?;
@@ -186,6 +189,31 @@ impl Chats<'_> {
             })
         })
         .collect()
+    }
+
+    /// Папки з кольором, у яких є ці чати: чат і папка, за порядком папок.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn tagged(&self, chats: &[i64], now: i32) -> Result<Vec<(i64, i32)>, StoreError> {
+        let sql = format!(
+            "SELECT d.chat, f.id FROM tg_folder f
+                 JOIN tg_dialog d ON d.space = f.space
+                 JOIN tg_peer p ON p.space = d.space AND p.id = d.chat
+                 LEFT JOIN tg_folder_chat c
+                     ON c.space = d.space AND c.folder = f.id AND c.chat = d.chat
+             WHERE f.space = ?1 AND f.id <> ?3 AND f.color IS NOT NULL
+                 AND d.chat IN (SELECT value FROM json_each(?2)) AND {}
+             ORDER BY f.place, f.id",
+            belongs("f.flags")
+        );
+        let mut s = self.conn.prepare_cached(&sql)?;
+        // Нульова папка — «Усі чати»: тегу в неї немає.
+        let rows = s.query_map(
+            params![self.space, listing(chats.iter().copied()), 0, now],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Скільки непрочитаних чатів в архіві чи поза ним.
@@ -220,7 +248,7 @@ impl Chats<'_> {
             Shelf::Archive => ("", "d.archived = 1".into(), pinned, DATED),
             Shelf::Folder(_) => (
                 HOW,
-                belongs(),
+                belongs("?3"),
                 "coalesce(c.how, 0) > 0",
                 "max(coalesce(c.how, 0), 0) DESC, d.date DESC, d.chat",
             ),
@@ -252,11 +280,12 @@ impl Writer<'_> {
         // Нова — за рештою; змінена лишається на своєму місці.
         self.tx
             .prepare_cached(
-                "INSERT INTO tg_folder (space, id, place, title, emoticon, flags, layer, tl)
+                "INSERT INTO tg_folder (space, id, place, title, emoticon, flags, layer, tl, color)
                  VALUES (?1, ?2, (SELECT coalesce(max(place), 0) + 1 FROM tg_folder
-                     WHERE space = ?1), ?3, ?4, ?5, ?6, ?7)
+                     WHERE space = ?1), ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT DO UPDATE SET title = excluded.title, emoticon = excluded.emoticon,
-                     flags = excluded.flags, layer = excluded.layer, tl = excluded.tl",
+                     flags = excluded.flags, layer = excluded.layer, tl = excluded.tl,
+                     color = excluded.color",
             )?
             .execute(params![
                 self.space,
@@ -265,7 +294,8 @@ impl Writer<'_> {
                 new.emoticon,
                 new.flags,
                 self.layer,
-                new.tl
+                new.tl,
+                new.color
             ])?;
         self.empty_folder(new.id)?;
         for (chat, how) in &new.chats {

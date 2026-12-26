@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kg_ipc::{
     ChatRefusal, Content, DOCS_MAX, DocInfo, Glyph, Glyphs, Keep, LIBRARY, MediaKind, PanelAsk,
-    PanelNews, Place, SETS_MAX, SetInfo, Tab, ToUi, USED_MAX,
+    PanelNews, Place, ReplyTo, SETS_MAX, SetInfo, Tab, ToUi, USED_MAX,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
@@ -16,7 +16,8 @@ use kg_store::chats::{
     message_flags, peer_flags, set_flags,
 };
 
-use super::{Answer, Book, FRAME, Stamp, fits, join, reply_to};
+use super::acts::answering;
+use super::{Answer, Book, FRAME, Stamp, fits, join};
 use crate::net::{Kit, Origin, Query, Remote, StockTold, StockWork, Then, Work, line};
 use crate::secret::is_secret;
 
@@ -48,7 +49,7 @@ pub(crate) enum StockAsk {
     },
     Post {
         room: Room,
-        reply: i64,
+        reply: ReplyTo,
         doc: i64,
         quiet: bool,
     },
@@ -598,7 +599,7 @@ impl Book {
         &mut self,
         db: &mut Chats<'_>,
         room: Room,
-        (reply, id, quiet): (i64, i64, bool),
+        (reply, id, quiet): (ReplyTo, i64, bool),
         stamp: Stamp,
     ) -> Result<Answer, StoreError> {
         // Співрозмовник у секретному чаті взяв би файл лише зашифрованим (`AUDIT.md` D241).
@@ -628,6 +629,10 @@ impl Book {
             }),
             spoiler: false,
         };
+        let to = match answering(db, room.chat, reply)? {
+            Ok(to) => to,
+            Err(why) => return Ok(Answer::refuse(room.chat, why)),
+        };
         let out = Outgoing {
             num: 0,
             random: stamp.random,
@@ -635,7 +640,10 @@ impl Book {
             topic: room.topic,
             text: String::new(),
             marks: Vec::new(),
-            reply: reply_to(reply),
+            reply: to.reply,
+            quote: to.quote,
+            excerpt: to.excerpt,
+            edit: 0,
             load: Some(load),
             album: None,
             forward: None,

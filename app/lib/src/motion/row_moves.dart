@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 
 import '../chats/chat_rows.dart';
 import '../core/core_client.dart';
+import '../widgets/mouse_drag.dart';
 import 'motion.dart';
 import 'mover.dart';
 
@@ -109,22 +110,14 @@ class RowMoves {
             excludeFromSemantics: true,
             gestures: <Type, GestureRecognizerFactory>{
               // Пальцем і тачпадом список гортають, а довгий дотик відкриває меню.
-              VerticalDragGestureRecognizer:
-                  GestureRecognizerFactoryWithHandlers<
-                    VerticalDragGestureRecognizer
-                  >(
-                    () => VerticalDragGestureRecognizer(
-                      supportedDevices: const <PointerDeviceKind>{
-                        PointerDeviceKind.mouse,
-                      },
-                    ),
-                    (VerticalDragGestureRecognizer drag) => drag
-                      ..onStart = ((_) => _take(row.chat))
-                      ..onUpdate = ((DragUpdateDetails to) =>
-                          _drag(to.delta.dy))
-                      ..onEnd = ((_) => _put())
-                      ..onCancel = _put,
-                  ),
+              _RowDrag: GestureRecognizerFactoryWithHandlers<_RowDrag>(
+                _RowDrag.new,
+                (_RowDrag drag) => drag
+                  ..onStart = ((_) => _take(row.chat))
+                  ..onUpdate = ((DragUpdateDetails to) => _drag(to.delta.dy))
+                  ..onEnd = ((_) => _put())
+                  ..onCancel = _put,
+              ),
             },
             child: child,
           )
@@ -241,4 +234,18 @@ class RowMoves {
     _waits?.cancel();
     _mover.dispose();
   }
+}
+
+/// Клац тремкою рукою — ще не перетягування; убік той самий рядок тягнуть у папку.
+class _RowDrag extends VerticalDragGestureRecognizer {
+  _RowDrag()
+    : super(
+        supportedDevices: const <PointerDeviceKind>{PointerDeviceKind.mouse},
+      );
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) => globalDistanceMoved.abs() > mouseSlop;
 }

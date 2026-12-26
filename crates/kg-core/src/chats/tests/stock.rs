@@ -287,7 +287,11 @@ fn a_sticker_is_sent_without_an_upload() {
     let post = |chat: i64, doc| {
         panel(StockAsk::Post {
             room: chat.into(),
-            reply: 4,
+            reply: ReplyTo {
+                id: 4,
+                start: 0,
+                len: 5,
+            },
             doc,
             quiet: true,
         })
@@ -303,6 +307,12 @@ fn a_sticker_is_sent_without_an_upload() {
     };
     assert!(load.doc == Some(place) && load.media.is_none());
     assert!(out.quiet && out.reply == 4);
+    // Відповідають і стікером — на той самий виділений фрагмент.
+    assert!(
+        out.quote
+            .as_ref()
+            .is_some_and(|quote| quote.text == "текст")
+    );
     let shown = messages(&answer)[0];
     let media = shown.media.as_ref().unwrap();
     assert!(shown.content == Content::Sticker && media.kind == MediaKind::Sticker);

@@ -3,6 +3,7 @@
 
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
+import 'api/act.dart';
 import 'api/duty.dart';
 import 'api/panel.dart';
 import 'api/scene.dart';
@@ -84,12 +85,12 @@ void loadHistory({
   newer: newer,
 );
 
-/// Надіслати текст; `topic` — 0 чи тема, `reply` — 0 чи номер повідомлення, `quiet` — без звуку в
-/// тих, хто одержить. `false` — задовгий: ядру нічого не надіслано.
+/// Надіслати текст; `topic` — 0 чи тема, `quiet` — без звуку в тих, хто одержить. `false` —
+/// задовгий: ядру нічого не надіслано.
 bool sendText({
   required PlatformInt64 chat,
   required int topic,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required String text,
   required List<MarkInfo> marks,
   required bool quiet,
@@ -218,7 +219,7 @@ void unpickFiles() => RustLib.instance.api.crateApiUnpickFiles();
 /// підпис задовгий: ядру нічого не надіслано.
 bool sendPicked({
   required PlatformInt64 chat,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required String text,
   required List<MarkInfo> marks,
   required List<PickedLook> looks,
@@ -315,11 +316,10 @@ void stopVoice() => RustLib.instance.api.crateApiStopVoice();
 /// Записувати голосове. Відповідь — `record`, раз на частку секунди.
 void recordVoice() => RustLib.instance.api.crateApiRecordVoice();
 
-/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке. `once` —
-/// послухати його можна буде лише раз.
+/// Досить: надіслати записане. `once` — послухати його можна буде лише раз.
 void sendVoice({
   required PlatformInt64 chat,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required bool once,
 }) => RustLib.instance.api.crateApiSendVoice(
   chat: chat,
@@ -1334,6 +1334,9 @@ enum ContentKind {
 
   /// Служебне: просять знову дозволити копіювати; подробиця `1` — відповіді вже не треба.
   guardAsked,
+
+  /// Служебне: історію очищено.
+  cleared,
 }
 
 /// Те саме, що `kg_ipc::Covered`: дзвінок очима екрана блокування.
@@ -2028,6 +2031,9 @@ class FromCore {
   /// Реакції, відкладене, реклама, картки, боти, посилання.
   final DutyInfo? duty;
 
+  /// Переходи, хто прочитав, скарга, запрошення й теги папок.
+  final ActInfo? act;
+
   /// Повернення в чат.
   final WarmInfo? warm;
 
@@ -2151,6 +2157,7 @@ class FromCore {
     this.callDirect,
     this.talk,
     this.duty,
+    this.act,
     this.warm,
     this.scene,
     this.guardDone,
@@ -2217,6 +2224,7 @@ class FromCore {
       callDirect.hashCode ^
       talk.hashCode ^
       duty.hashCode ^
+      act.hashCode ^
       warm.hashCode ^
       scene.hashCode ^
       guardDone.hashCode ^
@@ -2285,6 +2293,7 @@ class FromCore {
           callDirect == other.callDirect &&
           talk == other.talk &&
           duty == other.duty &&
+          act == other.act &&
           warm == other.warm &&
           scene == other.scene &&
           guardDone == other.guardDone &&

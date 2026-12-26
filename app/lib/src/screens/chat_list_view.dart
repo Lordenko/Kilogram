@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../actions/action.dart';
+import '../actions/chat_acts.dart';
+import '../chats/acts.dart';
 import '../chats/chat_rows.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
@@ -11,11 +14,16 @@ import '../design/look.dart';
 import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../motion/motion.dart';
+import '../motion/pick_mark.dart';
 import '../motion/row_moves.dart';
+import '../widgets/drop_frame.dart';
+import '../widgets/mouse_drag.dart';
 import '../widgets/row_menu.dart';
 import 'chat_row_tile.dart';
+import 'chat_slots.dart' show MessageAction;
 import 'chat_texts.dart';
 import 'folder_places.dart';
+import 'folder_tags.dart';
 
 /// Список чатів. Рядки — однієї висоти: місце кожного відоме й тоді, коли самого рядка ядро ще
 /// не дало.
@@ -63,6 +71,8 @@ class _ChatListViewState extends State<ChatListView>
     _archive = archiveStart(_list, null);
     widget.chats.addListener(_onChange);
     widget.chats.typists.addListener(_rebuild);
+    // Теги папок.
+    widget.chats.acts.addListener(_rebuild);
     _scroll.addListener(_look);
   }
 
@@ -82,6 +92,7 @@ class _ChatListViewState extends State<ChatListView>
   void dispose() {
     widget.chats.removeListener(_onChange);
     widget.chats.typists.removeListener(_rebuild);
+    widget.chats.acts.removeListener(_rebuild);
     _moves.dispose();
     _scroll.dispose();
     super.dispose();
@@ -156,8 +167,14 @@ class _ChatListViewState extends State<ChatListView>
           when event is KeyDownEvent &&
               HardwareKeyboard.instance.isShiftPressed:
         _menuAtCursor();
+      case LogicalKeyboardKey.escape
+          when event is KeyDownEvent && widget.chats.picks.isOn:
+        widget.chats.picks.stop();
       default:
-        return KeyEventResult.ignored;
+        final ChatRow? row = rowAt(_list, _cursorNow);
+        return row != null && pressed(chatActs, _scope(row), event)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
     }
     return KeyEventResult.handled;
   }
@@ -214,32 +231,33 @@ class _ChatListViewState extends State<ChatListView>
     }
   }
 
+  /// Рядок, а доки вибирають — усе вибране.
+  ChatScope _scope(ChatRow row) {
+    final Chats chats = widget.chats;
+    return chats.picks.isOn && chats.forwarding == null
+        ? pickedChats(chats)
+        : ChatScope(chats, <ChatTarget>[ChatTarget.row(row)], row: row);
+  }
+
   /// Що можна зробити з рядком.
   List<Widget> _items(Object of) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Chats chats = widget.chats;
     final ChatRow row = of as ChatRow;
+    final ChatScope scope = _scope(row);
     final bool secret = row.kind == ChatKind.secret;
     final int here = chats.place.folder;
     // Склад спільної папки міняє лише її господар, а про секретний чат сервер не знає (F107).
     final List<Folder> folders = <Folder>[
-      for (final Folder folder in chats.folders.folders)
-        if (folder.id != 0 && folder.id != here && (!secret || folder.id < 0))
-          folder,
+      if (scope.row != null)
+        for (final Folder folder in chats.folders.folders)
+          if (folder.id != 0 && folder.id != here && (!secret || folder.id < 0))
+            folder,
     ];
+    final List<MessageAction> all = bound(chatActs, l10n, scope);
     return <Widget>[
-      if (!secret) ...<Widget>[
-        MenuEntry(
-          icon: row.pinned ? AppIcon.unpin : AppIcon.pin,
-          label: row.pinned ? l10n.talkUnpin : l10n.talkPin,
-          onPressed: () => chats.pin(row, on: !row.pinned),
-        ),
-        MenuEntry(
-          icon: row.archived ? AppIcon.unarchive : AppIcon.archive,
-          label: row.archived ? l10n.talkUnarchive : l10n.talkArchive,
-          onPressed: () => chats.archive(row, on: !row.archived),
-        ),
-      ],
+      for (final MessageAction one in all)
+        if (!one.danger) _entry(one),
       if (folders.isNotEmpty)
         SubmenuButton(
           menuChildren: <Widget>[
@@ -252,14 +270,31 @@ class _ChatListViewState extends State<ChatListView>
           ],
           child: Text(l10n.talkToFolder),
         ),
-      if (here != 0)
+      if (here != 0 && scope.row != null)
         MenuEntry(
           icon: AppIcon.remove,
           label: l10n.talkFromFolder,
           onPressed: () => chats.moveToFolder(row, here, add: false),
         ),
+      for (final MessageAction one in all)
+        if (one.danger) _entry(one),
     ];
   }
+
+  static Widget _entry(MessageAction one) => MenuEntry(
+    icon: one.icon,
+    label: one.label,
+    danger: one.danger,
+    onPressed: one.run,
+  );
+
+  /// Теги папок рядка: назва й колір.
+  List<RowTag> _tags(ChatRow row) => <RowTag>[
+    for (final int id in row.more.tags)
+      for (final Folder folder in widget.chats.folders.folders)
+        if (folder.id == id && widget.chats.acts.colorOf(id) != null)
+          (title: folder.title, color: widget.chats.acts.colorOf(id)!),
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -331,6 +366,23 @@ class _ChatListViewState extends State<ChatListView>
     );
   }
 
+  /// Рядок можна потягнути в папку, а закріплений — ще й на місце іншого закріпленого.
+  Widget _dragged(ChatRow row, Widget child) {
+    final Chats chats = widget.chats;
+    if (chats.isAiming || chats.picks.isOn) {
+      return child;
+    }
+    return MouseDrag<ChatRow>(
+      data: row,
+      // Угору й униз закріплений чат переставляють: це веде [_moves].
+      affinity: row.pinned ? Axis.horizontal : null,
+      feedback: DragPill(
+        chatTitle(AppLocalizations.of(context), row.kind, row.title),
+      ),
+      child: child,
+    );
+  }
+
   Widget _rows(AppLocalizations l10n, int from, int count) =>
       SliverFixedExtentList.builder(
         itemExtent: _rowHeight,
@@ -350,21 +402,47 @@ class _ChatListViewState extends State<ChatListView>
               ? RepaintBoundary(child: _Placeholder(focused: focused))
               : _moves.wrap(
                   row,
-                  ChatRowTile(
-                    // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би його.
-                    key: ValueKey<int>(row.chat),
-                    row: row,
-                    open: widget.chats.open?.chat == row.chat,
-                    focused: focused,
-                    typing: typingText(l10n, widget.chats.typists.of(row.chat)),
-                    act: widget.chats.typists.of(row.chat).firstOrNull?.act,
-                    onTap: () => _open(row, index),
-                    onMenu: (Offset at) => _menu.currentState?.open(row, at),
+                  _dragged(
+                    row,
+                    Stack(
+                      fit: StackFit.passthrough,
+                      children: <Widget>[
+                        ChatRowTile(
+                          // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би
+                          // його.
+                          key: ValueKey<int>(row.chat),
+                          row: row,
+                          tags: _tags(row),
+                          open: widget.chats.open?.chat == row.chat,
+                          focused: focused,
+                          typing: typingText(
+                            l10n,
+                            widget.chats.typists.of(row.chat),
+                          ),
+                          act: widget.chats.typists
+                              .of(row.chat)
+                              .firstOrNull
+                              ?.act,
+                          onTap: () => _open(row, index),
+                          onMenu: (Offset at) =>
+                              _menu.currentState?.open(row, at),
+                        ),
+                        if (widget.chats.picks.has(row.chat) case final bool on)
+                          Positioned(
+                            left: 40,
+                            bottom: 6,
+                            child: IgnorePointer(child: PickMark(on: on)),
+                          ),
+                      ],
+                    ),
                   ),
                 );
         },
       );
 }
+
+/// Вибрані чати списку очима дій.
+ChatScope pickedChats(Chats chats) => ChatScope(chats, chats.picks.targets);
 
 /// Рядок, якого ядро ще не дало.
 class _Placeholder extends StatelessWidget {

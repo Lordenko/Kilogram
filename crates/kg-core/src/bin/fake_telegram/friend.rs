@@ -6,6 +6,7 @@ use grammers_tl_types::{Serializable, enums, functions, types};
 use kg_crypto::{Entropy, OsEntropy};
 use kg_e2e::chat::{
     Action, Chat, ChatError, Context, Effect, FILE_BLOCK, FileKey, FileNote, Kind, Media, Message,
+    Span, Style,
 };
 use kg_e2e::{Group, Secret};
 use kg_secmem::Arena;
@@ -182,6 +183,7 @@ impl Friend {
             random_id: random()?,
             ttl,
             text: text.to_owned(),
+            spans: spoken(text),
             media,
             reply_to: None,
         };
@@ -248,6 +250,9 @@ impl Friend {
                 }
                 Effect::Message(message) => {
                     say(&format!("heard {}", message.text));
+                    if !message.spans.is_empty() {
+                        say(&format!("heard-marks {}", message.spans.len()));
+                    }
                     if let (Media::File(note), Some(sealed)) = (message.media, came.take()) {
                         opened(*note, sealed);
                     }
@@ -332,4 +337,18 @@ fn random() -> Option<i64> {
     let mut bytes = [0; 8];
     OsEntropy.fill(&mut bytes).ok()?;
     Some(i64::from_le_bytes(bytes))
+}
+
+/// Слово в зірочках «Оля» пише жирним; самі зірочки лишаються.
+fn spoken(text: &str) -> Vec<Span> {
+    let mut parts = text.splitn(3, '*');
+    let (Some(before), Some(word), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+        return Vec::new();
+    };
+    let units = |text: &str| i32::try_from(text.encode_utf16().count()).unwrap_or(0);
+    vec![Span {
+        style: Style::Bold,
+        start: units(before) + 1,
+        len: units(word),
+    }]
 }

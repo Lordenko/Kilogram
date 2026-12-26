@@ -72,6 +72,8 @@ pub struct Header {
     pub muted: i32,
     /// Номер фото; 0 — немає.
     pub face: i64,
+    /// Скільки живуть нові повідомлення, секунд; 0 — завжди.
+    pub lives: i32,
 }
 
 /// Повідомлення, як його показують.
@@ -115,6 +117,8 @@ pub struct Shown {
     pub extra: Extra,
     /// Альбом: повідомлення з тим самим номером показують разом.
     pub album: Option<i64>,
+    /// Його файл саме замінюється іншим.
+    pub replacing: bool,
 }
 
 /// Файл повідомлення.
@@ -260,6 +264,7 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
         },
         extra: Extra::default(),
         album: r.get(23)?,
+        replacing: false,
     };
     let cell: Option<u16> = r.get(16)?;
     Ok(Row {
@@ -290,7 +295,7 @@ fn header_sql(pinned: &str, joins: &str) -> String {
              (SELECT t.photo FROM tg_face t WHERE t.space = d.space AND t.peer = coalesce(
                  (SELECT s.user FROM tg_secret s WHERE s.space = d.space AND s.chat = d.chat),
                  d.chat)),
-             d.mentions, d.reactions
+             d.mentions, d.reactions, d.lives
          FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat {joins}
          WHERE d.space = ?1 AND"
     )
@@ -320,6 +325,7 @@ fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
             mentions: r.get(13)?,
             reactions: r.get(14)?,
         },
+        lives: r.get(15)?,
     })
 }
 
@@ -394,7 +400,7 @@ impl Chats<'_> {
 
     /// Чати, де щось чекає на надсилання.
     fn queued_chats(&self) -> Result<BTreeSet<i64>, StoreError> {
-        let sql = "SELECT DISTINCT chat FROM tg_outbox WHERE space = ?1";
+        let sql = "SELECT DISTINCT chat FROM tg_outbox WHERE space = ?1 AND edit = 0";
         let mut s = self.conn.prepare_cached(sql)?;
         let chats = s.query_map([self.space], |r| r.get(0))?;
         Ok(chats.collect::<Result<_, _>>()?)
@@ -449,6 +455,7 @@ impl Chats<'_> {
             let Body {
                 content,
                 mut text,
+                marks,
                 detail,
                 reply,
                 file,
@@ -462,6 +469,7 @@ impl Chats<'_> {
             }
             message.content = content;
             message.text = text;
+            message.marks = marks;
             message.detail = detail;
             message.reply = reply.map(|id| Quoted {
                 id,
@@ -702,12 +710,13 @@ impl Chats<'_> {
         let mut s = self.conn.prepare_cached(&format!(
             "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
                  seconds, album, length, wave, topic, marks, source, bare, cover, spoiler, doc,
-                 (SELECT d.place FROM tg_doc d WHERE d.space = tg_outbox.space AND d.id = doc)
-             FROM tg_outbox WHERE space = ?1 AND chat = ?2{} ORDER BY num {order}",
+                 (SELECT d.place FROM tg_doc d WHERE d.space = tg_outbox.space AND d.id = doc),
+                 excerpt
+             FROM tg_outbox WHERE space = ?1 AND chat = ?2 AND edit = 0{} ORDER BY num {order}",
             room.only(3)
         ))?;
         let rows = s.query_map(params![self.space, room.chat, room.topic], |r| {
-            let reply: i32 = r.get(3)?;
+            let (reply, excerpt): (i32, String) = (r.get(3)?, r.get(23)?);
             let (content, detail): (u8, String) = (r.get(5)?, r.get(6)?);
             let forwarded = r.get::<_, i64>(17)? != 0;
             let load = Load {
@@ -740,7 +749,7 @@ impl Chats<'_> {
                     id: reply,
                     author: String::new(),
                     content: None,
-                    text: String::new(),
+                    text: excerpt,
                     marks: Vec::new(),
                 }),
                 edited: false,
@@ -753,6 +762,7 @@ impl Chats<'_> {
                 file: (content != 0 && !forwarded).then_some(Attached::Queued(load)),
                 extra: Extra::default(),
                 album: r.get(12)?,
+                replacing: false,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -773,6 +783,12 @@ impl Chats<'_> {
                 if let Some(origin) = origins.get(&reply.id.into()) {
                     quote(reply, origin);
                 }
+            }
+        }
+        if messages.iter().any(|m| m.id > 0) {
+            let replacing = self.replacing(chat)?;
+            for m in messages.iter_mut() {
+                m.replacing = replacing.iter().any(|id| i64::from(*id) == m.id);
             }
         }
         self.dress(chat, messages)

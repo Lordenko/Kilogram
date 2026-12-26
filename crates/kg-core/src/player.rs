@@ -428,6 +428,7 @@ impl Player {
                     chat,
                     topic,
                     reply,
+                    edit: 0,
                     text: String::new(),
                     once: once.then_some(OnceFor::View),
                     quiet: false,
@@ -930,13 +931,16 @@ fn clip(reel: Reel) -> Result<Frames, PlayTrouble> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kg_ipc::ReplyTo;
+
     use crate::seat::Seats;
 
     fn recorded(player: &mut Player, seat: Seat) {
         let envelope = Envelope {
             chat: 1,
             topic: 0,
-            reply: 0,
+            reply: ReplyTo::default(),
+            edit: 0,
             text: String::new(),
             once: None,
             quiet: false,

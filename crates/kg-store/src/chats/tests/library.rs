@@ -194,6 +194,9 @@ fn queued(chats: &mut Chats<'_>) {
         text: String::new(),
         marks: Vec::new(),
         reply: 0,
+        quote: None,
+        excerpt: String::new(),
+        edit: 0,
         load: Some(Load {
             content: 3,
             name: String::new(),

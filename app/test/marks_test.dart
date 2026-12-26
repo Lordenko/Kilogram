@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kilogram/src/chats/acts.dart';
 import 'package:kilogram/src/chats/chats.dart';
 import 'package:kilogram/src/chats/films.dart';
 import 'package:kilogram/src/chats/following.dart';
@@ -32,7 +33,7 @@ class _Core extends FakeCoreClient {
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
   }) {
@@ -100,6 +101,11 @@ void main() {
     final _Core core = _Core();
     final VoiceShow voices = VoiceShow(core, (int chat, PlayTrouble why) {});
     final Films films = Films(core, (int chat, PlayTrouble why) {});
+    final Acts acts = Acts(
+      core.acts,
+      onPlace: (PlaceFound place) {},
+      onLink: (LinkFound link) {},
+    );
     final OpenChat chat = OpenChat(
       core,
       const ChatRow(chat: 1, kind: ChatKind.group, title: 'title'),
@@ -117,9 +123,11 @@ void main() {
         core.duty,
         (LinkFollowed link, {required bool starts}) {},
       ),
+      acts: acts,
       wardrobe: Wardrobe(core),
     );
     addTearDown(chat.dispose);
+    addTearDown(acts.dispose);
     addTearDown(chat.once.dispose);
     addTearDown(voices.dispose);
     addTearDown(films.dispose);

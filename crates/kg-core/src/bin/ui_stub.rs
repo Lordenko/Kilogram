@@ -13,6 +13,8 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+#[path = "ui_stub/act.rs"]
+mod act;
 #[path = "ui_stub/duty.rs"]
 mod duty;
 #[path = "ui_stub/panel.rs"]
@@ -25,7 +27,7 @@ mod talk;
 use kg_ipc::{
     BUILD, CacheKind, CacheLimit, CallAsk, CallNews, ChatView, FileAsk, FileNews, GuardAsk,
     GuardNews, Heap, LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor,
-    PlayAsk, PlayNews, Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
+    PlayAsk, PlayNews, Receiver, ReplyTo, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
 use kg_ipc::{LastSeen, Need, Notify, Spot, SystemAsk, SystemNews, WarmAsk, WarmNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
@@ -200,6 +202,10 @@ fn serve(core: UnixStream) -> io::Result<()> {
                         },
                         frame => frame,
                     };
+                    let frame = match frame {
+                        None => act::command(command, rest)?,
+                        frame => frame,
+                    };
                     if let Some(frame) = frame {
                         let mut core = core.lock().unwrap_or_else(PoisonError::into_inner);
                         core.write_all(&frame)?;
@@ -260,7 +266,7 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
         // Друге слово — не відповідь, а строк.
         "send-once" => FileAsk::SendPicked {
             chat,
-            reply: 0,
+            reply: ReplyTo::default(),
             once: Some(match second {
                 "3" => OnceFor::Three,
                 "10" => OnceFor::Ten,
@@ -273,7 +279,7 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
         },
         _ => FileAsk::SendPicked {
             chat,
-            reply: id,
+            reply: id.into(),
             once: None,
             quiet: command == "send-quietly",
             marks: &[],
@@ -332,7 +338,7 @@ fn play_command(command: &str, rest: &str) -> ToCore<'static> {
         "record" => PlayAsk::Record,
         "send-record" => PlayAsk::SendRecord {
             chat,
-            reply: id,
+            reply: id.into(),
             once: number() == Some(1),
         },
         _ => PlayAsk::DropRecord,
@@ -584,7 +590,7 @@ fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
         "send" => ToCore::Send {
             chat,
             topic: 0,
-            reply: id,
+            reply: id.into(),
             quiet: false,
             marks: &[],
             text,
@@ -635,6 +641,7 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
         }
         talk::tell_more(told, m)?;
         duty::tell_more(told, m)?;
+        act::tell_more(told, m)?;
         panel::tell_more(told, m)?;
     }
     Ok(())
@@ -766,6 +773,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             ToUi::Talk(news) => talk::tell(told, &news)?,
             ToUi::Scene(news) => scene::tell(told, news)?,
             ToUi::Duty(news) => duty::tell(told, &news)?,
+            ToUi::Act(news) => act::tell(told, &news)?,
             ToUi::Panel(news) => panel::tell(told, &news)?,
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;

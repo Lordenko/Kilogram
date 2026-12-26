@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kReleaseMode;
 
 import 'accounts.dart';
+import 'acts.dart';
 import 'calls.dart';
 import 'chats.dart';
 import 'designs.dart';
@@ -15,6 +16,7 @@ import 'system.dart';
 import 'talk.dart';
 
 export 'accounts.dart';
+export 'acts.dart';
 export 'calls.dart';
 export 'chats.dart';
 export 'designs.dart';
@@ -109,6 +111,10 @@ abstract interface class CoreClient {
   /// [DutyChanged].
   DutyClient get duty;
 
+  /// Кілька чатів чи повідомлень одразу, звук, переходи, скарга, спільні папки. Відповідь —
+  /// [ActChanged].
+  ActClient get acts;
+
   /// Емодзі, стікери, GIF, перетягнуте й вставлене. Відповідь — [PanelChanged].
   PanelClient get panel;
 
@@ -138,13 +144,13 @@ abstract interface class CoreClient {
   /// Старіші чи новіші за [from]. Відповідь — [HistoryLoaded].
   void loadHistory(int chat, {required int from, required bool newer});
 
-  /// Надіслати текст; [topic] — 0 чи тема, [reply] — 0 чи номер повідомлення, [quiet] — без звуку в
-  /// тих, хто одержить. `false` — задовгий: ядро його не отримало, тож текст мусить лишитись у полі.
+  /// Надіслати текст; [topic] — 0 чи тема, [reply] — на що відповідь, [quiet] — без звуку в тих, хто
+  /// одержить. `false` — задовгий: ядро його не отримало, тож текст мусить лишитись у полі.
   bool sendText(
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
   });
@@ -225,7 +231,7 @@ abstract interface class CoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
@@ -299,7 +305,11 @@ abstract interface class CoreClient {
   void recordVoice();
 
   /// Досить: надіслати записане; [once] — послухати його можна буде лише раз.
-  void sendVoice(int chat, {int reply = 0, bool once = false});
+  void sendVoice(
+    int chat, {
+    ReplySpot reply = ReplySpot.none,
+    bool once = false,
+  });
 
   /// Досить: забути записане.
   void dropVoice();
@@ -740,6 +750,13 @@ final class DutyChanged extends ChatEvent {
   const DutyChanged(this.news);
 
   final DutyNews news;
+}
+
+/// Новина про дії: місце, хто прочитав, скарга, посилання, запрошення, теги.
+final class ActChanged extends ChatEvent {
+  const ActChanged(this.news);
+
+  final ActNews news;
 }
 
 /// Новина панелі: набори, стікери, GIF, власні емодзі, перетягнуте.

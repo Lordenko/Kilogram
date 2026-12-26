@@ -104,7 +104,7 @@ pub(crate) const fn trust(from: kg_ipc::Trust) -> to::TrustKind {
     }
 }
 
-fn mark(from: ReactionMark) -> to::ReactionMarkInfo {
+pub(crate) fn mark(from: ReactionMark) -> to::ReactionMarkInfo {
     let (emoji, custom, paid) = match from {
         ReactionMark::Emoji(emoji) => (emoji, 0, false),
         ReactionMark::Custom(id) => (String::new(), id, false),

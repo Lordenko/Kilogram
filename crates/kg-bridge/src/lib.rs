@@ -26,6 +26,8 @@
 #[global_allocator]
 static ALLOC: kg_secmem::ZeroizingAlloc = kg_secmem::ZeroizingAlloc::system();
 
+#[cfg(target_os = "linux")]
+mod acts;
 pub mod api;
 #[cfg(target_os = "linux")]
 mod calls;

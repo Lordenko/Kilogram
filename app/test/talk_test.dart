@@ -34,6 +34,9 @@ class _Core extends FakeCoreClient {
   @override
   final HeardTalk talk = HeardTalk();
 
+  @override
+  final HeardAct acts = HeardAct();
+
   List<String> take() {
     final List<String> taken = <String>[...commands];
     commands.clear();
@@ -67,7 +70,7 @@ class _Core extends FakeCoreClient {
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
   }) {
@@ -462,9 +465,9 @@ void main() {
     await _choose(tester, _l10n.talkPin);
     await _menuOf(tester, _row(_ann));
     await _choose(tester, _l10n.talkArchive);
-    expect(core.talk.take(), <String>[
-      'pinChat(main, $_ann, on: true)',
-      'archiveChat($_ann, on: true)',
+    expect(core.acts.take(), <String>[
+      'pin(main, [$_ann], on: true)',
+      'onChats(archive, [$_ann])',
     ]);
     await _emit(tester, core, const ChatRefused(_ann, ChatRefusal.tooMany));
     expect(find.text(_l10n.chatFailedTooMany), findsOneWidget);
@@ -793,7 +796,9 @@ void main() {
       await _tell(
         tester,
         core,
-        const DraftChanged(Draft(chat: _ann, reply: 1, text: 'from the phone')),
+        const DraftChanged(
+          Draft(chat: _ann, reply: ReplySpot(1), text: 'from the phone'),
+        ),
       );
       expect(find.text('from the phone'), findsOneWidget);
       expect(find.text(_l10n.messageReplyTo('Ann')), findsOneWidget);
@@ -1116,7 +1121,10 @@ void main() {
         chat: _news,
         kind: ChatKind.channel,
         title: 'News',
-        more: ChatMore(canJoin: !inside, canLeave: inside),
+        more: ChatMore(
+          canJoin: !inside,
+          acts: ChatActs(delete: inside, leave: inside),
+        ),
       ),
     );
     await _emit(tester, core, info(inside: false));
@@ -1127,11 +1135,9 @@ void main() {
     await tester.tap(find.byTooltip(_l10n.chatActions));
     await _settle(tester);
     await _choose(tester, _l10n.talkLeaveChannel);
-    expect(core.talk.take(), isEmpty);
+    expect(core.acts.take(), isEmpty);
     await _press(tester, find.widgetWithText(FilledButton, _l10n.talkLeave));
-    expect(core.talk.take(), <String>['joinChat($_news, on: false)']);
-    // Його більше немає, як людина й хотіла: це не помилка.
-    await _emit(tester, core, const ChatRefused(_news, ChatRefusal.gone));
+    expect(core.acts.take(), <String>['onChats(delete, [$_news])']);
     expect(find.byType(MessageField), findsNothing);
     expect(find.text(_l10n.chatFailedGone), findsNothing);
     expect(find.text(_l10n.chatNothingOpen), findsOneWidget);

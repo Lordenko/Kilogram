@@ -1,6 +1,7 @@
 /// Панель емодзі, стікерів і GIF, перетягнуте й вставлене. Те саме, що `kg_ipc::panel`.
 library;
 
+import 'acts.dart';
 import 'chats.dart';
 
 /// Чат, якого немає: його «повідомлення» — документи панелі й власні емодзі (`kg_ipc::LIBRARY`).
@@ -35,7 +36,7 @@ abstract interface class PanelClient {
     int chat,
     int doc, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     bool quiet = false,
   });
 

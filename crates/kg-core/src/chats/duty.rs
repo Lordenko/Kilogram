@@ -13,18 +13,19 @@ use kg_ipc::{
     AboutAsk, AdAct, AdInfo, AdList, AdPlace, AdReport, AdStep, BotBar, BotInfo, BotList, CardInfo,
     ChatKind, ChatRefusal, Content, DutyAsk, DutyNews, FactsInfo, FoundBot, Guard, LaterAsk,
     LaterList, LinkAsk, LinkInfo, LinkStep, MarkKind, Named, POLL_TEXT_MAX, PollAsk, Posted,
-    ReactAct, Reacting, ReactionChoice, ToUi, Trust, WHEN_ONLINE, unpack,
+    ReactAct, Reacting, ReactionChoice, ReplyTo, ToUi, Trust, WHEN_ONLINE, unpack,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
     Chats, Header, Mark, Message, Poll, Room, Shown, Touched, peer_flags, poll_flags,
 };
 
+use super::acts::answering;
 use super::links::{self, Target};
 use super::{Answer, Book, Stamp, TEXT_MAX, View, clean, extra, fits, kind, talk};
 use crate::net::{
-    self, Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Postponed, Work,
-    channel_number, line, one_line,
+    self, ActWork, Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Postponed,
+    Work, channel_number, line, one_line,
 };
 use crate::secret::is_secret;
 
@@ -69,7 +70,7 @@ pub(crate) enum Errand {
     },
     NewPoll(Box<Ballot>),
     Later(i64),
-    SendLater(Box<Postponed>),
+    SendLater(Box<Postponed>, ReplyTo),
     MoveLater {
         chat: i64,
         id: i32,
@@ -143,7 +144,7 @@ impl Errand {
             | Self::Disconnect(chat)
             | Self::Start(chat) => *chat,
             Self::NewPoll(new) => new.chat,
-            Self::SendLater(new) => new.chat,
+            Self::SendLater(new, _) => new.chat,
             Self::Connect(how) => how.bot,
             Self::Ad(..) | Self::Bots | Self::FindBot(_) => 0,
         }
@@ -153,7 +154,7 @@ impl Errand {
     pub(super) fn posting(&self) -> Option<u32> {
         match self {
             Self::NewPoll(new) => Some(new.number),
-            Self::SendLater(new) => Some(new.number),
+            Self::SendLater(new, _) => Some(new.number),
             _ => None,
         }
     }
@@ -224,16 +225,20 @@ impl From<DutyAsk<'_>> for Errand {
                     date,
                     marks,
                     text,
-                } => Self::SendLater(Box::new(Postponed {
-                    number,
-                    chat,
-                    topic,
-                    reply: i32::try_from(reply).unwrap_or(0).max(0),
-                    random: 0,
-                    date,
-                    text: text.to_owned(),
-                    marks: marks.to_vec(),
-                })),
+                } => Self::SendLater(
+                    Box::new(Postponed {
+                        number,
+                        chat,
+                        topic,
+                        reply: 0,
+                        quote: None,
+                        random: 0,
+                        date,
+                        text: text.to_owned(),
+                        marks: marks.to_vec(),
+                    }),
+                    reply,
+                ),
                 LaterAsk::Move { chat, id, date } => Self::MoveLater { chat, id, date },
                 LaterAsk::Now { chat, id } => Self::SendNow { chat, id },
                 LaterAsk::Delete { chat, id } => Self::DropLater { chat, id },
@@ -428,6 +433,7 @@ fn later_shown(db: &Chats<'_>, m: &Message) -> Result<Shown, StoreError> {
         text: m.text.clone(),
         marks: m.marks.clone(),
         detail: m.detail.clone(),
+        replacing: false,
         origin: m.origin.clone(),
         reply: None,
         edited: false,
@@ -466,7 +472,7 @@ impl Book {
             Errand::ClosePoll { chat, id } => close_poll(db, chat, id, stamp.now),
             Errand::NewPoll(new) => new_poll(db, *new, stamp),
             Errand::Later(chat) => self.watch_later(db, chat, stamp.now),
-            Errand::SendLater(new) => send_later(db, *new, stamp),
+            Errand::SendLater(new, reply) => send_later(db, *new, reply, stamp),
             Errand::MoveLater { chat, id, date } => {
                 if date <= stamp.now {
                     return Ok(Answer::refuse(chat, ChatRefusal::Failed));
@@ -1140,6 +1146,11 @@ impl Book {
                 });
                 return Answer::from(DutyWork::Resolve(number, name));
             }
+            // Що за папка, скаже сервер: відповідь — `ActNews::Invited`.
+            Target::Folder(slug) => {
+                answer.works.push(Work::Act(ActWork::Invited(slug)));
+                return answer;
+            }
             Target::Private { .. } | Target::Bad => LinkStep::Failed,
             Target::Unsupported => LinkStep::Unsupported,
         };
@@ -1499,7 +1510,7 @@ fn join(answer: &mut Answer, more: Answer) {
 }
 
 /// Чи в нас Premium: від цього залежить, скільки реакцій можна поставити й чи можна захистити чат.
-fn is_premium(db: &Chats<'_>) -> Result<bool, StoreError> {
+pub(super) fn is_premium(db: &Chats<'_>) -> Result<bool, StoreError> {
     let own = db.raw_own(ChatKind::Saved.code())?;
     let own = own.and_then(|(layer, tl)| net::acquaint(layer, &tl));
     Ok(own.is_some_and(|own| own.premium))
@@ -1621,7 +1632,12 @@ fn new_poll(db: &Chats<'_>, mut new: Ballot, stamp: Stamp) -> Result<Answer, Sto
     Ok(Answer::from(DutyWork::NewPoll(Box::new(new))))
 }
 
-fn send_later(db: &Chats<'_>, mut new: Postponed, stamp: Stamp) -> Result<Answer, StoreError> {
+fn send_later(
+    db: &Chats<'_>,
+    mut new: Postponed,
+    reply: ReplyTo,
+    stamp: Stamp,
+) -> Result<Answer, StoreError> {
     let (chat, topic) = (new.chat, new.topic);
     let refuse = |why| Ok(Answer::refuse(chat, why));
     let room = match writes(db, Room { chat, topic })? {
@@ -1637,6 +1653,10 @@ fn send_later(db: &Chats<'_>, mut new: Postponed, stamp: Stamp) -> Result<Answer
     match clean(&new.text, &new.marks, TEXT_MAX) {
         Ok((text, _)) if text.is_empty() => return refuse(ChatRefusal::Failed),
         Ok((text, marks)) => (new.text, new.marks) = (text, marks),
+        Err(why) => return refuse(why),
+    }
+    match answering(db, chat, reply)? {
+        Ok(to) => (new.reply, new.quote) = (to.reply, to.quote.map(|quote| *quote)),
         Err(why) => return refuse(why),
     }
     new.topic = room.topic;

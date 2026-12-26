@@ -52,6 +52,25 @@ class _Core extends FakeCoreClient {
   void readChat(int chat, int id) {}
 
   @override
+  bool sendText(
+    int chat,
+    String text, {
+    int topic = 0,
+    ReplySpot reply = ReplySpot.none,
+    List<Mark> marks = const <Mark>[],
+    bool quiet = false,
+  }) {
+    commands.add(
+      <String>[
+        'send $text',
+        for (final Mark mark in marks)
+          '${mark.kind.name} ${mark.start} ${mark.len}',
+      ].join(' '),
+    );
+    return true;
+  }
+
+  @override
   void unpickFiles() => commands.add('unpick');
 
   @override
@@ -377,6 +396,26 @@ void main() {
       expect(find.text(_l10n.composerToSecret('Оля')), findsOneWidget);
     });
 
+    // Оформлення їде запечатаним разом зі словами (AUDIT.md D122).
+    testWidgets('sends words the way they are marked', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _openSecret(tester, SecretStage.open);
+      await tester.enterText(_field, 'secret');
+      await tester.pump();
+      tester.widget<TextField>(_field).controller!.selection =
+          const TextSelection(baseOffset: 0, extentOffset: 6);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      core.take();
+      await _tap(tester, find.byTooltip(_l10n.composerSend));
+      expect(core.take().first, 'send secret spoiler 0 6');
+    });
+
     testWidgets('keeps the way of the focus to itself', (
       WidgetTester tester,
     ) async {
@@ -499,6 +538,7 @@ void main() {
     expect(_items(tester), <String>[
       _l10n.messageReply,
       _l10n.messageCopy,
+      _l10n.actSelect,
       _l10n.messageDelete,
     ]);
     await _tap(tester, find.text(_l10n.messageDelete));

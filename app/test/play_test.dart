@@ -134,8 +134,11 @@ class _Core extends FakeCoreClient {
   void recordVoice() => commands.add('record');
 
   @override
-  void sendVoice(int chat, {int reply = 0, bool once = false}) =>
-      commands.add('voice $reply${once ? ' once' : ''}');
+  void sendVoice(
+    int chat, {
+    ReplySpot reply = ReplySpot.none,
+    bool once = false,
+  }) => commands.add('voice $reply${once ? ' once' : ''}');
 
   @override
   void dropVoice() => commands.add('drop');
@@ -664,7 +667,7 @@ void main() {
 
       final Recorder second = recorder()..start();
       second.apply(const RecordChanged(on: true, listening: true));
-      second.send(_chat, reply: 9);
+      second.send(_chat, reply: const ReplySpot(9));
       expect(core.take(), <String>['record', 'voice 9']);
       // Нічого не пишемо, а мікрофон слухає: спинити, хоч чий би це був запис.
       final Recorder idle = recorder()
@@ -885,7 +888,7 @@ void main() {
         tester,
         core,
         const TalkChanged(
-          DraftChanged(Draft(chat: _chat, reply: 77, text: 'later')),
+          DraftChanged(Draft(chat: _chat, reply: ReplySpot(77), text: 'later')),
         ),
       );
       await tester.enterText(_field, '');

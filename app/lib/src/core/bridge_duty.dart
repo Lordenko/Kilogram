@@ -2,6 +2,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api.dart' as rust show ChatRefusedWhy;
 import '../rust/api/duty.dart' as rust;
+import 'bridge_act.dart';
 import 'bridge_core_client.dart';
 import 'bridge_talk.dart';
 import 'duty.dart';
@@ -58,7 +59,7 @@ class BridgeDuty implements DutyClient {
         number: number,
         chat: message.chat,
         topic: message.topic,
-        reply: message.reply,
+        reply: replyTo(message.reply),
         date: date ?? whenOnline,
         text: message.text,
         marks: marksTo(message.marks),
@@ -154,7 +155,7 @@ DutyNews? dutyNews(rust.DutyInfo info) {
       chat: choice.chat,
       id: choice.id,
       limit: choice.limit,
-      marks: choice.marks.map(_mark).toList(growable: false),
+      marks: choice.marks.map(reactionMarkFrom).toList(growable: false),
     );
   }
   if (info.later case final rust.LaterListInfo list) {
@@ -248,7 +249,7 @@ Trust trustFrom(rust.TrustKind trust) => switch (trust) {
   rust.TrustKind.fake => Trust.fake,
 };
 
-ReactionMark _mark(rust.ReactionMarkInfo mark) => switch (mark) {
+ReactionMark reactionMarkFrom(rust.ReactionMarkInfo mark) => switch (mark) {
   _ when mark.paid => const ReactionMark.star(),
   _ when mark.custom != 0 => ReactionMark.custom(mark.custom),
   _ => ReactionMark.emoji(mark.emoji),
@@ -256,7 +257,7 @@ ReactionMark _mark(rust.ReactionMarkInfo mark) => switch (mark) {
 
 List<Reaction> reactionsFrom(List<rust.ReactionInfo> all) => <Reaction>[
   for (final rust.ReactionInfo one in all)
-    Reaction(_mark(one.mark), count: one.count, mine: one.mine),
+    Reaction(reactionMarkFrom(one.mark), count: one.count, mine: one.mine),
 ];
 
 Poll? pollFrom(rust.PollInfo? poll) => switch (poll) {
