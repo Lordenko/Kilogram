@@ -6487,6 +6487,7 @@ impl SseDecode for crate::api::ContentKind {
             25 => crate::api::ContentKind::Screenshot,
             26 => crate::api::ContentKind::Guarded,
             27 => crate::api::ContentKind::GuardAsked,
+            28 => crate::api::ContentKind::Cleared,
             _ => unreachable!("Invalid variant for ContentKind: {}", inner),
         };
     }
@@ -11523,6 +11524,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ContentKind {
             Self::Screenshot => 25.into_dart(),
             Self::Guarded => 26.into_dart(),
             Self::GuardAsked => 27.into_dart(),
+            Self::Cleared => 28.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -14886,6 +14888,7 @@ impl SseEncode for crate::api::ContentKind {
                 crate::api::ContentKind::Screenshot => 25,
                 crate::api::ContentKind::Guarded => 26,
                 crate::api::ContentKind::GuardAsked => 27,
+                crate::api::ContentKind::Cleared => 28,
                 _ => {
                     unimplemented!("");
                 }

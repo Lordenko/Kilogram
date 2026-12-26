@@ -610,6 +610,7 @@ fn action(action: &enums::MessageAction) -> (Content, String) {
         A::ChatEditPhoto(_) | A::ChatDeletePhoto => Content::PhotoChanged,
         A::PinMessage => Content::Pinned,
         A::PhoneCall(_) | A::GroupCall(_) | A::ConferenceCall(_) => Content::Call,
+        A::HistoryClear => Content::Cleared,
         A::SetMessagesTtl(a) => return (Content::TimerChanged, a.period.max(0).to_string()),
         _ => Content::Service,
     };

@@ -585,6 +585,14 @@ fn service(id: i32, action: enums::MessageAction) -> enums::Message {
     raw.into()
 }
 
+/// Мітка, з якою очищений чат стоїть у списку далі.
+#[test]
+fn a_cleared_history_leaves_a_mark() {
+    let mark = message(&service(8, enums::MessageAction::HistoryClear), ME).unwrap();
+    assert_eq!(mark.content, Content::Cleared.code());
+    assert!(mark.flags & message_flags::SERVICE != 0);
+}
+
 #[test]
 fn a_topic_begins_with_its_own_message() {
     let created = types::MessageActionTopicCreate {

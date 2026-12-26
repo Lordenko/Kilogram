@@ -168,9 +168,11 @@ pub enum Content {
     Guarded,
     /// Служебне: просять знову дозволити копіювати; подробиця `1` — відповіді вже не треба.
     GuardAsked,
+    /// Служебне: історію очищено. Сервер лишає його замість останнього стертого.
+    Cleared,
 }
 
-const CONTENTS: [Content; 28] = [
+const CONTENTS: [Content; 29] = [
     Content::Text,
     Content::Photo,
     Content::Video,
@@ -199,6 +201,7 @@ const CONTENTS: [Content; 28] = [
     Content::Screenshot,
     Content::Guarded,
     Content::GuardAsked,
+    Content::Cleared,
 ];
 
 /// Чи відкривали одноразове.
@@ -1195,10 +1198,11 @@ mod tests {
         assert_eq!(Content::Screenshot.code(), 25);
         assert_eq!(Content::Guarded.code(), 26);
         assert_eq!(Content::GuardAsked.code(), 27);
-        for code in 0..28 {
+        assert_eq!(Content::Cleared.code(), 28);
+        for code in 0..29 {
             assert_eq!(Content::from_code(code).map(Content::code), Some(code));
         }
-        assert_eq!(Content::from_code(28), None);
+        assert_eq!(Content::from_code(29), None);
         let kinds = [
             ChatKind::Person,
             ChatKind::Bot,

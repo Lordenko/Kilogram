@@ -77,6 +77,7 @@ String contentText(
       out ? l10n.contentSecretInviteOut : l10n.contentSecretInvite(other),
     Content.screenshot => l10n.contentScreenshot(out ? l10n.chatYou : other),
     Content.guarded || Content.guardAsked => '',
+    Content.cleared => l10n.contentCleared,
   };
   // Одноразове — без будь-якої подробиці, навіть якби ядро її дало (інваріант 15).
   if (detail.isEmpty || content == Content.oneTime) {

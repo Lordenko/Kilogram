@@ -451,6 +451,8 @@
   "@contentTimerChanged": {"description": "Service message."},
   "contentService": "Chat event",
   "@contentService": {"description": "Service message of another kind."},
+  "contentCleared": "History cleared",
+  "@contentCleared": {"description": "Service line in a chat: its history was cleared."},
   "securityDevBuild": "This is a developer build: files, memory and what is erased in secret chats are protected less than in a real one. Do not log in with your main account.",
   "@securityDevBuild": {"description": "Permanent note on the security screen of a developer build only; a release never shows it."},
   "securityInputMethod": "If you type with an input method that has a dictionary (fcitx5, IBus), it keeps the words you type on the disk outside Kilogram and may send them over the network. You can turn this off in its settings.",

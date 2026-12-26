@@ -210,6 +210,8 @@ fn leaving(server: &mut Server, session: &mut Stub) {
     let _ = open_chat(session, FRIEND, 1);
     session.say(&format!("clear me {FRIEND}"));
     server.expect(&format!("cleared {FRIEND} false"));
+    // Ядро перепитує про чат, і з міткою «історію очищено» він лишається в списку.
+    server.expect(&format!("asked peek [{FRIEND}]"));
     session.say(&format!("drop both {OTHER}"));
     server.expect(&format!("dropped {OTHER} true"));
     session.say(&format!("drop me {FAMILY}"));
@@ -230,6 +232,7 @@ fn leaving(server: &mut Server, session: &mut Stub) {
                 .any(|row| row.starts_with(&format!("row {chat} ")))
         };
         if !left(OTHER) && !left(FAMILY) {
+            assert!(left(FRIEND), "очищений чат зник зі списку");
             break;
         }
         assert!(line.starts_with("chats "));

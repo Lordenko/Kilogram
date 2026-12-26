@@ -156,6 +156,25 @@ impl World {
         i32::try_from(ids.len()).ok()
     }
 
+    /// Очищення: як і в справжнього сервера, замість останнього повідомлення лишається мітка —
+    /// саме з нею чат стоїть у списку далі.
+    fn clear(&mut self, chat: i64) -> Option<i32> {
+        let Some(last) = self.top(chat).map(|l| l.id) else {
+            return Some(0);
+        };
+        let own = self.letters.iter().filter(|l| l.chat == chat);
+        let ids: Vec<i32> = own.map(|l| l.id).filter(|id| *id != last).collect();
+        for id in &ids {
+            self.remove(chat, *id)?;
+        }
+        let letter = self.letter(chat, last)?;
+        letter.text.clear();
+        (letter.media, letter.reply, letter.album) = (None, None, None);
+        letter.talk = LetterTalk::event(enums::MessageAction::HistoryClear);
+        self.happen(chat, What::Edited { chat, id: last });
+        i32::try_from(ids.len() + 1).ok()
+    }
+
     /// Очищення, видалення чату й вихід.
     fn leaving(&mut self, body: &[u8]) -> Option<(&'static str, Answer)> {
         self.on(
@@ -163,7 +182,11 @@ impl World {
             body,
             |world, r: functions::messages::DeleteHistory| {
                 let chat = number(&r.peer)?;
-                let count = world.wipe(chat)?;
+                let count = if r.just_clear {
+                    world.clear(chat)?
+                } else {
+                    world.wipe(chat)?
+                };
                 world.chat(chat)?.talk.away = !r.just_clear;
                 let what = if r.just_clear { "cleared" } else { "dropped" };
                 say(&format!("{what} {chat} {}", r.revoke));

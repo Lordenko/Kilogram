@@ -1204,6 +1204,7 @@ Content contentFrom(rust.ContentKind kind) => switch (kind) {
   rust.ContentKind.screenshot => Content.screenshot,
   rust.ContentKind.guarded => Content.guarded,
   rust.ContentKind.guardAsked => Content.guardAsked,
+  rust.ContentKind.cleared => Content.cleared,
 };
 
 LoginStep _loginStep(rust.LoginInfo info) => switch (info.step) {

@@ -74,6 +74,7 @@ pub(crate) const fn content(from: Content) -> api::ContentKind {
         Content::Screenshot => api::ContentKind::Screenshot,
         Content::Guarded => api::ContentKind::Guarded,
         Content::GuardAsked => api::ContentKind::GuardAsked,
+        Content::Cleared => api::ContentKind::Cleared,
     }
 }
 

@@ -34,6 +34,16 @@ pub struct LetterTalk {
     action: Option<enums::MessageAction>,
 }
 
+impl LetterTalk {
+    /// Службове повідомлення.
+    pub fn event(action: enums::MessageAction) -> Self {
+        Self {
+            action: Some(action),
+            ..Self::default()
+        }
+    }
+}
+
 struct Topic {
     id: i32,
     title: String,
