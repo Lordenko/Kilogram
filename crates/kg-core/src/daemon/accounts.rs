@@ -236,6 +236,7 @@ impl Daemon {
     /// Профіль закривають: ні чатів, ні файлів, ні входу. Мережа забуває своє сама.
     pub(super) fn forget_accounts(&mut self) {
         self.player.hush();
+        self.hush_keys();
         self.killed.extend(self.player.take_killed());
         for seat in self.seats() {
             self.outside.send((seat, 0), Errand::Close);

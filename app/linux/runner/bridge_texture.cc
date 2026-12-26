@@ -13,7 +13,7 @@ using CopyFn = bool (*)(uint32_t which, uint8_t* out, size_t len);
 
 constexpr uint32_t kOnce = 0;
 constexpr const char* kChannels[] = {"kilogram/once", "kilogram/call/theirs",
-                                     "kilogram/call/ours"};
+                                     "kilogram/call/ours", "kilogram/round"};
 // Рухомі стікери: `kilogram/sticker/<місце>`. Місць — `moving::PLACES`.
 constexpr uint32_t kStickers = G_N_ELEMENTS(kChannels);
 constexpr uint32_t kPlaces = 8;

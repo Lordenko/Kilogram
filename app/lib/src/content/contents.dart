@@ -11,6 +11,7 @@ import 'plain.dart';
 import 'poll.dart';
 import 'reactions.dart';
 import 'scene.dart';
+import 'song.dart';
 import 'sticker.dart';
 import 'voice.dart';
 
@@ -40,6 +41,7 @@ BubbleContent contentOf(BuildContext context, MessageScene scene) {
         null => namedContent,
         Media(picture: true) => photoContent,
         Media(voice: Voice()) => voiceContent,
+        Media(song: int()) => songContent,
         Media(isSticker: true) => stickerContent,
         Media(kind: MediaKind.round) => roundContent,
         Media(kind: MediaKind.video || MediaKind.gif) => filmContent,

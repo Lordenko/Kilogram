@@ -6,6 +6,7 @@ import '../design/generated.dart';
 import 'ad_view.dart';
 import 'duty_actions.dart';
 import 'duty_strips.dart';
+import 'music_bar.dart';
 import 'pinned_strip.dart';
 import 'record_panel.dart';
 import 'stock_actions.dart';
@@ -54,6 +55,7 @@ typedef MessageActions = Iterable<MessageAction> Function(
 
 const List<MessageActions> messageActions = <MessageActions>[
   voiceActions,
+  musicActions,
   stockActions,
   dutyActions,
 ];

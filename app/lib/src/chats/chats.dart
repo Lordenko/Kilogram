@@ -19,6 +19,7 @@ import 'forwarding.dart';
 import 'kept.dart';
 import 'library.dart';
 import 'marks.dart';
+import 'music.dart';
 import 'once_show.dart';
 import 'people.dart';
 import 'picks.dart';
@@ -128,7 +129,9 @@ class Chats extends ChangeNotifier {
 
   /// Теж не частина чату: голосове дослуховують і поза ним.
   late final VoiceShow voices = VoiceShow(_core, _sayPlay);
+  late final MusicShow music = MusicShow(_core.studio);
   late final Films films = Films(_core, _sayPlay);
+  final RecordMode _recordMode = RecordMode();
   late final FileCache cache = FileCache(_core);
   late final Faces faces = Faces(_core);
   late final Library library = Library(_core, films);
@@ -161,6 +164,7 @@ class Chats extends ChangeNotifier {
             once.gone(event.chat, event.ids);
             films.gone(event.chat, event.ids);
             voices.gone(event.chat, event.ids);
+            music.gone(event.chat, event.ids);
             _kept.gone(event.chat, event.ids);
           case MessagesChanged():
             _kept.changed(event.chat, event.messages);
@@ -230,6 +234,7 @@ class Chats extends ChangeNotifier {
       case ChatForgotten():
         _kept.forget(event.chat, event.topic);
         films.forget(event.chat);
+        music.forget(event.chat);
         open?.forgotten(event);
       case OnceEvent():
         once.apply(event);
@@ -447,8 +452,10 @@ class Chats extends ChangeNotifier {
       room: _kept.room,
       once: once,
       voices: voices,
+      music: music,
       films: films,
       confirms: () => prefs.confirm,
+      recordMode: _recordMode,
       following: following,
       acts: acts,
       peeks: peeks,
@@ -778,6 +785,7 @@ class Chats extends ChangeNotifier {
     // Від секретного чату на екрані не лишається нічого, а чуже маленьке грає далі.
     if (open case OpenChat(kind: ChatKind.secret, :final int chat)) {
       films.forget(chat);
+      music.forget(chat);
     }
     if (open case final OpenChat open) {
       voices.leave(open.chat, open.title);
@@ -856,6 +864,7 @@ class Chats extends ChangeNotifier {
     once.dispose();
     films.dispose();
     voices.dispose();
+    music.dispose();
     cache.dispose();
     faces.dispose();
     acts.dispose();
@@ -894,16 +903,19 @@ class OpenChat extends ChangeNotifier {
     KeptChat? left,
     required this.once,
     required this.voices,
+    required this.music,
     required this.films,
     required this.confirms,
     required this.following,
     required this.acts,
     this.peeks = false,
+    RecordMode? recordMode,
     required this.wardrobe,
     this.topic = 0,
     this._topicName = '',
     int at = 0,
-  }) : window = left?.window ?? ChatWindow(),
+  }) : recordMode = recordMode ?? RecordMode(),
+       window = left?.window ?? ChatWindow(),
        pictures = left?.pictures ?? _picturesOf(_core, _row.chat, room),
        info = left?.info,
        pins = left?.pins,
@@ -976,10 +988,12 @@ class OpenChat extends ChangeNotifier {
   final ChatWindow window;
   final OnceShow once;
   final VoiceShow voices;
+  final MusicShow music;
   final Films films;
 
   /// Чи перепитувати перед надсиланням.
   final bool Function() confirms;
+  final RecordMode recordMode;
   late final Recorder recorder = Recorder(
     _core,
     sayPlay,
@@ -1892,12 +1906,14 @@ class OpenChat extends ChangeNotifier {
     _showAgain?.call();
   }
 
-  void startRecording() {
+  /// Голосове чи кружечок; те саме кнопка запису робитиме й далі.
+  void startRecording({required bool round}) {
     forgetRefusal();
     // Динаміки поруч із мікрофоном записались би теж.
     voices.stop();
     films.hush();
-    recorder.start();
+    recordMode.round = round;
+    recorder.start(round: round);
   }
 
   /// [sure] — людину вже перепитали.

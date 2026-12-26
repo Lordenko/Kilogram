@@ -174,6 +174,7 @@ fn media(media: kg_ipc::Media) -> api::MediaInfo {
             seconds: media.seconds,
             unseen: media.unheard,
         }),
+        song: (media.kind == kg_ipc::MediaKind::Music).then_some(media.seconds),
         save: media.save,
         spoiler: media.spoiler,
         tiny_width,

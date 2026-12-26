@@ -16,6 +16,7 @@ import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/chat_texts.dart';
 import 'package:kilogram/src/screens/message_bubble.dart';
 import 'package:kilogram/src/screens/message_list.dart';
+import 'package:kilogram/src/screens/music_bar.dart';
 import 'package:kilogram/src/screens/quote_bar.dart';
 import 'package:kilogram/src/screens/record_panel.dart';
 import 'package:kilogram/src/screens/storage_view.dart';
@@ -159,6 +160,19 @@ Message _voice(int id, {bool unheard = false}) => Message(
   ),
 );
 
+Message _song(int id, String title) => Message(
+  id: id,
+  date: 1000000,
+  content: Content.audio,
+  detail: title,
+  media: const Media(
+    size: 5 << 20,
+    save: true,
+    kind: MediaKind.music,
+    song: 200,
+  ),
+);
+
 Message _sticker(int id, {MediaKind kind = MediaKind.vector}) => Message(
   id: id,
   date: 1000000,
@@ -276,6 +290,151 @@ void main() {
     () => TestWidgetsFlutterBinding.ensureInitialized()
         .handleAppLifecycleStateChanged(AppLifecycleState.resumed),
   );
+
+  group('music', () {
+    const List<Song> queue = <Song>[
+      (id: 7, seconds: 200, title: 'Band — One'),
+      (id: 8, seconds: 100, title: 'Band — Two'),
+      (id: 9, seconds: 0, title: ''),
+    ];
+    final Finder bar = find.byType(MusicBar);
+    Finder inBar(Finder what) => find.descendant(of: bar, matching: what);
+
+    Future<_Core> plays(WidgetTester tester) async {
+      final _Core core = await _open(tester, <Message>[
+        _song(7, 'Band — One'),
+        _song(8, 'Band — Two'),
+      ]);
+      expect(find.byTooltip(_l10n.musicClose), findsNothing);
+      await _tap(
+        tester,
+        find.descendant(of: _at(7), matching: find.byTooltip(_l10n.musicPlay)),
+      );
+      expect(core.studio.take(), <String>['playSong($_chat, 7, from: 0)']);
+      return core;
+    }
+
+    Future<void> tells(
+      WidgetTester tester,
+      _Core core,
+      int id,
+      SongStage stage, {
+      int at = 0,
+      PlayTrouble? trouble,
+    }) => _emit(
+      tester,
+      core,
+      StudioChanged(
+        MusicChanged(
+          SongNow(chat: _chat, id: id, stage: stage, at: at, trouble: trouble),
+        ),
+      ),
+    );
+
+    testWidgets('plays in a queue and is steered from every screen', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await plays(tester);
+      await tells(tester, core, 7, SongStage.loading);
+      await _emit(
+        tester,
+        core,
+        const StudioChanged(SongsChanged(_chat, queue)),
+      );
+      await tells(tester, core, 7, SongStage.playing, at: 61000);
+      expect(inBar(find.text('Band — One')), findsOneWidget);
+      expect(find.text('1:01 / 3:20'), findsWidgets);
+      // Про присутність людини музика не каже: профіль замкнеться й під неї.
+      core.take();
+      await tester.pump(const Duration(seconds: 3));
+      expect(core.take(), isNot(contains('filming')));
+
+      // Без чату на екрані — так само.
+      await _tap(tester, find.byKey(const ValueKey<int>(_chat + 1)));
+      await _tap(tester, inBar(find.byTooltip(_l10n.musicNext)));
+      await _tap(tester, inBar(find.byTooltip(_l10n.musicPrevious)));
+      await _tap(tester, inBar(find.byTooltip(_l10n.musicPause)));
+      expect(core.studio.take(), <String>[
+        'nextSong()',
+        'previousSong()',
+        'pauseMusic()',
+      ]);
+      await tells(tester, core, 7, SongStage.paused, at: 65000);
+      await _tap(tester, inBar(find.byTooltip(_l10n.musicPlay)));
+      expect(core.studio.take(), <String>['resumeMusic()']);
+
+      // Черга: натиснуте грає, а безіменне все одно має назву.
+      expect(find.text('Band — Two'), findsNothing);
+      await _tap(tester, inBar(find.byTooltip(_l10n.musicQueueShow)));
+      expect(inBar(find.text(_l10n.contentAudio)), findsOneWidget);
+      await _tap(tester, inBar(find.text('Band — Two')));
+      expect(core.studio.take(), <String>['playSong($_chat, 8, from: 0)']);
+
+      await _tap(tester, inBar(find.byTooltip(_l10n.musicClose)));
+      expect(core.studio.take(), <String>['closeMusic()']);
+      expect(inBar(find.byType(Text)), findsNothing);
+    });
+
+    testWidgets('is moved by its slider and says why it does not play', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await plays(tester);
+      await _emit(
+        tester,
+        core,
+        const StudioChanged(SongsChanged(_chat, queue)),
+      );
+      await tells(tester, core, 7, SongStage.paused);
+      await _tap(tester, inBar(find.byType(Slider)));
+      expect(core.studio.take().single, 'seekMusic(100000)');
+      await tells(tester, core, 7, SongStage.paused, trouble: PlayTrouble.gone);
+      expect(inBar(find.text(_l10n.fileFailedGone)), findsOneWidget);
+      expect(inBar(find.byType(Slider)), findsNothing);
+      // Остання: далі нема куди. Тривалості її не знають, тож і мотати теж.
+      await tells(tester, core, 9, SongStage.paused);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(
+                of: inBar(find.byTooltip(_l10n.musicNext)),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(tester.widget<Slider>(inBar(find.byType(Slider))).onChanged, null);
+    });
+
+    testWidgets('goes with its message', (WidgetTester tester) async {
+      final _Core core = await plays(tester);
+      await _emit(
+        tester,
+        core,
+        const StudioChanged(SongsChanged(_chat, queue)),
+      );
+      await tells(tester, core, 7, SongStage.playing);
+      await _emit(tester, core, const MessagesGone(_chat, <int>[8]));
+      expect(core.studio.take(), isEmpty);
+      await _tap(tester, inBar(find.byTooltip(_l10n.musicQueueShow)));
+      expect(inBar(find.text('Band — Two')), findsNothing);
+      await _emit(tester, core, const MessagesGone(_chat, <int>[7]));
+      expect(core.studio.take(), <String>['closeMusic()']);
+      expect(inBar(find.byType(Text)), findsNothing);
+    });
+
+    /// Назва пісні з секретного чату на екрані не лишається, коли чат закрито.
+    testWidgets('of a secret chat ends with it', (WidgetTester tester) async {
+      final _Core core = await _open(tester, <Message>[
+        _song(7, 'Band — One'),
+      ], kind: ChatKind.secret);
+      await tells(tester, core, 7, SongStage.playing);
+      core.studio.take();
+      await _tap(tester, find.byKey(const ValueKey<int>(_chat + 1)));
+      expect(core.studio.take(), <String>['closeMusic()']);
+      expect(inBar(find.byType(Text)), findsNothing);
+    });
+  });
 
   group('albums', () {
     List<Message> of(List<int> albums) => <Message>[
@@ -694,7 +853,7 @@ void main() {
       final _Core core = await _open(tester, <Message>[_voice(1)]);
       await _tap(tester, find.byTooltip(_l10n.voicePlay));
       core.take();
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       expect(core.take(), <String>['silence', 'record']);
       expect(find.byType(RecordPanel), findsOneWidget);
       // Кнопки — біля краю, хай який короткий час перед ними.
@@ -716,12 +875,12 @@ void main() {
       await _emit(tester, core, const RecordChanged(on: false));
       expect(find.byType(RecordPanel), findsNothing);
 
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       await _tap(tester, find.byTooltip(_l10n.recordDrop));
       expect(core.take(), <String>['record', 'drop']);
       expect(find.byType(RecordPanel), findsNothing);
 
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       await _emit(
         tester,
         core,
@@ -731,13 +890,85 @@ void main() {
       expect(find.text(_l10n.playFailedNoDevice), findsOneWidget);
     });
 
+    testWidgets('films a round and shows the camera only while it films', (
+      WidgetTester tester,
+    ) async {
+      const MethodChannel lens = MethodChannel('kilogram/round');
+      final List<String> asked = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(lens, (
+        MethodCall call,
+      ) async {
+        asked.add(call.method);
+        return call.method == 'show' ? 7 : null;
+      });
+      final Finder camera = find.byType(Texture);
+      final _Core core = await _open(tester, <Message>[_voice(1)]);
+      const CoreEvent ready = StudioChanged(LensReady(640, 480));
+      const RecordChanged goes = RecordChanged(
+        on: true,
+        listening: true,
+        at: 3000,
+      );
+      // Кадри, про які ніхто не просив, — ні для кого.
+      await _emit(tester, core, ready);
+      expect(asked, isEmpty);
+
+      await tester.tap(
+        find.byTooltip(_l10n.recordVoiceTip),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await _tap(
+        tester,
+        find.widgetWithText(MenuItemButton, _l10n.recordRound),
+      );
+      expect(core.studio.asked, <String>['recordRound()']);
+      expect(core.take(), isEmpty);
+      expect(camera, findsNothing);
+      await _emit(tester, core, ready);
+      await _emit(tester, core, goes);
+      expect(tester.widget<Texture>(camera).textureId, 7);
+      expect(find.text(_l10n.recordOn('0:03 / 1:00')), findsOneWidget);
+      // Хвилина минула чи камеру висмикнули: кадру вже немає, а зняте є.
+      await _emit(tester, core, const RecordChanged(on: true, at: 60000));
+      expect(camera, findsNothing);
+      expect(asked, <String>['show', 'hide']);
+      expect(find.text(_l10n.recordRoundStopped('1:00')), findsOneWidget);
+      await _emit(tester, core, ready);
+      expect(asked, <String>['show', 'hide']);
+      await _tap(tester, find.byTooltip(_l10n.recordRoundSend));
+      expect(core.take(), <String>['voice 0']);
+      expect(find.text(_l10n.recordRoundSending), findsOneWidget);
+      await _emit(tester, core, const RecordChanged(on: false));
+
+      // Кнопка пам'ятає, що писали востаннє; закритий чат камеру вимикає.
+      await _tap(tester, find.byTooltip(_l10n.recordRoundTip));
+      await _emit(tester, core, ready);
+      await _emit(tester, core, goes);
+      expect(camera, findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      expect(asked, <String>['show', 'hide', 'show', 'hide']);
+      expect(core.take(), contains('drop'));
+    });
+
+    testWidgets('says that there is no camera', (WidgetTester tester) async {
+      final _Core core = await _open(tester, <Message>[_voice(1)]);
+      await _emit(
+        tester,
+        core,
+        const RecordChanged(on: false, trouble: PlayTrouble.noCamera),
+      );
+      expect(find.text(_l10n.playFailedNoCamera), findsOneWidget);
+    });
+
     testWidgets('can be heard only once, if the person says so', (
       WidgetTester tester,
     ) async {
       final Finder chip = find.widgetWithText(RawChip, _l10n.attachOneTime);
       final _Core core = await _open(tester, <Message>[_voice(1)]);
       Future<void> record() async {
-        await _tap(tester, find.byTooltip(_l10n.recordStart));
+        await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
         await _emit(
           tester,
           core,
@@ -764,7 +995,7 @@ void main() {
       WidgetTester tester,
     ) async {
       final _Core core = await _open(tester, <Message>[_voice(1)]);
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       core.take();
       // Мікрофона ще немає, і надсилати нічого.
       await tester.testTextInput.receiveAction(TextInputAction.send);
@@ -823,7 +1054,7 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
       }
 
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       await _emit(
         tester,
         core,
@@ -866,7 +1097,7 @@ void main() {
         core,
         const TalkChanged(ChatPrefsChanged(ChatPrefs(confirm: true))),
       );
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       const RecordChanged heard = RecordChanged(on: true, listening: true);
       await _emit(tester, core, heard);
       core.take();
@@ -897,7 +1128,7 @@ void main() {
       );
       await tester.enterText(_field, '');
       await tester.pump();
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       await tester.enterText(_field, 'later');
       await _emit(tester, core, const RecordChanged(on: true, listening: true));
       core.take();
@@ -935,7 +1166,7 @@ void main() {
     ) async {
       final _Core core = await _open(tester, <Message>[_voice(1)]);
       await _tap(tester, find.byTooltip(_l10n.voicePlay));
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       await _emit(
         tester,
         core,
@@ -957,13 +1188,13 @@ void main() {
         <Message>[],
         kind: ChatKind.secret,
       );
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       expect(core.take(), contains('record'));
     });
 
     testWidgets('stops with the chat', (WidgetTester tester) async {
       final _Core core = await _open(tester, <Message>[_voice(1)]);
-      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _tap(tester, find.byTooltip(_l10n.recordVoiceTip));
       core.take();
       await _tap(tester, find.byKey(const ValueKey<int>(_chat + 1)));
       expect(core.take(), <String>['drop']);

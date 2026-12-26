@@ -646,3 +646,132 @@ fn frames_out_of_order_stay_whole() {
         assert_eq!(cut(800..5000).0, 0..1300);
     }
 }
+
+/// Шматок FLV: вид, вміст і довжина ще раз.
+fn tag(kind: u8, content: &[u8]) -> Vec<u8> {
+    let len = (content.len() as u32).to_be_bytes();
+    let after = (content.len() as u32 + 11).to_be_bytes();
+    let head = [&[kind], &len[1..], &[0; 7]].concat();
+    [&*head, content, &after].concat()
+}
+
+/// Частина кадру з довжиною попереду.
+fn unit(kind: u8, content: &[u8]) -> Vec<u8> {
+    let len = (content.len() as u32 + 1).to_be_bytes();
+    [&len[..], &[kind], content].concat()
+}
+
+/// Кружечок із `frames` кадрів: перед кожним — розповідь кодувальника про себе.
+fn camera(frames: u8) -> Vec<u8> {
+    let mut all = b"FLV\x01\x05\0\0\0\x09\0\0\0\0".to_vec();
+    all.extend(tag(18, b"onMetaData"));
+    all.extend(tag(9, &[&[0x17, 0, 0, 0, 0], H264].concat()));
+    all.extend(tag(8, &[&[0xaf, 0], &AAC[2..]].concat()));
+    for n in 0..frames {
+        all.extend(tag(8, &[0xaf, 1, b'a', n]));
+        let key = n % 10 == 0;
+        let units = [unit(6, SECRET), unit(if key { 5 } else { 1 }, &[b'v', n])].concat();
+        let head = [if key { 0x17 } else { 0x27 }, 1, 0, 0, 0];
+        all.extend(tag(9, &[&head[..], &units].concat()));
+    }
+    all
+}
+
+#[test]
+fn a_round_is_a_plain_movie() {
+    let file = round(&camera(25), 384).unwrap();
+    let movie = find(&file).unwrap();
+    assert!(movie.has_video() && movie.has_sound() && movie.length() == 1000);
+    // Індекс — перший, а далі лише кадри й звук, у тому ж порядку; кодувальника не видно.
+    assert_eq!(&file[36..40], b"moov");
+    let place = |what: &[u8]| file.windows(what.len()).position(|w| w == what);
+    let (sound, frame) = (place(&[b'a', 24]).unwrap(), place(&[1, b'v', 24]).unwrap());
+    assert!(sound < frame && frame + 3 == file.len());
+    assert!(place(SECRET).is_none());
+    // Зібране заново для надсилання — те саме: іншим застосункам воно зрозуміле.
+    let sent = movie.outgoing().unwrap();
+    assert_eq!(
+        (sent.sides, sent.length, sent.sound),
+        ((384, 384), 1000, true)
+    );
+    // Перемотка бере кадр, від якого можна грати.
+    let late = movie.from(900).unwrap();
+    let from = late.ranges.first().unwrap().start as usize;
+    assert!(from <= place(&[5, b'v', 20]).unwrap());
+}
+
+#[test]
+fn a_broken_round_is_not_a_movie() {
+    let whole = camera(3);
+    assert!(round(&whole, 384).is_some());
+    for len in 0..whole.len() {
+        // Обірване посеред шматка — не файл, а не коротший файл.
+        if let Some(cut) = round(&whole[..len], 384) {
+            assert!(find(&cut).is_ok(), "{len}");
+        }
+    }
+    assert!(round(&camera(0), 384).is_none());
+    // Почалось не з ключового: перших кадрів ніхто не покаже.
+    let late = [
+        &whole[..13],
+        &tag(9, &[&[0x27, 1, 0, 0, 0], &*unit(1, b"v")].concat()),
+    ]
+    .concat();
+    assert!(round(&late, 384).is_none());
+}
+
+/// Вид музики — за байтами, а мітка перед ними не потрібна нікому: ні нам, ні декодерові.
+#[test]
+fn a_song_is_known_by_its_bytes() {
+    let sorted = |bytes: &[u8]| song(bytes.to_vec(), 0).map(|song| (song.sort, song.bytes));
+    for (head, sort) in [
+        (&b"fLaC\0\0"[..], Sort::Flac),
+        (b"OggS\0\x02", Sort::Ogg),
+        (b"RIFF\x24\0\0\0WAVEfmt ", Sort::Wav),
+        (b"\xff\xfb\x90\x64", Sort::Mp3),
+        (b"\xff\xf3\x90\x64", Sort::Mp3),
+        (b"\xff\xf1\x4c\x80", Sort::Aac),
+    ] {
+        assert_eq!(sorted(head), Some((sort, head.to_vec())));
+        // 300 байтів мітки, а за нею — ще порожнє місце.
+        for (flags, foot) in [(0, 0), (0x10, 10)] {
+            let tag = [&b"ID3\x04\0"[..], &[flags, 0, 0, 2, 44]].concat();
+            let rest = [vec![b'x'; 300 + foot], vec![0; 7], head.to_vec()].concat();
+            let sorted = sorted(&[tag, rest].concat());
+            assert_eq!(sorted, Some((sort, head.to_vec())));
+        }
+    }
+    for wrong in [
+        &b""[..],
+        b"\xff",
+        b"MZ\x90\0",
+        b"\xff\xff",
+        b"ID3\x04\0\0\x7f\x7f\x7f\x7f\xff\xfb",
+        b"ID3\x04\0\0\0\0\0\x01x\0\0",
+        b"\0\0\0\x08ftyp",
+    ] {
+        assert!(sorted(wrong).is_none(), "{wrong:?}");
+    }
+}
+
+/// Індекс `.m4a` буває наприкінці: декодерові він іде першим.
+#[test]
+fn a_song_in_mp4_is_fed_from_its_place() {
+    let reel = Reel {
+        chunks: 40,
+        late: true,
+        wide: false,
+    };
+    let file = reel.file();
+    let movie = find(&file).unwrap();
+    for at in [0, 1500] {
+        let feed = movie.from(at).unwrap();
+        let mut bytes = feed.head;
+        for range in feed.ranges {
+            bytes.extend(&file[range.start as usize..range.end as usize]);
+        }
+        let song = song(file.clone(), at).unwrap();
+        assert_eq!((song.sort, song.jump), (Sort::Mp4, feed.jump));
+        assert!(song.bytes == bytes);
+    }
+}

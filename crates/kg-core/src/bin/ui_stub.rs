@@ -31,7 +31,7 @@ use kg_ipc::{
     GuardNews, Heap, LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor,
     PlayAsk, PlayNews, Receiver, ReplyTo, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
-use kg_ipc::{LastSeen, Need, Notify, Spot, SystemAsk, SystemNews, WarmAsk, WarmNews};
+use kg_ipc::{LastSeen, Need, Notify, Spot, StudioNews, SystemAsk, SystemNews, WarmAsk, WarmNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
 /// Про інший акаунт на екрані каже `arrived`, а не заглушка сама: так перевіряють прохання, що
@@ -160,7 +160,7 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 _ => Notify::Plain,
             })),
             "autoload" => ToCore::System(SystemAsk::Autoload(rest == "on")),
-            "loads" | "trim" => ToCore::Studio(studio::command(command, rest)),
+            "loads" | "trim" | "round" | "music" => ToCore::Studio(studio::command(command, rest)),
             "privacy" => ToCore::System(match rest {
                 "everybody" => SystemAsk::LastSeen(LastSeen::Everybody),
                 "contacts" => SystemAsk::LastSeen(LastSeen::Contacts),
@@ -882,6 +882,11 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             }
             ToUi::System(SystemNews::Notify(mode)) => say!(told, "notify {mode:?}")?,
             ToUi::System(SystemNews::Autoload(on)) => say!(told, "autoload {on}")?,
+            ToUi::Studio(StudioNews::Lens) => {
+                let [ring] = core.given().ok_or(io::ErrorKind::InvalidData)?;
+                let ring = RingReader::attach(ring, RingKind::Video);
+                watch(told.try_clone()?, "lens", ring);
+            }
             ToUi::Studio(news) => say!(told, "{}", studio::said(&news))?,
             ToUi::System(SystemNews::Open(chat)) => say!(told, "open-note {chat}")?,
             ToUi::System(SystemNews::Chip { min_chars, places }) => {

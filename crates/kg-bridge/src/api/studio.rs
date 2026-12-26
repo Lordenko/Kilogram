@@ -2,9 +2,9 @@
 //! (`ARCHITECTURE.md` §1.19).
 
 use flutter_rust_bridge::frb;
-use kg_ipc::{LoadLimit, LoadRules, StudioAsk};
+use kg_ipc::{LoadLimit, LoadRules, MusicAsk, StudioAsk};
 
-use super::send;
+use super::{PlayTroubleWhy, send};
 
 /// Новина: заповнено рівно одне поле.
 #[derive(Clone)]
@@ -13,6 +13,74 @@ pub struct StudioInfo {
     pub loads: Option<LoadsInfo>,
     /// Відповідь на `trim_picked`.
     pub trimmed: Option<TrimmedInfo>,
+    /// Камера кружечка дала перший кадр: його малює `Texture` каналу `kilogram/round`.
+    pub lens: Option<LensInfo>,
+    /// Що з музикою.
+    pub music: Option<MusicInfo>,
+    /// Черга музики.
+    pub songs: Option<SongsInfo>,
+}
+
+/// Музика; `now` немає — її закрито.
+#[derive(Clone, Copy)]
+pub struct MusicInfo {
+    /// Пісня, яка грає чи стоїть на паузі.
+    pub now: Option<SongNow>,
+}
+
+/// Пісня, яка грає чи стоїть на паузі.
+#[derive(Clone, Copy)]
+pub struct SongNow {
+    /// Чат.
+    pub chat: i64,
+    /// Номер повідомлення.
+    pub id: i64,
+    /// На якому місці, мілісекунд; далі час рахує Dart.
+    pub at: u32,
+    /// Що з нею.
+    pub stage: SongStage,
+    /// Чому замовкла, якщо не сама й не за проханням.
+    pub trouble: Option<PlayTroubleWhy>,
+}
+
+/// Те саме, що `kg_ipc::MusicStage`.
+#[derive(Clone, Copy)]
+pub enum SongStage {
+    /// Файл ще в дорозі, або декодер шукає місце.
+    Loading,
+    /// Звучить.
+    Playing,
+    /// Мовчить.
+    Paused,
+}
+
+/// Черга: музика чату довкола пісні, від давнішої.
+#[derive(Clone)]
+pub struct SongsInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Самі пісні.
+    pub songs: Vec<SongInfo>,
+}
+
+/// Пісня черги.
+#[derive(Clone)]
+pub struct SongInfo {
+    /// Номер повідомлення.
+    pub id: i64,
+    /// Скільки триває, секунд; 0 — невідомо.
+    pub seconds: u32,
+    /// Виконавець і назва або ім'я файла.
+    pub title: String,
+}
+
+/// Кадр камери, пікселів.
+#[derive(Clone, Copy)]
+pub struct LensInfo {
+    /// Ширина.
+    pub width: u32,
+    /// Висота.
+    pub height: u32,
 }
 
 /// Що від вибраного відео піде далі.
@@ -140,6 +208,60 @@ pub fn edit_picked(place: u8, edit: Option<PhotoEdit>) {
 #[frb(sync)]
 pub fn trim_picked(place: u8, from: u32, to: u32) {
     studio(StudioAsk::Trim { place, from, to });
+}
+
+/// Писати кружечок: камера й мікрофон. Далі — те саме, що й про голосове: `record`, `send_voice` і
+/// `drop_voice`, а кадри камери — `lens`.
+#[frb(sync)]
+pub fn record_round() {
+    studio(StudioAsk::Round);
+}
+
+/// Грати музику повідомлення `id` чату `chat` від місця `from` мілісекунд, а далі — чергою, пісні
+/// того самого чату. Відповіді — `music` і `songs`.
+#[frb(sync)]
+pub fn play_song(chat: i64, id: i64, from: u32) {
+    music(MusicAsk::Play { chat, id, from });
+}
+
+/// Спинити музику на її місці.
+#[frb(sync)]
+pub fn pause_music() {
+    music(MusicAsk::Pause);
+}
+
+/// Грати далі.
+#[frb(sync)]
+pub fn resume_music() {
+    music(MusicAsk::Resume);
+}
+
+/// Наступна пісня черги.
+#[frb(sync)]
+pub fn next_song() {
+    music(MusicAsk::Next);
+}
+
+/// Попередня пісня; далеко від початку — та сама спочатку.
+#[frb(sync)]
+pub fn previous_song() {
+    music(MusicAsk::Previous);
+}
+
+/// На місце `at` мілісекунд. На паузі музика й далі мовчить.
+#[frb(sync)]
+pub fn seek_music(at: u32) {
+    music(MusicAsk::Seek(at));
+}
+
+/// Музики більше не треба.
+#[frb(sync)]
+pub fn close_music() {
+    music(MusicAsk::Close);
+}
+
+fn music(ask: MusicAsk) {
+    studio(StudioAsk::Music(ask));
 }
 
 fn studio(ask: StudioAsk) {

@@ -260,7 +260,7 @@ fn descriptor(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((*kind, content, rest))
 }
 
-fn described(kind: u8, content: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn described(kind: u8, content: &[u8]) -> Option<Vec<u8>> {
     let len = u32::try_from(content.len()).ok()?.to_be_bytes();
     // Довжина — по сім бітів; наші описи коротші за 128 байтів, інакше це не налаштування.
     let [0, 0, 0, len @ 0..=0x7f] = len else {

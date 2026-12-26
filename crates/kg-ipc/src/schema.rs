@@ -1426,7 +1426,7 @@ impl ToUi {
             Self::Warm(news) => news.write(&mut body)?,
             Self::Act(news) => news.write(&mut body)?,
             Self::Panel(news) => news.write(&mut body)?,
-            Self::Studio(news) => news.write(&mut body),
+            Self::Studio(news) => news.write(&mut body)?,
             Self::Scene(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),

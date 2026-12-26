@@ -130,11 +130,21 @@ class FakeChats {
           date: last.date + 1,
           content: content,
           author: content.isService ? 'Оля' : '',
-          detail: content == Content.file ? 'звіт.pdf' : '',
+          detail: switch (content) {
+            Content.file => 'звіт.pdf',
+            Content.audio => 'Гурт — Пісня 2',
+            _ => '',
+          },
           text: content == Content.photo ? 'Підпис до фото' : '',
           media: switch (content) {
             Content.photo => _photo(last.id + 1),
             Content.voice => _voice(12),
+            Content.audio => const Media(
+              size: 3456789,
+              save: true,
+              kind: MediaKind.music,
+              song: 181,
+            ),
             Content.sticker => Media(
               width: 512,
               height: 512,

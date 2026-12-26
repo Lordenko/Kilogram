@@ -25,6 +25,8 @@ const LOOK: Duration = Duration::from_millis(200);
 pub(crate) enum Whose {
     Theirs = 0,
     Ours = 1,
+    /// Своя камера, поки пишеться кружечок.
+    Round = 2,
 }
 
 pub(crate) struct Screen {
@@ -52,14 +54,15 @@ impl Last {
     }
 }
 
-static SCREENS: [Screen; 2] = [const { Screen::new() }; 2];
+static SCREENS: [Screen; 3] = [const { Screen::new() }; 3];
 
 /// Екран за його номером для runner.
 pub(crate) fn screen(whose: Whose) -> &'static Screen {
-    let [theirs, ours] = &SCREENS;
+    let [theirs, ours, round] = &SCREENS;
     match whose {
         Whose::Theirs => theirs,
         Whose::Ours => ours,
+        Whose::Round => round,
     }
 }
 
@@ -139,15 +142,30 @@ struct Over;
 /// Кільця нового дзвінка: спершу співрозмовник, тоді своя камера.
 pub(crate) fn watch(rings: [OwnedFd; 2], sink: &StreamSink<FromCore>) {
     for (whose, ring) in [Whose::Theirs, Whose::Ours].into_iter().zip(rings) {
-        let round = screen(whose).next();
-        let Ok(ring) = RingReader::attach(ring, RingKind::Video) else {
-            continue;
-        };
-        let sink = sink.clone();
-        let thread = std::thread::Builder::new().name("kg-screen".into());
-        // Не запустився — розмова буде без картинки.
-        let _ = thread.spawn(move || follow(whose, round, ring, &sink));
+        begin(whose, ring, sink);
     }
+}
+
+/// Кільце камери, яка почала писати кружечок. На відміну від дзвінка, показувати її можна одразу.
+pub(crate) fn lens(ring: OwnedFd, sink: &StreamSink<FromCore>) {
+    begin(Whose::Round, ring, sink);
+    screen(Whose::Round).turn(true);
+}
+
+/// Кружечка вже не пишуть: останній кадр стерто.
+pub(crate) fn lens_off() {
+    screen(Whose::Round).next();
+}
+
+fn begin(whose: Whose, ring: OwnedFd, sink: &StreamSink<FromCore>) {
+    let round = screen(whose).next();
+    let Ok(ring) = RingReader::attach(ring, RingKind::Video) else {
+        return;
+    };
+    let sink = sink.clone();
+    let thread = std::thread::Builder::new().name("kg-screen".into());
+    // Не запустився — буде без картинки.
+    let _ = thread.spawn(move || follow(whose, round, ring, &sink));
 }
 
 /// Дзвінок змінився: чиї кадри ще показувати.
@@ -161,8 +179,8 @@ pub(crate) fn heed(info: &CallInfo) {
 }
 
 fn forget() {
-    for screen in &SCREENS {
-        screen.next();
+    for whose in [Whose::Theirs, Whose::Ours] {
+        screen(whose).next();
     }
 }
 
@@ -189,11 +207,16 @@ fn follow(whose: Whose, round: u32, mut ring: RingReader, sink: &StreamSink<From
             Ok(false) => {}
             Ok(true) => {
                 let mut event = EMPTY;
-                event.call_frame = Some(CallFrameInfo {
-                    ours: whose == Whose::Ours,
-                    width: size.0,
-                    height: size.1,
-                });
+                let (width, height) = size;
+                if whose == Whose::Round {
+                    event.studio = Some(crate::studio::lens(width, height));
+                } else {
+                    event.call_frame = Some(CallFrameInfo {
+                        ours: whose == Whose::Ours,
+                        width,
+                        height,
+                    });
+                }
                 if sink.add(event).is_err() {
                     return;
                 }

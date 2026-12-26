@@ -846,7 +846,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   }
   if (message.sticker case final rust.StickerInfo info) {
     return info.width == 0
-        ? StickerStill(info.chat, info.id, _playTrouble(info.trouble))
+        ? StickerStill(info.chat, info.id, playTroubleFrom(info.trouble))
         : StickerMoving(
             info.chat,
             info.id,
@@ -868,7 +868,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       rust.FilmStage.stopped => FilmStopped(info.take),
       rust.FilmStage.over => FilmOver(
         info.take,
-        info.trouble == null ? null : _playTrouble(info.trouble),
+        info.trouble == null ? null : playTroubleFrom(info.trouble),
       ),
     };
   }
@@ -888,7 +888,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
         info.chat,
         info.id,
         info.at,
-        info.trouble == null ? null : _playTrouble(info.trouble),
+        info.trouble == null ? null : playTroubleFrom(info.trouble),
       ),
     };
   }
@@ -898,7 +898,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       listening: info.listening,
       at: info.at,
       level: info.level,
-      trouble: info.trouble == null ? null : _playTrouble(info.trouble),
+      trouble: info.trouble == null ? null : playTroubleFrom(info.trouble),
     );
   }
   if (message.cache case final rust.CacheInfo info) {
@@ -1056,6 +1056,7 @@ Media _media(rust.MediaInfo info) => Media(
   width: info.width,
   height: info.height,
   size: info.size,
+  song: info.song,
   picture: info.picture,
   save: info.save,
   spoiler: info.spoiler,
@@ -1088,6 +1089,7 @@ MediaKind mediaKindFrom(rust.MediaKind kind) => switch (kind) {
   rust.MediaKind.video => MediaKind.video,
   rust.MediaKind.round => MediaKind.round,
   rust.MediaKind.gif => MediaKind.gif,
+  rust.MediaKind.music => MediaKind.music,
 };
 
 rust.VoiceSpeed _speedTo(VoiceSpeed speed) => switch (speed) {
@@ -1097,9 +1099,10 @@ rust.VoiceSpeed _speedTo(VoiceSpeed speed) => switch (speed) {
 };
 
 /// Без причини ядро теж не каже «не вийшло», але назвати її людині треба.
-PlayTrouble _playTrouble(rust.PlayTroubleWhy? why) => switch (why) {
+PlayTrouble playTroubleFrom(rust.PlayTroubleWhy? why) => switch (why) {
   rust.PlayTroubleWhy.noDecoder => PlayTrouble.noDecoder,
   rust.PlayTroubleWhy.noDevice => PlayTrouble.noDevice,
+  rust.PlayTroubleWhy.noCamera => PlayTrouble.noCamera,
   rust.PlayTroubleWhy.tooShort => PlayTrouble.tooShort,
   rust.PlayTroubleWhy.gone => PlayTrouble.gone,
   rust.PlayTroubleWhy.unreadable => PlayTrouble.unreadable,

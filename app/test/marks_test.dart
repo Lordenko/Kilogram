@@ -4,12 +4,15 @@ import 'package:kilogram/src/chats/chats.dart';
 import 'package:kilogram/src/chats/films.dart';
 import 'package:kilogram/src/chats/following.dart';
 import 'package:kilogram/src/chats/marks.dart';
+import 'package:kilogram/src/chats/music.dart';
 import 'package:kilogram/src/chats/once_show.dart';
 import 'package:kilogram/src/chats/pictures.dart';
 import 'package:kilogram/src/chats/voices.dart';
 import 'package:kilogram/src/chats/wardrobe.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
+
+import 'support.dart' show HeardStudio;
 
 class _Core extends FakeCoreClient {
   _Core() : super(first: const SessionScreen());
@@ -117,6 +120,7 @@ void main() {
         films: films,
       ),
       voices: voices,
+      music: MusicShow(HeardStudio()),
       films: films,
       confirms: () => false,
       following: Following(

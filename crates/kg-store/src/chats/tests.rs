@@ -7,6 +7,7 @@ mod acts;
 mod extra;
 mod library;
 mod rooms;
+mod songs;
 mod stirs;
 
 const SPACE: u32 = 0xfeed_beef;

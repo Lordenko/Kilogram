@@ -19,7 +19,9 @@
 
 mod boxes;
 mod find;
+mod round;
 mod send;
+mod song;
 mod trim;
 
 #[cfg(test)]
@@ -37,7 +39,9 @@ use std::ops::Range;
 use boxes::{Tables, big, narrow, tables};
 
 pub use find::{Finder, Next};
+pub use round::round;
 pub use send::{Cut, Outgoing};
+pub use song::{Song, Sort, song};
 
 /// Найбільший індекс: дві години відео — кілька мегабайтів. Проходить його головний потік ядра, тож
 /// зайвий запас тут — це затримка блокування.

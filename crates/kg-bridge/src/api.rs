@@ -612,6 +612,8 @@ pub struct MediaInfo {
     pub voice: Option<VoiceInfo>,
     /// Подробиці відео, кружечка чи анімації.
     pub film: Option<FilmPreview>,
+    /// Скільки триває музика, секунд; 0 — невідомо, `None` — це не вона.
+    pub song: Option<u32>,
     /// Файл можна зберегти ([`save_file`]).
     pub save: bool,
     /// Відправник сховав: показати — лише з натиску.
@@ -645,6 +647,8 @@ pub enum MediaKind {
     Round,
     /// Анімація: відео без звуку, яке повторюється.
     Gif,
+    /// Музика: грає чергою, [`studio::play_song`].
+    Music,
 }
 
 /// Відео: те, що відомо й без файла.
@@ -775,6 +779,8 @@ pub enum PlayTroubleWhy {
     NoDecoder,
     /// Немає пристрою звуку.
     NoDevice,
+    /// Камери немає, або її тримає дзвінок чи інша програма.
+    NoCamera,
     /// Записано замало.
     TooShort,
     /// Повідомлення чи файла вже немає.

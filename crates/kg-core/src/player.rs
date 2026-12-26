@@ -11,7 +11,9 @@
 
 mod cover;
 mod film;
+mod music;
 mod record;
+mod round;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -20,9 +22,11 @@ use std::time::{Duration, Instant};
 
 use kg_ipc::{
     CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILMS, FileTrouble, MediaKind, Need, OnceFor,
-    PlayAsk, PlayNews, PlayTrouble, Speed,
+    PlayAsk, PlayNews, PlayTrouble, Speed, StudioNews,
 };
-use kg_platform_linux::{Child, Decode, SpawnError, channel, decode, feed, has_bytes, speaker};
+use kg_platform_linux::{
+    Child, Decode, SongSort, SpawnError, channel, decode, feed, has_bytes, speaker, stereo,
+};
 
 use crate::files::{Envelope, Print, Reel, Shot, Tape};
 use crate::net::Remote;
@@ -30,6 +34,7 @@ use crate::pace::Pace;
 use crate::seat::Seat;
 use cover::Cover;
 use film::{Asked, Film, Turn};
+use music::Concert;
 use record::{End, Recording};
 
 pub(crate) use record::Recorded;
@@ -73,6 +78,13 @@ pub(crate) enum Act {
     Tell(PlayNews),
     /// Разом із дескриптором каналу кадрів.
     Show(PlayNews, OwnedFd),
+    /// Новина про музику.
+    Studio(StudioNews),
+    /// Спитати базу, яка музика довкола цієї: [`Player::songs`].
+    Songs {
+        chat: i64,
+        id: i64,
+    },
     /// Голосове справді звучить.
     Heard {
         chat: i64,
@@ -100,6 +112,8 @@ pub(crate) enum Act {
     Unread {
         film: u32,
     },
+    /// Кільце камери, яка пише кружечок: воно — для вікна.
+    Lens(OwnedFd),
     /// Обкладинка вибраного відео готова; `None` — її не буде, і надіслати файл можна лише файлом.
     Covered {
         job: u32,
@@ -113,16 +127,18 @@ const fn need(tapped: bool) -> Need {
     if tapped { Need::Tapped } else { Need::Seen }
 }
 
-/// Голосове, яке замовили.
+/// Голосове чи пісня, яку замовили.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Wish {
     chat: i64,
     id: i64,
     from: u32,
     speed: Speed,
+    /// Пісня: про неї каже [`music`], а не [`PlayNews`].
+    song: bool,
 }
 
-/// Голосове, яке звучить чи от-от зазвучить.
+/// Голосове чи пісня, яка звучить чи от-от зазвучить.
 struct Voice {
     wish: Wish,
     /// Скільки триває, секунд, зі слів відправника.
@@ -153,6 +169,8 @@ pub(crate) struct Player {
     /// Чекає на файл.
     wish: Option<Wish>,
     voice: Option<Voice>,
+    /// Музика, яку людина ввімкнула й ще не закрила.
+    music: Option<Concert>,
     clips: Vec<Clip>,
     waiting: VecDeque<Reel>,
     films: Vec<Film>,
@@ -211,12 +229,22 @@ fn goes(passed: Duration, left: Duration) -> bool {
 impl Voice {
     fn start(wish: Wish, reel: Reel) -> Result<Self, PlayTrouble> {
         let failed = PlayTrouble::File(FileTrouble::Failed);
-        let input = feed(reel.bytes).map_err(|_| failed)?;
-        let (sound, to) = channel().map_err(|_| failed)?;
-        let what = Decode::Voice {
-            from: Duration::from_millis(wish.from.into()),
-            tempo: tempo(wish.speed),
+        let unreadable = PlayTrouble::File(FileTrouble::Unreadable);
+        // Про голосове кажуть «прослухано», а пісню — ні: переплутати їх UI не може.
+        if wish.song != (reel.kind == MediaKind::Music) {
+            return Err(unreadable);
+        }
+        let from = Duration::from_millis(wish.from.into());
+        let (what, bytes) = if wish.song {
+            let song = kg_movie::song(reel.bytes, wish.from).ok_or(unreadable)?;
+            let (sort, jump) = (sort(song.sort), song.jump);
+            (Decode::Song { sort, from, jump }, song.bytes)
+        } else {
+            let tempo = tempo(wish.speed);
+            (Decode::Voice { from, tempo }, reel.bytes)
         };
+        let input = feed(bytes).map_err(|_| failed)?;
+        let (sound, to) = channel().map_err(|_| failed)?;
         Ok(Self {
             wish,
             length: reel.length,
@@ -264,6 +292,7 @@ impl Player {
         Self {
             wish: None,
             voice: None,
+            music: None,
             clips: Vec::new(),
             waiting: VecDeque::new(),
             films: Vec::new(),
@@ -310,7 +339,7 @@ impl Player {
     }
 
     fn quiet(&mut self) {
-        self.wish = None;
+        (self.wish, self.music) = (None, None);
         if let Some(voice) = self.voice.take() {
             self.kill_voice(voice);
         }
@@ -334,11 +363,13 @@ impl Player {
         }
     }
 
-    /// Чи грає те, що людина ввімкнула сама. Анімації й стікери грають і без неї. Довше, ніж файл
+    /// Чи грає те, що людина ввімкнула сама й на що дивиться чи слухає. Анімації й стікери грають і
+    /// без неї, а музика — фоном: вона профілю відкритим не тримає. Довше, ніж файл
     /// триває, не вірить і собі: звук, що застряг у чужій програмі, скінчитись не може, а профіль
     /// через нього лишався б відкритим.
     pub(crate) fn plays(&self) -> bool {
-        self.voice.as_ref().is_some_and(Voice::plays) || self.films.iter().any(Film::plays)
+        let voice = self.voice.as_ref().filter(|voice| !voice.wish.song);
+        voice.is_some_and(Voice::plays) || self.films.iter().any(Film::plays)
     }
 
     pub(crate) fn take_killed(&mut self) -> Vec<Child> {
@@ -374,7 +405,7 @@ impl Player {
         let recording = self
             .recording
             .iter()
-            .map(|(_, recording)| recording.ready());
+            .flat_map(|(_, recording)| recording.ready());
         let read = voice.chain(clips).chain(recording).map(|fd| (fd, false));
         read.chain(self.films.iter().flat_map(Film::fds))
             .chain(self.cover.iter().flat_map(Cover::fds))
@@ -411,6 +442,7 @@ impl Player {
                     id,
                     from,
                     speed,
+                    song: false,
                 };
                 self.stop();
                 self.stop_films(|film| film.asked.loud);
@@ -423,7 +455,7 @@ impl Player {
                 self.todo.push_back(Act::Fetch { chat, id, need });
             }
             PlayAsk::Stop => self.stop(),
-            PlayAsk::Record => self.record(seat),
+            PlayAsk::Record => self.record(seat, false),
             PlayAsk::SendRecord { chat, reply, once } => {
                 let envelope = Envelope {
                     chat,
@@ -640,6 +672,9 @@ impl Player {
     }
 
     fn silent(&mut self, wish: Wish, at: u32, trouble: Option<PlayTrouble>) {
+        if wish.song {
+            return self.song_stopped(at, trouble);
+        }
         let Wish { chat, id, .. } = wish;
         self.todo.push_back(Act::Tell(PlayNews::Silent {
             chat,
@@ -758,18 +793,23 @@ impl Player {
             voice.stage = match has_bytes(&sound) {
                 None => Stage::Quiet(sound),
                 Some(false) => Stage::Empty,
-                Some(true) => match speaker(sound) {
+                Some(true) => match if wish.song { stereo } else { speaker }(sound) {
                     Ok(speaker) => {
-                        self.todo.push_back(Act::Tell(PlayNews::Playing {
-                            chat,
-                            id,
-                            at: wish.from,
-                            speed: wish.speed,
-                        }));
+                        if wish.song {
+                            self.song_plays(wish.from);
+                        } else {
+                            self.todo.push_back(Act::Tell(PlayNews::Playing {
+                                chat,
+                                id,
+                                at: wish.from,
+                                speed: wish.speed,
+                            }));
+                        }
                         Stage::Loud {
                             speaker,
                             since: Instant::now(),
-                            heard: false,
+                            // Про пісню не кажуть, що її чули.
+                            heard: wish.song,
                         }
                     }
                     Err(_) => {
@@ -824,6 +864,9 @@ impl Player {
             }
         };
         self.kill(voice.decoder);
+        if wish.song && trouble.is_none() {
+            return self.song_over();
+        }
         self.silent(wish, at, trouble);
     }
 
@@ -842,7 +885,27 @@ impl Player {
         was
     }
 
-    fn record(&mut self, seat: Seat) {
+    /// Писати кружечок. `busy` — камера й мікрофон зайняті дзвінком.
+    pub(crate) fn round(&mut self, seat: Seat, busy: bool) {
+        if busy {
+            return self.not_recording(Some(PlayTrouble::NoCamera));
+        }
+        self.record(seat, true);
+    }
+
+    /// Камера потрібна дзвінкові: кружечок, якого ще не надіслано, забуто.
+    pub(crate) fn drop_round(&mut self) {
+        let round = |(_, r): &(Seat, Recording)| r.is_round() && !r.is_sent();
+        if self.recording.as_ref().is_some_and(round) {
+            let shown = !self.away;
+            self.drop_recording();
+            if shown {
+                self.not_recording(Some(PlayTrouble::NoCamera));
+            }
+        }
+    }
+
+    fn record(&mut self, seat: Seat, round: bool) {
         let busy = self.recording.is_some() || self.ready.is_some() || self.posting.is_some();
         if busy || !self.pace.allows(Instant::now()) {
             // Те, що пишеться, пишеться й далі: сказати «ні» — означало б, що воно зникло. А про
@@ -856,11 +919,19 @@ impl Player {
         // Динамік у мікрофоні нікому не потрібен.
         self.stop();
         self.stop_films(|film| film.asked.loud);
-        match Recording::start() {
-            Ok(recording) => self.recording = Some((seat, recording)),
-            Err((why, encoder)) => {
-                if let Some(encoder) = encoder {
-                    self.kill(encoder);
+        let begun = if round {
+            round::start().map(|(recording, mirror)| (recording, Some(mirror)))
+        } else {
+            Recording::start().map(|recording| (recording, None))
+        };
+        match begun {
+            Ok((recording, mirror)) => {
+                self.recording = Some((seat, recording));
+                self.todo.extend(mirror.map(Act::Lens));
+            }
+            Err((why, started)) => {
+                for child in started {
+                    self.kill(child);
                 }
                 self.not_recording(Some(why));
             }
@@ -873,6 +944,7 @@ impl Player {
         };
         let (seat, away) = (*seat, self.away);
         let (heard, end) = recording.turn();
+        self.killed.extend(recording.take_dead());
         let news = match end {
             None => heard.map(|(at, level)| PlayNews::Recording { at, level }),
             Some(End::Stopped { at }) => Some(PlayNews::Recorded { at }),
@@ -905,6 +977,17 @@ impl Player {
         if self.posting.take_if(|own| *own == seat).is_some() && shown {
             self.not_recording(trouble.map(PlayTrouble::File));
         }
+    }
+}
+
+const fn sort(sort: kg_movie::Sort) -> SongSort {
+    match sort {
+        kg_movie::Sort::Mp3 => SongSort::Mp3,
+        kg_movie::Sort::Aac => SongSort::Aac,
+        kg_movie::Sort::Mp4 => SongSort::Mp4,
+        kg_movie::Sort::Flac => SongSort::Flac,
+        kg_movie::Sort::Ogg => SongSort::Ogg,
+        kg_movie::Sort::Wav => SongSort::Wav,
     }
 }
 
@@ -954,6 +1037,7 @@ mod tests {
             bytes: vec![1],
             ms: 1000,
             wave: Vec::new(),
+            round: None,
         };
         player.keep(seat, envelope, voice);
     }

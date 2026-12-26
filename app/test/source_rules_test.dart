@@ -46,13 +46,14 @@ const List<_Rule> _rules = <_Rule>[
   ),
   _Rule(
     r'\b(Texture|TextureLayer|TextureBox)\(',
-    'пікселі поза купою Dart малюють лише одноразове фото (інваріант 15), дзвінок, рухомий '
-        'стікер і відео: кадрів забагато для купи',
+    'пікселі поза купою Dart малюють лише одноразове фото (інваріант 15), дзвінок, камера '
+        'кружечка, рухомий стікер і відео: кадрів забагато для купи',
     except: <String>{
       'lib/src/content/film.dart',
       'lib/src/content/sticker.dart',
       'lib/src/screens/once_view.dart',
       'lib/src/screens/call_view.dart',
+      'lib/src/screens/round_lens.dart',
     },
   ),
   _Rule(

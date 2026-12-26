@@ -333,6 +333,12 @@ impl Talk {
         })
     }
 
+    /// Чи хтось дзвонить: пристрої потрібні або от-от будуть потрібні дзвінкові.
+    pub(crate) fn is_on(&self) -> bool {
+        let ended = |shown: &Shown| matches!(shown.stage, Stage::Ended(_));
+        self.dialing || self.shown.as_ref().is_some_and(|shown| !ended(shown))
+    }
+
     /// Чи знімає зараз своя камера. Співрозмовникова не рахується: чужий не вирішує, коли
     /// блокувати профіль.
     pub(crate) const fn films(&self) -> bool {

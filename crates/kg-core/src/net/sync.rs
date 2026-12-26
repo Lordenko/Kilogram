@@ -2176,18 +2176,21 @@ enum Going {
     Photo,
     Voice,
     Video,
+    Round,
 }
 
 impl Going {
     /// Одноразове називає себе лише одноразовим, а що воно таке, видно з решти: у голосового немає
-    /// сторін, а у фото — тривалості.
+    /// сторін, у фото — тривалості, а хвилю поруч зі сторонами має лише записаний тут кружечок.
     fn of(load: &Load) -> Self {
         match Content::from_code(load.content) {
             Some(Content::Photo) => Self::Photo,
             Some(Content::Voice) => Self::Voice,
             Some(Content::Video) => Self::Video,
+            Some(Content::VideoNote) => Self::Round,
             Some(Content::OneTime) if load.length == 0 => Self::Photo,
             Some(Content::OneTime) if load.sides == (0, 0) => Self::Voice,
+            Some(Content::OneTime) if !load.wave.is_empty() => Self::Round,
             Some(Content::OneTime) => Self::Video,
             _ => Self::File,
         }
@@ -2224,7 +2227,7 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
     let name = match going {
         Going::Photo => "photo.jpg",
         Going::Voice => "voice.ogg",
-        Going::Video => "video.mp4",
+        Going::Video | Going::Round => "video.mp4",
         Going::File => &load.name,
     };
     let Uploaded {
@@ -2261,8 +2264,8 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
             waveform: Some(load.wave.clone()),
         }
         .into(),
-        Going::Video => types::DocumentAttributeVideo {
-            round_message: false,
+        Going::Video | Going::Round => types::DocumentAttributeVideo {
+            round_message: going == Going::Round,
             // Індекс стоїть першим: дивитись можна, не чекаючи на весь файл.
             supports_streaming: true,
             nosound: false,

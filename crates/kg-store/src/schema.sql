@@ -378,3 +378,4 @@ CREATE TABLE tg_shelf (
     items BLOB NOT NULL,
     PRIMARY KEY (space, kind, owner)
 ) STRICT;
+CREATE INDEX tg_message_music ON tg_message (space, chat, id) WHERE content = 5;

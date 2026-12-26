@@ -26,6 +26,7 @@ use self::duty::Duties;
 use self::held::{Held, forget, forgot, origins};
 use self::scene::Scenes;
 use self::search::Seeking;
+pub(crate) use self::songs::Songs;
 use self::stock::Stall;
 use self::talk::{Watching, place, room_of};
 use crate::files::{Envelope, Letter, Stash, Unloaded};
@@ -41,6 +42,7 @@ mod held;
 mod links;
 mod scene;
 mod search;
+mod songs;
 mod stock;
 mod talk;
 
@@ -127,6 +129,11 @@ pub(crate) enum Ask {
         chat: i64,
         id: i64,
     },
+    /// Музика чату довкола повідомлення. Відповідь — [`Answer::songs`].
+    Songs {
+        chat: i64,
+        id: i64,
+    },
     /// Файл секретного повідомлення вже на сервері; `None` — і не буде.
     Loaded {
         chat: i64,
@@ -179,7 +186,7 @@ impl Ask {
     /// Про який чат, якщо UI чекає на відповідь саме про нього.
     pub(crate) fn chat(&self) -> Option<i64> {
         match self {
-            Self::List { .. } | Self::Close | Self::Heard { .. } => None,
+            Self::List { .. } | Self::Close | Self::Heard { .. } | Self::Songs { .. } => None,
             Self::Post { envelope, .. } => Some(envelope.chat),
             Self::Open { room, .. } | Self::Send { room, .. } => Some(room.chat),
             Self::Talk(talking) => Some(talking.chat()),
@@ -239,6 +246,8 @@ pub(crate) struct Answer {
     pub(crate) rings: Vec<Ring>,
     /// Чати, у яких непрочитаного вже немає: і сповіщати ні про що.
     pub(crate) calm: Vec<i64>,
+    /// Черга для програвача.
+    pub(crate) songs: Option<Songs>,
 }
 
 /// Нове в чаті, про яке варто сказати.
@@ -542,6 +551,7 @@ impl Book {
                     .extend(fresh.then_some(Work::Heard { chat, id }));
                 Ok(answer)
             }
+            Ask::Songs { chat, id } => songs::songs(db, chat, id),
             Ask::Edit {
                 chat,
                 id,
@@ -2160,6 +2170,7 @@ pub(crate) fn queued_kind(content: u8) -> MediaKind {
         Some(Content::Photo) => MediaKind::Picture,
         Some(Content::Voice) => MediaKind::Voice,
         Some(Content::Video) => MediaKind::Video,
+        Some(Content::VideoNote) => MediaKind::Round,
         _ => MediaKind::File,
     }
 }

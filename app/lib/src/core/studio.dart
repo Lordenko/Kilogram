@@ -5,6 +5,8 @@ library;
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'media.dart' show PlayTrouble;
+
 /// Команди про це. Відповідь — [StudioNews].
 abstract interface class StudioClient {
   /// Що забирати без натиску. Відповідь — [LoadsChanged].
@@ -20,6 +22,24 @@ abstract interface class StudioClient {
   /// Лишити від вибраного відео [place] мілісекунди від [from] до [to]. Відповідь —
   /// [PickedTrimmed], а за нею `PickedPicture` з новою обкладинкою.
   void trimPicked(int place, {required int from, required int to});
+
+  /// Писати кружечок: камера й мікрофон. Далі — ті самі команди й події, що й про голосове, а
+  /// кадри камери — [LensReady].
+  void recordRound();
+
+  /// Грати музику повідомлення [id] від місця [from] мілісекунд, а далі — чергою, пісні того самого
+  /// чату. Відповіді на все про музику — [MusicChanged] і [SongsChanged].
+  void playSong(int chat, int id, {required int from});
+  void pauseMusic();
+  void resumeMusic();
+  void nextSong();
+
+  /// Далеко від початку — та сама спочатку.
+  void previousSong();
+
+  /// На місце [at] мілісекунд. На паузі музика й далі мовчить.
+  void seekMusic(int at);
+  void closeMusic();
 }
 
 /// Правка вибраного фото. Міряється в пікселях того, що дало [StudioClient.showOrigin], уже
@@ -105,6 +125,14 @@ final class LoadsChanged extends StudioNews {
   final LoadRules rules;
 }
 
+/// Камера кружечка дає кадри такого розміру: малює їх `Texture`.
+final class LensReady extends StudioNews {
+  const LensReady(this.width, this.height);
+
+  final int width;
+  final int height;
+}
+
 /// Відповідь на [StudioClient.trimPicked]; без [part] — не вийшло, і відео лишилось попереднім.
 final class PickedTrimmed extends StudioNews {
   const PickedTrimmed(this.place, this.part);
@@ -113,4 +141,50 @@ final class PickedTrimmed extends StudioNews {
 
   /// Починається з кадру, який розкодовується сам, тож раніше, ніж просили.
   final FilmPart? part;
+}
+
+enum SongStage {
+  /// Файл ще в дорозі, або декодер шукає місце.
+  loading,
+  playing,
+  paused,
+}
+
+/// Пісня, яка грає чи стоїть на паузі.
+final class SongNow {
+  const SongNow({
+    required this.chat,
+    required this.id,
+    required this.stage,
+    this.at = 0,
+    this.trouble,
+  });
+
+  final int chat;
+  final int id;
+  final SongStage stage;
+
+  /// Мілісекунд; далі час рахує екран.
+  final int at;
+
+  /// Чому замовкла, якщо не сама й не за проханням.
+  final PlayTrouble? trouble;
+}
+
+/// Пісня черги; тривалість 0 — невідома.
+typedef Song = ({int id, int seconds, String title});
+
+/// Що з музикою; `null` — її закрито.
+final class MusicChanged extends StudioNews {
+  const MusicChanged(this.now);
+
+  final SongNow? now;
+}
+
+/// Черга чату [chat], від давнішої.
+final class SongsChanged extends StudioNews {
+  const SongsChanged(this.chat, this.songs);
+
+  final int chat;
+  final List<Song> songs;
 }

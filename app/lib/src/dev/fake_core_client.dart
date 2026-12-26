@@ -269,7 +269,7 @@ class FakeCoreClient implements CoreClient {
   @override
   SceneClient get scene => const _SilentScene();
 
-  late final FakeStudio _studio = FakeStudio(_tell);
+  late final FakeStudio _studio = FakeStudio(_tell, _play.record);
 
   @override
   StudioClient get studio => _studio;

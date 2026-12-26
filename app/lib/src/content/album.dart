@@ -12,6 +12,7 @@ import 'file.dart';
 import 'film.dart';
 import 'photo.dart';
 import 'scene.dart';
+import 'song.dart';
 
 /// Альбом однією бульбашкою: самі фото й відео — рядами від краю до краю, решта — стовпчиком.
 BubbleContent albumContent(BuildContext context, MessageScene scene) {
@@ -77,6 +78,15 @@ Widget _block(
       pictures: scene.pictures,
       moving: part.moving,
       commands: part.commands,
+    );
+  }
+  if (media.song != null) {
+    return SongRow(
+      chat: scene.chat,
+      message: message,
+      music: scene.music,
+      tone: scene.tone,
+      meta: meta,
     );
   }
   return FileRow(

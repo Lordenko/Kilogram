@@ -267,6 +267,10 @@ class _KilogramAppState extends State<KilogramApp> {
         _chats?.loadAgain();
       case PickedTrimmed():
         _chats?.open?.attachment.trimmed(news);
+      case LensReady():
+        _chats?.open?.recorder.sees(news);
+      case MusicChanged() || SongsChanged():
+        _chats?.music.apply(news);
     }
   }
 

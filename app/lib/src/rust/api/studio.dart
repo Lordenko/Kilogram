@@ -3,12 +3,13 @@
 
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
+import '../api.dart';
 import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `limit`, `studio`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`
+// These functions are ignored because they are not marked as `pub`: `limit`, `music`, `studio`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`
 
 /// Що забирати без натиску в чатах кожного виду. Вимикач `set_autoload` сильніший. Відповідь —
 /// `loads`.
@@ -34,6 +35,38 @@ void trimPicked({required int place, required int from, required int to}) =>
       from: from,
       to: to,
     );
+
+/// Писати кружечок: камера й мікрофон. Далі — те саме, що й про голосове: `record`, `send_voice` і
+/// `drop_voice`, а кадри камери — `lens`.
+void recordRound() => RustLib.instance.api.crateApiStudioRecordRound();
+
+/// Грати музику повідомлення `id` чату `chat` від місця `from` мілісекунд, а далі — чергою, пісні
+/// того самого чату. Відповіді — `music` і `songs`.
+void playSong({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required int from,
+}) =>
+    RustLib.instance.api.crateApiStudioPlaySong(chat: chat, id: id, from: from);
+
+/// Спинити музику на її місці.
+void pauseMusic() => RustLib.instance.api.crateApiStudioPauseMusic();
+
+/// Грати далі.
+void resumeMusic() => RustLib.instance.api.crateApiStudioResumeMusic();
+
+/// Наступна пісня черги.
+void nextSong() => RustLib.instance.api.crateApiStudioNextSong();
+
+/// Попередня пісня; далеко від початку — та сама спочатку.
+void previousSong() => RustLib.instance.api.crateApiStudioPreviousSong();
+
+/// На місце `at` мілісекунд. На паузі музика й далі мовчить.
+void seekMusic({required int at}) =>
+    RustLib.instance.api.crateApiStudioSeekMusic(at: at);
+
+/// Музики більше не треба.
+void closeMusic() => RustLib.instance.api.crateApiStudioCloseMusic();
 
 /// Рамка на картинці, пікселів.
 class FrameInfo {
@@ -67,6 +100,28 @@ class FrameInfo {
           runtimeType == other.runtimeType &&
           left == other.left &&
           top == other.top &&
+          width == other.width &&
+          height == other.height;
+}
+
+/// Кадр камери, пікселів.
+class LensInfo {
+  /// Ширина.
+  final int width;
+
+  /// Висота.
+  final int height;
+
+  const LensInfo({required this.width, required this.height});
+
+  @override
+  int get hashCode => width.hashCode ^ height.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LensInfo &&
+          runtimeType == other.runtimeType &&
           width == other.width &&
           height == other.height;
 }
@@ -117,6 +172,24 @@ enum LoadsUpTo {
 
   /// Будь-який.
   any,
+}
+
+/// Музика; `now` немає — її закрито.
+class MusicInfo {
+  /// Пісня, яка грає чи стоїть на паузі.
+  final SongNow? now;
+
+  const MusicInfo({this.now});
+
+  @override
+  int get hashCode => now.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MusicInfo &&
+          runtimeType == other.runtimeType &&
+          now == other.now;
 }
 
 /// Відрізок відео.
@@ -193,6 +266,115 @@ class PhotoEdit {
           ink == other.ink;
 }
 
+/// Пісня черги.
+class SongInfo {
+  /// Номер повідомлення.
+  final PlatformInt64 id;
+
+  /// Скільки триває, секунд; 0 — невідомо.
+  final int seconds;
+
+  /// Виконавець і назва або ім'я файла.
+  final String title;
+
+  const SongInfo({
+    required this.id,
+    required this.seconds,
+    required this.title,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ seconds.hashCode ^ title.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SongInfo &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          seconds == other.seconds &&
+          title == other.title;
+}
+
+/// Пісня, яка грає чи стоїть на паузі.
+class SongNow {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Номер повідомлення.
+  final PlatformInt64 id;
+
+  /// На якому місці, мілісекунд; далі час рахує Dart.
+  final int at;
+
+  /// Що з нею.
+  final SongStage stage;
+
+  /// Чому замовкла, якщо не сама й не за проханням.
+  final PlayTroubleWhy? trouble;
+
+  const SongNow({
+    required this.chat,
+    required this.id,
+    required this.at,
+    required this.stage,
+    this.trouble,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      id.hashCode ^
+      at.hashCode ^
+      stage.hashCode ^
+      trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SongNow &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          id == other.id &&
+          at == other.at &&
+          stage == other.stage &&
+          trouble == other.trouble;
+}
+
+/// Те саме, що `kg_ipc::MusicStage`.
+enum SongStage {
+  /// Файл ще в дорозі, або декодер шукає місце.
+  loading,
+
+  /// Звучить.
+  playing,
+
+  /// Мовчить.
+  paused,
+}
+
+/// Черга: музика чату довкола пісні, від давнішої.
+class SongsInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Самі пісні.
+  final List<SongInfo> songs;
+
+  const SongsInfo({required this.chat, required this.songs});
+
+  @override
+  int get hashCode => chat.hashCode ^ songs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SongsInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          songs == other.songs;
+}
+
 /// Новина: заповнено рівно одне поле.
 class StudioInfo {
   /// Що забирається без натиску.
@@ -201,10 +383,30 @@ class StudioInfo {
   /// Відповідь на `trim_picked`.
   final TrimmedInfo? trimmed;
 
-  const StudioInfo({this.loads, this.trimmed});
+  /// Камера кружечка дала перший кадр: його малює `Texture` каналу `kilogram/round`.
+  final LensInfo? lens;
+
+  /// Що з музикою.
+  final MusicInfo? music;
+
+  /// Черга музики.
+  final SongsInfo? songs;
+
+  const StudioInfo({
+    this.loads,
+    this.trimmed,
+    this.lens,
+    this.music,
+    this.songs,
+  });
 
   @override
-  int get hashCode => loads.hashCode ^ trimmed.hashCode;
+  int get hashCode =>
+      loads.hashCode ^
+      trimmed.hashCode ^
+      lens.hashCode ^
+      music.hashCode ^
+      songs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -212,7 +414,10 @@ class StudioInfo {
       other is StudioInfo &&
           runtimeType == other.runtimeType &&
           loads == other.loads &&
-          trimmed == other.trimmed;
+          trimmed == other.trimmed &&
+          lens == other.lens &&
+          music == other.music &&
+          songs == other.songs;
 }
 
 /// Що від вибраного відео піде далі.

@@ -92,6 +92,15 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
                 continue;
             }
             ToUi::Call(CallNews::Shown(info)) => screens::heed(info),
+            ToUi::Studio(StudioNews::Lens) => {
+                let Some([ring]) = core.given() else {
+                    return;
+                };
+                screens::lens(ring, sink);
+                continue;
+            }
+            // Останнього кадру ніхто вже не побачить.
+            ToUi::Play(PlayNews::NotRecording(_)) => screens::lens_off(),
             ToUi::Play(PlayNews::Clip {
                 chat,
                 id,

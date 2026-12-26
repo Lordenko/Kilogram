@@ -1,13 +1,15 @@
 //! Розкладка MP4: жодної паніки, а діапазони — лише в межах файла й не порожні. Перший байт: парний —
-//! усе, що після нього, як файл; непарний — справжнє відео з латками.
+//! усе, що після нього, як файл; непарний — справжнє відео з латками. Третє з них — FLV кружечка, яким
+//! його дає кодувальник.
 #![no_main]
 
 use kg_movie::{Finder, Movie, Next, Outgoing};
 use libfuzzer_sys::fuzz_target;
 
-const SEEDS: [&[u8]; 2] = [
+const SEEDS: [&[u8]; 3] = [
     include_bytes!("../seeds/movies/late.mp4"),
     include_bytes!("../seeds/movies/early.mp4"),
+    include_bytes!("../seeds/movies/round.flv"),
 ];
 
 fn read(file: &[u8]) -> Option<Movie> {
@@ -25,6 +27,16 @@ fn read(file: &[u8]) -> Option<Movie> {
 }
 
 fn check(file: &[u8]) {
+    let song = kg_movie::song(file.to_vec(), 700);
+    assert!(song.is_none_or(|song| !song.bytes.is_empty()));
+    if file.starts_with(b"FLV") {
+        if let Some(round) = kg_movie::round(file, 384) {
+            // Зібране — справжнє відео, яке ми самі й покажемо.
+            let movie = read(&round).expect("a round is broken");
+            assert!(movie.has_video());
+        }
+        return;
+    }
     let Some(movie) = read(file) else {
         return;
     };

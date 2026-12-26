@@ -110,6 +110,7 @@ impl Files {
 
     /// Стікер, голосове чи відео: `<датацентр> <вид> <сторони чи секунди> <шлях>`. Відео —
     /// `<film|round|gif>:<сторони>:<секунди>`, а його обкладинка, якщо є, — поруч, у `<шлях>.jpg`.
+    /// Музика — `song:<назва>:<секунди>`, пробіли в назві — підкреслення.
     /// `:<строк>` наприкінці робить голосове чи відео одноразовим.
     pub fn special(&mut self, line: &str) -> Option<Media> {
         let mut words = line.splitn(4, ' ');
@@ -118,13 +119,15 @@ impl Files {
         let mut parts = what.split(':');
         let kind = parts.next()?;
         let film = ["film", "round", "gif"].contains(&kind);
-        let (what, seconds) = if film {
+        let song = kind == "song";
+        let (what, seconds) = if film || song {
             (parts.next()?, parts.next()?.parse().ok()?)
         } else {
             (kind, 0.0)
         };
         let ttl = parts.next().and_then(|ttl| ttl.parse().ok());
-        let attributes: Vec<enums::DocumentAttribute> = match what.split_once('x') {
+        let attributes: Vec<enums::DocumentAttribute> = match what.split_once('x').filter(|_| !song)
+        {
             Some((w, h)) if film => {
                 let video = types::DocumentAttributeVideo {
                     round_message: kind == "round",
@@ -151,6 +154,16 @@ impl Files {
                 let sides = types::DocumentAttributeImageSize { w, h };
                 vec![sticker.into(), sides.into()]
             }
+            None if song => vec![
+                types::DocumentAttributeAudio {
+                    voice: false,
+                    duration: seconds as i32,
+                    title: Some(what.replace('_', " ")),
+                    performer: None,
+                    waveform: None,
+                }
+                .into(),
+            ],
             None => vec![
                 types::DocumentAttributeAudio {
                     voice: true,
@@ -547,7 +560,9 @@ impl Files {
                     enums::DocumentAttribute::Video(a) if a.supports_streaming => Some(a),
                     _ => None,
                 });
-                let film = film.filter(|_| m.nosound_video).ok_or_else(bad)?;
+                // Відео без цього стало б анімацією, а кружечок і так зі звуком.
+                let film = film.filter(|film| m.nosound_video != film.round_message);
+                let film = film.ok_or_else(bad)?;
                 special = Some((m.mime_type.clone(), m.attributes.clone()));
                 if let Some(enums::InputFile::File(thumb)) = &m.thumb {
                     cover = Some(self.collect(thumb.id, thumb.parts, false)?);
@@ -574,11 +589,18 @@ impl Files {
         let what = match (&named, &special) {
             (None, _) => "photo",
             (_, None) => "file",
-            (_, Some((mime, _))) if mime == "video/mp4" => {
+            (_, Some((mime, attributes))) if mime == "video/mp4" => {
                 // Індекс — спереду, і в ньому немає нічого, що дописала камера.
                 let has = |word: &[u8]| bytes.windows(4).any(|part| part == word);
                 let plain = bytes.get(36..40) == Some(b"moov") && !has(b"udta") && !has(b"tmcd");
-                if plain { "video" } else { "raw-video" }
+                let round = attributes.iter().any(|attribute| {
+                    matches!(attribute, enums::DocumentAttribute::Video(a) if a.round_message)
+                });
+                match (plain, round) {
+                    (true, false) => "video",
+                    (true, true) => "round",
+                    _ => "raw-video",
+                }
             }
             (_, Some(_)) => "voice",
         };

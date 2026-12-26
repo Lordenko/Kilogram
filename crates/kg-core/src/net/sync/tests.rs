@@ -1362,11 +1362,16 @@ fn a_video_is_sent_as_a_video() {
 /// Що одноразове, сервер знає про кожен вид, і кожен лишається собою.
 #[test]
 fn one_time_media_keep_their_kind() {
-    for sides in [(4, 3), (0, 0)] {
+    for (content, sides, wave, round) in [
+        (Content::OneTime, (4, 3), 0, false),
+        (Content::OneTime, (0, 0), 63, false),
+        (Content::OneTime, (384, 384), 63, true),
+        (Content::VideoNote, (384, 384), 63, true),
+    ] {
         let mut sync = settled(known());
-        let mut new = parcel(1, Content::OneTime);
+        let mut new = parcel(1, content);
         let load = new.load.as_mut().unwrap();
-        (load.length, load.sides) = (7, sides);
+        (load.length, load.sides, load.wave) = (7, sides, vec![1; wave]);
         sync.add(Work::Send(new));
         let (random, file) = (1, FILE);
         sync.add(Work::Uploaded { random, file });
@@ -1374,8 +1379,15 @@ fn one_time_media_keep_their_kind() {
         let enums::InputMedia::UploadedDocument(sent) = sent_media(&body) else {
             panic!("not a document");
         };
-        assert_eq!(sent.ttl_seconds, Some(10));
-        let video = matches!(sent.attributes[0], enums::DocumentAttribute::Video(_));
+        assert_eq!(sent.ttl_seconds.is_some(), content == Content::OneTime);
+        let video = match &sent.attributes[0] {
+            enums::DocumentAttribute::Video(video) => {
+                assert_eq!(video.round_message, round);
+                assert_eq!(sent.nosound_video, !round);
+                true
+            }
+            _ => false,
+        };
         assert_eq!(video, sides.0 > 0);
         assert_eq!(sent.mime_type == "audio/ogg", !video);
     }

@@ -31,6 +31,7 @@ use kg_ipc::{
     SceneNews, Trimmed,
 };
 use kg_movie::Cut;
+use kg_platform_linux::ROUND_SIDE;
 use kg_secmem::Held;
 use kg_store::chats::{Face, Load, Outgoing, SMALL_MAX};
 use kg_store::{Lock, MediaId};
@@ -166,7 +167,7 @@ pub(crate) struct Unloaded {
     pub(crate) key: Box<FileKey>,
 }
 
-/// Файл повідомлення, який декодує окремий процес: голосове чи відеостікер.
+/// Файл повідомлення, який декодує окремий процес: голосове, музика чи відеостікер.
 pub(crate) struct Reel {
     pub(crate) chat: i64,
     pub(crate) id: i64,
@@ -460,7 +461,7 @@ enum Goal {
     Once,
     /// Екрану — вибране людиною.
     Pick,
-    /// Декодеру — голосове чи відеостікер.
+    /// Декодеру — голосове, музика чи відеостікер.
     Play,
     /// Декодеру ж, але шматками: відео.
     Film,
@@ -489,7 +490,11 @@ impl Goal {
         match self {
             Self::Show | Self::Full => found.kind.is_picture() && !found.openable,
             Self::Play => {
-                matches!(found.kind, MediaKind::Voice | MediaKind::Clip) && !found.openable
+                let plays = matches!(
+                    found.kind,
+                    MediaKind::Voice | MediaKind::Music | MediaKind::Clip
+                );
+                plays && !found.openable
             }
             Self::Film => found.kind.is_film() && !found.openable,
             Self::Once => found.openable,
@@ -627,7 +632,7 @@ impl Job {
             MediaKind::Picture => &[CacheKind::Photos, CacheKind::Other],
             MediaKind::Video | MediaKind::Round | MediaKind::Gif => &[CacheKind::Films],
             MediaKind::Sticker | MediaKind::Vector | MediaKind::Clip => &[CacheKind::Stickers],
-            MediaKind::File | MediaKind::Voice => &[CacheKind::Other],
+            MediaKind::File | MediaKind::Voice | MediaKind::Music => &[CacheKind::Other],
         };
         own.iter().any(|kind| kinds.contains(kind))
     }
@@ -1414,7 +1419,7 @@ impl Files {
         Ok(())
     }
 
-    /// Надсилає записане голосове. `Err` повертає його: людина спробує ще раз.
+    /// Надсилає записане голосове чи кружечок. `Err` повертає його: людина спробує ще раз.
     pub(crate) fn send_voice(
         &mut self,
         envelope: Envelope,
@@ -1425,11 +1430,23 @@ impl Files {
             return Err(voice);
         }
         self.voice = true;
-        let Recorded { bytes, ms, wave } = voice;
+        let Recorded {
+            bytes,
+            ms,
+            wave,
+            round,
+        } = voice;
+        let (content, side) = match round {
+            Some(_) => (Content::VideoNote, u32::from(ROUND_SIDE)),
+            None => (Content::Voice, 0),
+        };
         let letter = Letter {
             length: whole_seconds(ms),
+            // За хвилею впізнають і одноразовий кружечок: у решти відео її немає.
             wave,
-            ..Letter::new(Content::Voice, bytes.len() as u64)
+            sides: (side, side),
+            cover: round.unwrap_or_default(),
+            ..Letter::new(content, bytes.len() as u64)
         };
         if let Some(once) = envelope.once {
             let letter = Letter {

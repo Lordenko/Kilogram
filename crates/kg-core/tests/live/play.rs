@@ -9,6 +9,9 @@ use super::fake_portal::{Bus as SessionBus, FakePortal, Script, chosen, handle_o
 use super::pipewire::{PipeWire, within};
 use super::*;
 
+mod music;
+mod studio;
+
 const FFMPEG: &str = "/usr/bin/ffmpeg";
 
 struct World {
@@ -50,6 +53,18 @@ impl World {
         self.made(name, &what)
     }
 
+    /// Вибирає відео `path`; повертає, чим воно піде.
+    fn pick(&self, session: &mut Stub, path: &str) -> String {
+        session.say("pick");
+        let call = self.portal.call();
+        let uri = format!("file://{path}");
+        self.portal.emit(chosen(&handle_of(&call), &[&uri]));
+        // Спершу — що файл уже є, тоді — чим він піде.
+        let early = session.wait_for(&["picked ", "not-picked "], LIMIT);
+        assert!(early.contains(" true 0 false "), "{early}");
+        session.wait_for(&["picked ", "not-picked "], LIMIT)
+    }
+
     /// Одноразове: про файл у ньому UI не знає нічого.
     fn once(&mut self, session: &mut Stub, line: &str) -> (i64, String) {
         self.server.say(&format!("special {PERSON} {line}"));
@@ -80,7 +95,7 @@ fn helpers(core: &Core) -> Vec<(u32, String)> {
         let (state, parent) = (rest.next(), rest.next());
         let ours = parent == Some(&core.pid().to_string()) && state != Some("Z");
         let (pid, name) = name.split_once(" (").unwrap();
-        if ours && ["ffmpeg", "pw-cat"].contains(&name) {
+        if ours && ["ffmpeg", "pw-cat", "kilogram-camera"].contains(&name) {
             found.push((pid.parse().unwrap(), name.to_owned()));
         }
     }
@@ -111,6 +126,8 @@ pub fn run(base: &Path) {
         let session = pipewire.as_ref().map_or(&nowhere, |pipewire| &pipewire.dir);
         command.env("XDG_RUNTIME_DIR", session);
         command.env("KG_DEV_SESSION_BUS", &bus.socket);
+        // Камера людини — теж.
+        command.env("KG_DEV_DRAWN_CAMERA", "1");
     });
     let mut screen = core.ui();
     screen.expect("locked");
@@ -124,6 +141,7 @@ pub fn run(base: &Path) {
     films(&mut world, &core, &mut session);
     once(&mut world, &core, &mut session);
     sending(&mut world, &core, &mut session);
+    studio::trimming(&mut world, &core, &mut session);
     let voice = world.voice("voice.ogg", 2);
     let line = format!("2 audio/ogg 2 {voice}");
     let (id, media) = world.letter(&mut session, &line);
@@ -133,6 +151,8 @@ pub fn run(base: &Path) {
         loud_films(&mut world, pipewire, &core, &mut session);
         recording(&mut world, pipewire, &core, &mut session);
         leaving(&mut world, pipewire, &core, &mut session);
+        session = studio::rounds(&mut world, pipewire, &core, session);
+        session = music::songs(&mut world, (pipewire, &bus), &core, session);
         session = locking(&mut world, pipewire, &core, session);
     } else {
         println!("    play: немає PipeWire з pw-cat --raw, звук пропущено");
@@ -408,18 +428,8 @@ fn sending(world: &mut World, core: &Core, session: &mut Stub) {
         "-f lavfi -i color=red:s=64x36:d=1 -frames:v 1 -f mjpeg",
     );
     let cover_size = std::fs::metadata(&cover).unwrap().len();
-    let pick = |world: &World, session: &mut Stub, path: &str| {
-        session.say("pick");
-        let call = world.portal.call();
-        let uri = format!("file://{path}");
-        world.portal.emit(chosen(&handle_of(&call), &[&uri]));
-        // Спершу — що файл уже є, тоді — чим він піде.
-        let early = session.wait_for(&["picked ", "not-picked "], LIMIT);
-        assert!(early.contains(" true 0 false "), "{early}");
-        session.wait_for(&["picked ", "not-picked "], LIMIT)
-    };
     let pick_film = |world: &World, session: &mut Stub| {
-        let picked = pick(world, session, &path);
+        let picked = world.pick(session, &path);
         assert_eq!(picked, format!("picked 0/1 {size} true 2 false camera.mp4"));
         // Перший кадр — картинкою.
         let first = session.wait_for(&["picture ", "no-picture "], LIMIT);
@@ -469,7 +479,7 @@ fn sending(world: &mut World, core: &Core, session: &mut Stub) {
     shown(session, id);
 
     // Без обкладинки від UI — той самий файл, байт у байт.
-    pick(world, session, &path);
+    world.pick(session, &path);
     session.wait_for(&["picture "], LIMIT);
     session.say(&format!("send-picked {PERSON} 0"));
     let waits = queued(session);
@@ -486,7 +496,7 @@ fn sending(world: &mut World, core: &Core, session: &mut Stub) {
 
     // Кодек, якого не беремо: декодер його й не бачить.
     let strange = world.film("strange.mp4", 1, "-c:v mpeg4");
-    let picked = pick(world, session, &strange);
+    let picked = world.pick(session, &strange);
     assert!(picked.ends_with(" false 0 true strange.mp4"), "{picked}");
     session.say("unpick");
     // Скасоване посеред обкладинки не лишає по собі процесу.

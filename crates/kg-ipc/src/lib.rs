@@ -91,7 +91,10 @@ pub use schema::{
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
 };
 pub use search::{ChatPrefs, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk, SearchFilter};
-pub use studio::{LoadLimit, LoadRules, PICKED, StudioAsk, StudioNews, Trimmed};
+pub use studio::{
+    LoadLimit, LoadRules, Music, MusicAsk, MusicStage, PICKED, REPLAY, SONG_TITLE_MAX, SONGS_EACH,
+    SONGS_MAX, Song, StudioAsk, StudioNews, Trimmed,
+};
 pub use system::{
     LastSeen, Notify, PROXY_LINK_MAX, Privacy, PrivacyRefusal, ProxyInfo, ProxyRefusal, SystemAsk,
     SystemNews,

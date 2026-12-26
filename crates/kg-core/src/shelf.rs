@@ -495,6 +495,7 @@ const fn file_name(kind: MediaKind) -> &'static str {
         MediaKind::Vector => "sticker.tgs",
         MediaKind::Clip => "sticker.webm",
         MediaKind::Voice => "voice.ogg",
+        MediaKind::Music => "music.mp3",
         MediaKind::Video | MediaKind::Round | MediaKind::Gif => "video.mp4",
     }
 }

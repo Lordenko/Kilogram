@@ -2808,6 +2808,9 @@ class MediaInfo {
   /// Подробиці відео, кружечка чи анімації.
   final FilmPreview? film;
 
+  /// Скільки триває музика, секунд; 0 — невідомо, `None` — це не вона.
+  final int? song;
+
   /// Файл можна зберегти ([`save_file`]).
   final bool save;
 
@@ -2831,6 +2834,7 @@ class MediaInfo {
     required this.kind,
     this.voice,
     this.film,
+    this.song,
     required this.save,
     required this.spoiler,
     required this.tinyWidth,
@@ -2847,6 +2851,7 @@ class MediaInfo {
       kind.hashCode ^
       voice.hashCode ^
       film.hashCode ^
+      song.hashCode ^
       save.hashCode ^
       spoiler.hashCode ^
       tinyWidth.hashCode ^
@@ -2865,6 +2870,7 @@ class MediaInfo {
           kind == other.kind &&
           voice == other.voice &&
           film == other.film &&
+          song == other.song &&
           save == other.save &&
           spoiler == other.spoiler &&
           tinyWidth == other.tinyWidth &&
@@ -2900,6 +2906,9 @@ enum MediaKind {
 
   /// Анімація: відео без звуку, яке повторюється.
   gif,
+
+  /// Музика: грає чергою, [`studio::play_song`].
+  music,
 }
 
 /// Те саме, що `kg_ipc::Message`.
@@ -3488,6 +3497,9 @@ enum PlayTroubleWhy {
 
   /// Немає пристрою звуку.
   noDevice,
+
+  /// Камери немає, або її тримає дзвінок чи інша програма.
+  noCamera,
 
   /// Записано замало.
   tooShort,

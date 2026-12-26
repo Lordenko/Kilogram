@@ -836,6 +836,7 @@ fn a_recorded_voice_is_queued() {
         bytes: bytes(PART + 5),
         ms,
         wave: vec![9; 63],
+        round: None,
     };
     let envelope = Envelope {
         chat: CHAT,
@@ -888,6 +889,47 @@ fn a_recorded_voice_is_queued() {
     assert_eq!(bench.run(), ["drop", "voice Some(NoSpace)"]);
 }
 
+/// Кружечок іде тією ж дорогою, що й голосове, лише зі сторонами й обкладинкою. За хвилею його
+/// впізнають і одноразовим: про вид такого черга не знає.
+#[test]
+fn a_recorded_round_is_queued() {
+    let recorded = Recorded {
+        bytes: bytes(PART + 5),
+        ms: 2600,
+        wave: vec![9; 63],
+        round: Some(bytes(40)),
+    };
+    let envelope = Envelope {
+        chat: CHAT,
+        topic: 0,
+        reply: 4_i64.into(),
+        edit: 0,
+        text: String::new(),
+        once: None,
+        quiet: false,
+        later: 0,
+        marks: Vec::new(),
+    };
+    let mut bench = Bench::default();
+    for once in [None, Some(OnceFor::View)] {
+        let envelope = Envelope {
+            once,
+            ..envelope.clone()
+        };
+        assert!(bench.files.send_voice(envelope, recorded.clone()).is_ok());
+        assert_eq!(bench.run(), ["voice None"]);
+        let letter = bench.letters.pop().unwrap();
+        let content = match once {
+            None => Content::VideoNote,
+            Some(_) => Content::OneTime,
+        };
+        assert!(letter.content == content && letter.cover == bytes(40));
+        assert_eq!((letter.sides, letter.length), ((384, 384), 3));
+        assert_eq!(letter.wave.len(), 63);
+        assert_eq!(bench.once.pop().is_some(), once.is_some());
+    }
+}
+
 /// Дорога у сховище одна, але вибране через це не губиться.
 #[test]
 fn picked_files_wait_for_a_voice() {
@@ -903,6 +945,7 @@ fn picked_files_wait_for_a_voice() {
             bytes: bytes(9),
             ms: 900,
             wave: Vec::new(),
+            round: None,
         };
         let envelope = Envelope {
             chat: CHAT,
