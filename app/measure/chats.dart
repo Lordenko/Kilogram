@@ -61,17 +61,20 @@ Future<void> main() async {
   await _pause(600);
   _say(await frames.measure('гортання вгору', () => _scroll(hand, -_step)));
   _say(await frames.measure('гортання вниз', () => _scroll(hand, _step)));
-  // Повідомлення у фокусі: лише поява й зникнення, бо поміж ними кадрів немає.
+  // Кільце «з'єднання…» малює щокадру, і в його легких кадрах губились би важкі.
+  core.emit(const LinkChanged(LinkState.online));
   _say(
     await frames.measure('фокус', () async {
       for (int n = 0; n < _chats; n++) {
         await hand.tapRow(_first + n);
         await _pause(1200);
         for (int turn = 0; turn < 4; turn++) {
-          await hand.hold(turn);
-          await _pause(500);
-          await hand.leave();
-          await _pause(500);
+          await frames.only(() async {
+            await hand.hold(turn);
+            await _pause(500);
+            await hand.leave();
+            await _pause(400);
+          });
         }
       }
     }),
@@ -567,22 +570,33 @@ class Frames {
 
   static const double _budget = 1000 / 60;
   final List<FrameTiming> _timings = <FrameTiming>[];
+  final List<(int, int)> _spans = <(int, int)>[];
 
-  /// Виконує [action] й рахує лише його кадри.
+  /// Рахує лише кадри [part], коли в сценарії є й інше.
+  Future<void> only(Future<void> Function() part) async {
+    final int from = developer.Timeline.now;
+    await part();
+    _spans.add((from, developer.Timeline.now));
+  }
+
+  /// Виконує [action] й рахує його кадри, а якщо він сам назвав, котрі, — лише їх.
   Future<Map<String, Object?>> measure(
     String name,
     Future<void> Function() action,
   ) async {
     await _pause(500);
     _timings.clear();
+    _spans.clear();
     final int from = developer.Timeline.now;
     await action();
-    final int to = developer.Timeline.now;
+    if (_spans.isEmpty) {
+      _spans.add((from, developer.Timeline.now));
+    }
     // Рушій віддає заміри пачками, із запізненням.
     await _pause(400);
     final List<FrameTiming> frames = _timings.where((FrameTiming frame) {
       final int start = frame.timestampInMicroseconds(FramePhase.buildStart);
-      return start >= from && start < to;
+      return _spans.any(((int, int) one) => start >= one.$1 && start < one.$2);
     }).toList();
     List<double> sorted(Duration Function(FrameTiming frame) of) => <double>[
       for (final FrameTiming frame in frames) of(frame).inMicroseconds / 1000,
