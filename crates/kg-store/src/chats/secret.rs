@@ -197,6 +197,8 @@ pub struct SecretMessage {
     pub content: u8,
     /// Текст.
     pub text: String,
+    /// Його оформлення, як його записав `kg-ipc`.
+    pub marks: Vec<u8>,
     /// Подробиця.
     pub detail: String,
     /// Число повідомлення, на яке це відповідь.
@@ -342,6 +344,7 @@ pub enum SecretNews {
 pub(super) struct Body {
     pub(super) content: u8,
     pub(super) text: String,
+    pub(super) marks: Vec<u8>,
     pub(super) detail: String,
     pub(super) reply: Option<i32>,
     pub(super) file: Option<File>,
@@ -358,6 +361,8 @@ const KINDS: [(u8, u32); 3] = [
     (1 << 3, message_flags::SPENT),
 ];
 const HAS_FILE: u8 = 1;
+/// Текст оформлено: мітки лежать останніми.
+const HAS_MARKS: u8 = 1 << 4;
 
 impl Body {
     /// Довжина видавала б, що саме стерто, тож вона округлена: Padmé, але не менше за коротку
@@ -370,10 +375,15 @@ impl Body {
         }
         let kinds = KINDS.iter().filter(|(_, flag)| self.kind & flag != 0);
         let kinds = kinds.fold(0, |all, (bit, _)| all | bit);
-        out.push(kinds | if self.file.is_some() { HAS_FILE } else { 0 });
+        let file = if self.file.is_some() { HAS_FILE } else { 0 };
+        let marks = if self.marks.is_empty() { 0 } else { HAS_MARKS };
+        out.push(kinds | file | marks);
         if let Some(file) = &self.file {
             out.extend(file.id.to_le_bytes());
             put(&mut out, &file.place);
+        }
+        if !self.marks.is_empty() {
+            put(&mut out, &self.marks);
         }
         let len = u64::try_from(out.len()).unwrap_or(u64::MAX).max(BODY_MIN);
         let len = padme(len).and_then(|len| usize::try_from(len).ok());
@@ -403,8 +413,8 @@ impl Body {
         let reply = i32::from_le_bytes(r.array()?);
         let text = String::from_utf8(r.sized()?.to_vec()).ok()?;
         let detail = String::from_utf8(r.sized()?.to_vec()).ok()?;
-        let mut marks = r.byte()?;
-        let file = if marks & HAS_FILE == 0 {
+        let mut has = r.byte()?;
+        let file = if has & HAS_FILE == 0 {
             None
         } else {
             Some(File {
@@ -412,17 +422,23 @@ impl Body {
                 place: r.sized()?.to_vec(),
             })
         };
-        marks &= !HAS_FILE;
+        let marks = if has & HAS_MARKS == 0 {
+            Vec::new()
+        } else {
+            Some(r.sized()?.to_vec()).filter(|marks| !marks.is_empty())?
+        };
+        has &= !(HAS_FILE | HAS_MARKS);
         let mut kind = 0;
         for (bit, flag) in KINDS {
-            if marks & bit != 0 {
-                (marks, kind) = (marks & !bit, kind | flag);
+            if has & bit != 0 {
+                (has, kind) = (has & !bit, kind | flag);
             }
         }
-        (marks == 0).then_some(())?;
+        (has == 0).then_some(())?;
         r.0.iter().all(|b| *b == 0).then_some(Self {
             content,
             text,
+            marks,
             detail,
             reply: (reply != 0).then_some(reply),
             file,
@@ -880,6 +896,7 @@ impl Secrets<'_, '_> {
         let plain = Body {
             content: m.content,
             text: m.text.clone(),
+            marks: m.marks.clone(),
             detail: m.detail.clone(),
             reply,
             file: m.file.clone(),
@@ -967,6 +984,7 @@ impl Secrets<'_, '_> {
                 timer: r.get::<_, Option<i32>>(3)?.unwrap_or(0),
                 content: body.content,
                 text: body.text,
+                marks: body.marks,
                 detail: body.detail,
                 reply,
                 flags: r.get::<_, u32>(4)? | flags,
@@ -1488,6 +1506,18 @@ impl Secrets<'_, '_> {
             bytes: None,
             ..row.packet
         }))
+    }
+
+    /// Повідомлення, чиїх пакетів сервер ще не взяв.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn all_waiting(&self, chat: i64) -> Result<Vec<i32>, StoreError> {
+        let sql = "SELECT message FROM tg_packet WHERE space = ?1 AND chat = ?2 AND sent = 0
+                       AND message IS NOT NULL ORDER BY number";
+        let mut s = self.w.tx.prepare_cached(sql)?;
+        let rows = s.query_map([self.space(), chat], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Чи це службовий рядок: співрозмовник про нього не знає.

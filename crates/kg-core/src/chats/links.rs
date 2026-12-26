@@ -1,7 +1,8 @@
 //! Куди веде посилання. Адреса — недовірена (інваріант 10): її вигадав той, хто писав.
 //!
-//! Свого в застосунку небагато: публічне ім'я, допис, бот із параметром і запрошення. Решту `t.me`
-//! (набори стікерів, проксі, рахунки) ця версія не вміє й чесно каже про це, а не відкриває навмання.
+//! Свого в застосунку небагато: публічне ім'я, допис, бот із параметром, папка й запрошення. Решту
+//! `t.me` (набори стікерів, проксі, рахунки) ця версія не вміє й чесно каже про це, а не відкриває
+//! навмання.
 
 use kg_ipc::{LINE_MAX, URL_MAX};
 
@@ -41,6 +42,8 @@ pub(super) enum Target {
     Private { channel: i64, topic: i32, post: i32 },
     /// Запрошення в чат без імені: те, що стоїть після «+».
     Invite(String),
+    /// Запрошення в папку: його ім'я.
+    Folder(String),
     /// Своє, але ще не вміємо.
     Unsupported,
     /// Не адреса.
@@ -257,8 +260,19 @@ fn web(parts: &Parts<'_>) -> Target {
         ["c", channel, rest @ ..] => private(channel, rest, parts.query),
         ["joinchat", hash] => invite(hash),
         [name] if name.starts_with('+') => invite(name.trim_start_matches('+')),
+        [word, slug] if word.eq_ignore_ascii_case("addlist") => folder(slug),
         [name, rest @ ..] if !is_reserved(name) => named(name, rest, parts.query),
         _ => Target::Unsupported,
+    }
+}
+
+/// Запрошення в папку (`api/links`).
+fn folder(slug: &str) -> Target {
+    let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    if (1..=128).contains(&slug.len()) && slug.chars().all(known) {
+        Target::Folder(slug.to_owned())
+    } else {
+        Target::Unsupported
     }
 }
 
@@ -301,6 +315,7 @@ fn app(parts: &Parts<'_>) -> Target {
             (Some(name), Some(post), None) => named(name, &[post], parts.query),
             _ => Target::Unsupported,
         },
+        "addlist" => get("slug").map_or(Target::Unsupported, folder),
         "privatepost" => match (get("channel"), get("post")) {
             (Some(channel), Some(post)) => private(channel, &[post], parts.query),
             _ => Target::Unsupported,
@@ -417,6 +432,12 @@ mod tests {
         };
         assert_eq!(target("https://t.me/c/123/9"), post);
         assert_eq!(target("tg://privatepost?channel=123&post=9"), post);
+        let folder = Target::Folder("aB-1_c".to_owned());
+        assert_eq!(target("https://t.me/addlist/aB-1_c"), folder);
+        assert_eq!(target("tg://addlist?slug=aB-1_c"), folder);
+        for url in ["https://t.me/addlist/", "tg://addlist?slug=%D0%B0"] {
+            assert_eq!(target(url), Target::Unsupported, "{url}");
+        }
     }
 
     #[test]

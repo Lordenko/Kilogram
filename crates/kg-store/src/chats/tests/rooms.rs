@@ -3,7 +3,7 @@
 use super::*;
 
 /// Група з темами: «General» і ще дві.
-const FORUM: i64 = -1_000_000_000_050;
+pub(super) const FORUM: i64 = -1_000_000_000_050;
 const CLASSES: [u32; 5] = [
     peer_flags::CONTACT,
     peer_flags::STRANGER,
@@ -53,7 +53,7 @@ fn topic(id: i32, top: i32, read_in: i32, unread: u32) -> Topic {
 }
 
 /// Теми 1, 10 і 20 з останніми 98, 99 і 100; у кожній прочитано все.
-fn forum(chats: &mut Chats<'_>) {
+pub(super) fn forum(chats: &mut Chats<'_>) {
     let changes = [
         who(FORUM, peer_flags::FORUM | peer_flags::GROUP),
         Change::Top(said(20, 100)),
@@ -341,6 +341,7 @@ fn reading_elsewhere_is_counted_or_asked_about() {
 
 fn draft(room: Room, text: &str, date: i32) -> Draft {
     Draft {
+        quote: None,
         room,
         text: text.into(),
         marks: vec![7],
@@ -408,6 +409,9 @@ fn a_draft_waits_for_the_server_and_outlives_its_old_word() {
 #[test]
 fn a_draft_leaves_with_the_message_and_with_the_chat() {
     let out = |chat, random| Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         num: 0,
         random,
         chat,
@@ -483,6 +487,9 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
 #[test]
 fn forwards_wait_in_the_queue_together() {
     let out = |random, content| Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         num: 0,
         random,
         chat: PERSON,
@@ -596,6 +603,7 @@ fn pinned_messages_follow_the_server() {
 
 fn folder(id: i32, flags: u32, chats: &[(i64, i32)]) -> Folder {
     Folder {
+        color: None,
         id,
         title: format!("folder {id}"),
         emoticon: String::new(),

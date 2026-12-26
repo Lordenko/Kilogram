@@ -5,22 +5,22 @@ use std::collections::HashMap;
 use kg_ipc::{
     BoardInfo, COMMANDS_MAX, ChatKind, ChatRefusal, CommandInfo, CommandList, CommentsInfo,
     ContactInfo, DeedInfo, DutyNews, FILL_MAX, ForumAct, Gift, HINTS_MAX, Hint, HintKind, HintList,
-    InlineAct, InlineItem, InlineList, InlineStep, InviteInfo, InviteStep, KeyInfo, KeyKind, Keys,
+    InlineAct, InlineItem, InlineList, InlineStep, JoinInfo, JoinStep, KeyInfo, KeyKind, Keys,
     LinkInfo, LinkStep, MediaKind, MenuKind, MessageReach, PeerWanted, PlaceInfo, PressStep,
-    Pressed, ReachAsk, ReachNews, SAVED_MAX, Said, SavedChat, SavedList, SavedTag, Thing, ToUi,
-    WebCard, board_bits, consent, is_on_earth,
+    Pressed, ReachAsk, ReachNews, ReplyTo, SAVED_MAX, Said, SavedChat, SavedList, SavedTag, Thing,
+    ToUi, WebCard, board_bits, consent, is_on_earth,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
     Change, Chats, Doc, Header, Mark, Outgoing, Peer, Reach, Room, Stock, Touched, Who, peer_flags,
 };
 
+use super::acts::answering;
 use super::duty::{self, Consent};
 use super::held::forgot;
 use super::links::{self, Target};
 use super::{
-    Answer, Ask, Book, Stamp, TEXT_MAX, Talking, clean, excerpt, extra, join, kind, reply_to,
-    room_of,
+    Answer, Ask, Book, Stamp, TEXT_MAX, Talking, clean, excerpt, extra, join, kind, room_of,
 };
 use crate::net::reach::{Act, Board, Body, Card, Key, Rows};
 use crate::net::{
@@ -113,7 +113,7 @@ pub(crate) enum Wanted {
         number: u32,
         item: u16,
         room: Room,
-        reply: i64,
+        reply: ReplyTo,
         quiet: bool,
     },
     Hint {
@@ -125,7 +125,7 @@ pub(crate) enum Wanted {
     Say {
         number: u32,
         room: Room,
-        reply: i64,
+        reply: ReplyTo,
         what: Said,
     },
     Flat {
@@ -269,7 +269,7 @@ impl Wanted {
                 number: *number,
                 hints: Vec::new(),
             })),
-            Self::Join(number, true) => told(ReachNews::Invite(blank(*number, InviteStep::Failed))),
+            Self::Join(number, true) => told(ReachNews::Invite(blank(*number, JoinStep::Failed))),
             _ => return None,
         })
     }
@@ -303,7 +303,7 @@ struct Inline {
 /// Запрошення, про яке питаємо людину.
 struct Invitation {
     hash: String,
-    info: InviteInfo,
+    info: JoinInfo,
 }
 
 /// Що показано про «Збережене».
@@ -372,8 +372,8 @@ fn chat_link(chat: i64, topic: i32) -> ToUi {
     }))
 }
 
-fn blank(number: u32, step: InviteStep) -> InviteInfo {
-    InviteInfo {
+fn blank(number: u32, step: JoinStep) -> JoinInfo {
+    JoinInfo {
         number,
         step,
         title: String::new(),
@@ -492,9 +492,14 @@ impl Book {
                 let Some((query, id)) = inline.and_then(|i| i.found.get(usize::from(item))) else {
                     return Ok(Answer::refuse(room.chat, ChatRefusal::Gone));
                 };
+                let to = match answering(db, room.chat, reply)? {
+                    Ok(to) => to,
+                    Err(why) => return Ok(Answer::refuse(room.chat, why)),
+                };
                 let choice = Choice {
                     room,
-                    reply: reply_to(reply),
+                    reply: to.reply,
+                    quote: to.quote,
                     quiet,
                     random: stamp.random,
                     query: *query,
@@ -678,6 +683,9 @@ impl Book {
             text,
             marks,
             reply: group_reply(db, at)?,
+            quote: None,
+            excerpt: String::new(),
+            edit: 0,
             load: None,
             album: None,
             forward: None,
@@ -776,7 +784,7 @@ impl Book {
         if asked.is_none() || is_secret(at.chat) {
             return failed();
         }
-        let reply = group_reply(db, at)?.into();
+        let reply = i64::from(group_reply(db, at)?).into();
         let asker = Asker::Button(at);
         let mut answer = match (&found.key.act, what) {
             (Act::Phone, Gift::Phone) => {
@@ -1019,7 +1027,7 @@ impl Book {
             }
             HintKind::Tags => {
                 let begins = text.to_lowercase();
-                let all = db.tagged(room.chat)?;
+                let all = db.hashtagged(room.chat)?;
                 // Свої — раніше за чужі.
                 let (own, theirs): (Vec<_>, Vec<_>) = all.iter().partition(|(out, _)| *out);
                 let mut hints: Vec<Hint> = Vec::new();
@@ -1052,7 +1060,7 @@ impl Book {
         let Some(invite) = invite.filter(|invite| invite.info.number == number) else {
             // Запізніле «так»: запрошення вже інше.
             return if yes {
-                Answer::say(told(ReachNews::Invite(blank(number, InviteStep::Failed))))
+                Answer::say(told(ReachNews::Invite(blank(number, JoinStep::Failed))))
             } else {
                 Answer::default()
             };
@@ -1061,7 +1069,7 @@ impl Book {
             self.reaching.invite = None;
             return Answer::default();
         }
-        if invite.info.step == InviteStep::Paid {
+        if invite.info.step == JoinStep::Paid {
             return Answer::say(told(ReachNews::Invite(invite.info.clone())));
         }
         ReachWork::Join(number, invite.hash.clone()).into()
@@ -1071,7 +1079,7 @@ impl Book {
     pub(super) fn invited(&mut self, number: u32, hash: String) -> Answer {
         self.reaching.invite = Some(Invitation {
             hash: hash.clone(),
-            info: blank(number, InviteStep::Ask),
+            info: blank(number, JoinStep::Ask),
         });
         ReachWork::Check(number, hash).into()
     }
@@ -1460,11 +1468,11 @@ impl Book {
                 ];
                 let flags = flags.into_iter().filter(|(on, _)| *on);
                 let step = if found.paid {
-                    InviteStep::Paid
+                    JoinStep::Paid
                 } else {
-                    InviteStep::Ask
+                    JoinStep::Ask
                 };
-                invite.info = InviteInfo {
+                invite.info = JoinInfo {
                     number,
                     step,
                     title: found.title,
@@ -1477,11 +1485,11 @@ impl Book {
                 };
                 step
             }
-            Invited::Requested => InviteStep::Requested,
-            Invited::Expired => InviteStep::Expired,
-            Invited::Full => InviteStep::Full,
-            Invited::Later => InviteStep::Later,
-            Invited::Failed => InviteStep::Failed,
+            Invited::Requested => JoinStep::Requested,
+            Invited::Expired => JoinStep::Expired,
+            Invited::Full => JoinStep::Full,
+            Invited::Later => JoinStep::Later,
+            Invited::Failed => JoinStep::Failed,
         };
         let info = invite.info.clone();
         // Відповісти можна й після невдачі: ту саму кнопку натиснуть ще раз.
@@ -1586,7 +1594,7 @@ fn say(
     db: &Chats<'_>,
     asker: Asker,
     room: Room,
-    reply: i64,
+    reply: ReplyTo,
     what: Said,
     stamp: Stamp,
 ) -> Result<Answer, StoreError> {
@@ -1611,10 +1619,15 @@ fn say(
             Goods::Person { phone, first, last }
         }
     };
+    let answered = match answering(db, room.chat, reply)? {
+        Ok(to) => to,
+        Err(why) => return refuse(why),
+    };
     Ok(ReachWork::Say(Box::new(Saying {
         asker,
         room: to,
-        reply: reply_to(reply),
+        reply: answered.reply,
+        quote: answered.quote,
         random: stamp.random,
         what,
     }))

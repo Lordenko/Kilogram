@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
+import 'package:kilogram/src/chats/chats.dart';
 import 'package:kilogram/src/chats/films.dart';
 import 'package:kilogram/src/chats/library.dart';
 import 'package:kilogram/src/content/emoji.dart';
@@ -55,9 +56,11 @@ class _Panel implements PanelClient {
     int chat,
     int doc, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     bool quiet = false,
-  }) => said.add('post $chat/$doc $reply${quiet ? ' quiet' : ''}');
+  }) => said.add(
+    'post $chat/$doc ${reply.id}${reply.len == 0 ? '' : ' +${reply.start}/${reply.len}'}${quiet ? ' quiet' : ''}',
+  );
 
   @override
   void askEmoji(List<int> ids) => said.add('emoji $ids');
@@ -90,7 +93,7 @@ class _Core extends FakeCoreClient {
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
   }) {
@@ -479,6 +482,25 @@ void main() {
       expect(core.panel.take(), <String>['post 5/2 0']);
       // Панель лишається: надсилають і по кілька.
       expect(find.byType(StockPanel), findsOneWidget);
+    });
+
+    testWidgets('answer the very fragment that was chosen', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await shown(tester, <StockDoc>[_doc(1)]);
+      final OpenChat chat = tester
+          .widget<StockPanel>(find.byType(StockPanel))
+          .chat;
+      const Message said = Message(
+        id: 7,
+        date: 1000000,
+        content: Content.text,
+        text: 'о шостій біля парку',
+      );
+      chat.answer(said, spot: const ReplySpot(7, start: 2, len: 6));
+      await _tap(tester, cell(1));
+      expect(core.panel.take(), <String>['post 5/1 7 +2/6']);
+      expect(chat.replySpot.isNone, isTrue);
     });
 
     testWidgets('are first loaded when nothing loads by itself', (

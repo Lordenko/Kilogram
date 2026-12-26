@@ -4,6 +4,7 @@ library;
 
 import 'package:flutter/foundation.dart';
 
+import 'acts.dart';
 import 'chats.dart';
 import 'duty.dart';
 
@@ -51,11 +52,6 @@ abstract interface class TalkClient {
 
   /// Новий порядок папок; 0 — «усі чати». `false` — їх забагато.
   bool orderFolders(List<int> ids);
-
-  void archiveChat(int chat, {required bool on});
-
-  /// Закріпити чат у списку [place] чи відкріпити.
-  void pinChat(ChatPlace place, int chat, {required bool on});
 
   /// Усі закріплені чати списку, від верхнього. `false` — їх забагато.
   bool orderPinnedChats(ChatPlace place, List<int> chats);
@@ -250,6 +246,10 @@ final class ChatMore {
     this.canLeave = false,
     this.trust = Trust.none,
     this.photo = 0,
+    this.acts = const ChatActs(),
+    this.mentions = 0,
+    this.reactions = 0,
+    this.lives = 0,
   });
 
   /// Група з темами.
@@ -268,6 +268,15 @@ final class ChatMore {
 
   /// Номер фото; 0 — немає.
   final int photo;
+
+  final ChatActs acts;
+
+  /// Скільки згадок, яких людина ще не бачила.
+  final int mentions;
+  final int reactions;
+
+  /// Скільки секунд живуть нові повідомлення; 0 — завжди.
+  final int lives;
 }
 
 /// Подробиці рядка списку чатів.
@@ -278,6 +287,8 @@ final class ChatRowMore {
     this.draft = '',
     this.trust = Trust.none,
     this.photo = 0,
+    this.acts = const ChatActs(),
+    this.tags = const <int>[],
     this.mentions = 0,
     this.reactions = 0,
   });
@@ -292,6 +303,11 @@ final class ChatRowMore {
 
   /// Номер фото; 0 — немає.
   final int photo;
+
+  final ChatActs acts;
+
+  /// Папки, теги яких тут показати.
+  final List<int> tags;
 
   /// Скількох згадок і реакцій на своє людина ще не бачила.
   final int mentions;
@@ -465,7 +481,7 @@ final class Draft {
   const Draft({
     required this.chat,
     this.topic = 0,
-    this.reply = 0,
+    this.reply = ReplySpot.none,
     this.text = '',
     this.marks = const <Mark>[],
   });
@@ -473,8 +489,7 @@ final class Draft {
   final int chat;
   final int topic;
 
-  /// На яке повідомлення відповідь; 0 — ні на яке.
-  final int reply;
+  final ReplySpot reply;
 
   /// Порожній — чернетки немає.
   final String text;

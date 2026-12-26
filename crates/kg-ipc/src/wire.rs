@@ -104,10 +104,15 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn part(&mut self, limit: usize) -> Result<&'a [u8], WireError> {
         let len = usize::from(self.u16()?);
-        let (part, rest) = self.0.split_at_checked(len).ok_or(WireError::Length)?;
         if len > limit {
             return Err(WireError::Length);
         }
+        self.some(len)
+    }
+
+    /// Рівно стільки байтів.
+    pub(crate) fn some(&mut self, len: usize) -> Result<&'a [u8], WireError> {
+        let (part, rest) = self.0.split_at_checked(len).ok_or(WireError::Length)?;
         self.0 = rest;
         Ok(part)
     }

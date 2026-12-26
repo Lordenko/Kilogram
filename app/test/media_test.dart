@@ -37,6 +37,9 @@ class _Core extends FakeCoreClient {
   /// Чи приймає ядро підпис.
   bool takes = true;
 
+  @override
+  final HeardAct acts = HeardAct();
+
   List<String> take() {
     final List<String> taken = commands.toList();
     commands.clear();
@@ -67,7 +70,7 @@ class _Core extends FakeCoreClient {
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
     bool quiet = false,
   }) {
@@ -120,7 +123,7 @@ class _Core extends FakeCoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
@@ -983,6 +986,7 @@ void main() {
       expect(await _menu(tester, 9), <String>[
         _l10n.onceOpen,
         _l10n.messageReply,
+        _l10n.actSelect,
         _l10n.dutyReact,
         _l10n.dutyFacts,
       ]);
@@ -1358,6 +1362,45 @@ void main() {
         ],
         <(String, bool)>[('', false), ('', false), ('third', true)],
       );
+    });
+
+    testWidgets('takes the place of a sent one, looking as it was asked to', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, const <Message>[
+        Message(
+          id: 1,
+          date: 1000000,
+          out: true,
+          canEdit: true,
+          content: Content.photo,
+          text: 'caption',
+          media: _photoMedia,
+        ),
+      ]);
+      core.take();
+      await _menu(tester, 1);
+      await _tap(
+        tester,
+        find.widgetWithText(MenuItemButton, _l10n.actReplaceFile),
+      );
+      expect(core.take(), contains('pick'));
+      await _emit(
+        tester,
+        core,
+        const FilePicked(name: 'cat.jpg', size: 2048, picture: true),
+      );
+      await preview(tester, core);
+      await _tap(tester, chip(_l10n.attachSpoiler));
+      await _tap(tester, chip(_l10n.attachHd));
+      await _enter(tester);
+      final Invocation asked = core.acts.calls.lastWhere(
+        (Invocation call) => call.memberName == #replaceFile,
+      );
+      expect(asked.positionalArguments, <Object>[_chat, 1, 'caption']);
+      expect(asked.namedArguments[#hd], isTrue);
+      final PickedLook look = asked.namedArguments[#look]! as PickedLook;
+      expect((look.place, look.photo, look.spoiler), (0, true, true));
     });
 
     testWidgets('a text with no file left to caption is not sent', (

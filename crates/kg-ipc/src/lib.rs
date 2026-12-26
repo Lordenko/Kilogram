@@ -17,6 +17,7 @@
     clippy::cast_sign_loss
 )]
 
+mod actions;
 mod calls;
 mod chats;
 mod duty;
@@ -38,11 +39,16 @@ mod talk;
 mod warm;
 mod wire;
 
+pub use actions::{
+    ActAsk, ActNews, COMMENT_MAX, InviteAsk, InviteChat, InviteInfo, InviteList, Invited,
+    MESSAGES_MAX, PICKED_MAX, ReplyTo, ReportInfo, ReportStep, RowAct, Seek, Someone, TAG_COLORS,
+    TagAsk, TagList, WhoList, chat_acts,
+};
 pub use calls::{CallAsk, CallEnd, CallInfo, CallNews, CallStage, Covered, EMOJI, Gear};
 pub use chats::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, ChatView, Content, Delivery,
-    History, LINE_MAX, MESSAGE_MAX, Media, Message, Once, Origin, PRINT_LEN, Part, Reply,
-    SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, TINY_MAX,
+    History, LINE_MAX, MESSAGE_MAX, Media, Message, Once, Origin, PRINT_LEN, Part, ROW_TAGS_MAX,
+    Reply, SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, TINY_MAX,
 };
 pub use duty::{
     AboutAsk, AdAct, AdInfo, AdList, AdPlace, AdReport, AdStep, BOT_CHATS_MAX, BotBar, BotInfo,
@@ -80,8 +86,8 @@ pub use play::{
 pub use reach::{
     BoardInfo, CARD_TEXT_MAX, COMMANDS_MAX, CommandInfo, CommandList, CommentsInfo, ContactInfo,
     DEED_NAMES_MAX, DeedInfo, DeedKind, FACES_MAX, FILL_MAX, ForumAct, Gift, HINTS_MAX, Hint,
-    HintKind, HintList, INLINE_MAX, InlineAct, InlineItem, InlineList, InlineStep, InviteInfo,
-    InviteStep, KEYS_MAX, KeyInfo, KeyKind, KeyLook, Keys, MenuKind, MessageReach, PeerWanted,
+    HintKind, HintList, INLINE_MAX, InlineAct, InlineItem, InlineList, InlineStep, JoinInfo,
+    JoinStep, KEYS_MAX, KeyInfo, KeyKind, KeyLook, Keys, MenuKind, MessageReach, PeerWanted,
     PlaceInfo, PressStep, Pressed, Quest, ReachAsk, ReachNews, SAVED_MAX, Said, SavedChat,
     SavedList, SavedTag, TAGS_MAX, TOAST_MAX, TOPIC_PINS_MAX, Thing, WebCard, board_bits, consent,
     is_on_earth,
@@ -152,6 +158,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("panel.rs"));
     hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("warm.rs"));
+    hash = fnv(hash, include_bytes!("actions.rs"));
     hash = fnv(hash, include_bytes!("scene.rs"));
     hash = fnv(hash, include_bytes!("reach.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));

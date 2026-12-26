@@ -20,6 +20,7 @@ import 'package:kilogram/src/rust/api.dart'
         SecretStage,
         VoiceSpeed;
 import 'package:kilogram/src/rust/api.dart' as rust;
+import 'package:kilogram/src/rust/api/act.dart' as act;
 import 'package:kilogram/src/rust/api/duty.dart' as duty;
 import 'package:kilogram/src/rust/api/talk.dart' as talk;
 import 'package:kilogram/src/rust/api/warm.dart';
@@ -37,6 +38,22 @@ const talk.ChatMore _more = talk.ChatMore(
   canLeave: false,
   trust: duty.TrustKind.none,
   photo: 0,
+  mentions: 0,
+  reactions: 0,
+  lives: 0,
+  acts: act.ChatActs(
+    clear: true,
+    clearBoth: false,
+    delete: true,
+    deleteBoth: false,
+    leave: false,
+    destroy: true,
+    lives: false,
+    mute: true,
+    report: false,
+    link: true,
+    mark: false,
+  ),
 );
 
 const WarningsInfo _noWarnings = WarningsInfo(
@@ -55,6 +72,24 @@ Set<SecurityWarning> _warnings(WarningsInfo info) => (coreEvent(
   FromCore(warnings: info),
   setup: false,
 ) as WarningsChanged).warnings;
+
+/// Сусідні поля тут різні: переставлені місцями впали б.
+void _isActs(ChatActs acts) => expect(
+  (
+    acts.clear,
+    acts.clearBoth,
+    acts.delete,
+    acts.deleteBoth,
+    acts.leave,
+    acts.destroy,
+    acts.lives,
+    acts.mute,
+    acts.report,
+    acts.link,
+    acts.mark,
+  ),
+  (true, false, true, false, false, true, false, true, false, true, false),
+);
 
 void main() {
   test('each warning keeps its meaning', () {
@@ -244,12 +279,26 @@ void main() {
                   marked: true,
                   pinned: false,
                   archived: true,
-                  more: const talk.ChatRowMore(
+                  more: talk.ChatRowMore(
                     forum: true,
                     muted: false,
                     draft: 'draft',
                     trust: duty.TrustKind.fake,
                     photo: 77,
+                    tags: Int32List.fromList(<int>[4]),
+                    acts: act.ChatActs(
+                      clear: true,
+                      clearBoth: false,
+                      delete: true,
+                      deleteBoth: false,
+                      leave: false,
+                      destroy: true,
+                      lives: false,
+                      mute: true,
+                      report: false,
+                      link: true,
+                      mark: false,
+                    ),
                     mentions: 2,
                     reactions: 1,
                   ),
@@ -273,6 +322,8 @@ void main() {
           (row.out, row.read, row.marked, row.pinned, row.archived),
           (true, false, true, false, true),
         );
+        expect(row.more.tags, <int>[4]);
+        _isActs(row.more.acts);
         expect(
           (row.more.forum, row.more.muted, row.more.draft),
           (true, false, 'draft'),

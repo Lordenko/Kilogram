@@ -313,11 +313,11 @@ fn hints_of_tags_come_from_the_latest_messages() {
             said(13, false, "#дім"),
         ];
         apply(chats, &all);
-        let found = chats.tagged(PERSON).unwrap();
+        let found = chats.hashtagged(PERSON).unwrap();
         assert_eq!(
             found,
             [(false, "#дім".into()), (true, "про #роботу".into())]
         );
-        assert!(chats.tagged(GROUP).unwrap().is_empty());
+        assert!(chats.hashtagged(GROUP).unwrap().is_empty());
     });
 }

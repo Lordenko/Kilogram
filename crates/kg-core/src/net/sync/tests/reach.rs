@@ -140,6 +140,7 @@ fn a_place_says_who_is_waiting() {
             asker,
             room: PERSON.into(),
             reply: 0,
+            quote: None,
             random: 77,
             what: Goods::Place(50_450_000, -1),
         }))
@@ -366,6 +367,7 @@ fn a_bot_is_asked_about_what_is_typed_now() {
     let choice = Choice {
         room: PERSON.into(),
         reply: 0,
+        quote: None,
         quiet: true,
         random: 9,
         query: 70,

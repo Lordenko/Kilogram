@@ -11,6 +11,7 @@ import '../widgets/screen_body.dart';
 import 'ask_panel.dart';
 import 'chat_texts.dart';
 import 'folder_places.dart';
+import 'folder_tags.dart';
 
 /// «Чати й папки»: про що перепитувати й папки.
 class TalkView extends StatefulWidget {
@@ -24,6 +25,9 @@ class TalkView extends StatefulWidget {
 }
 
 class _TalkViewState extends State<TalkView> {
+  /// Питаємо, чи прочитати все.
+  bool _reading = false;
+
   Chats get _chats => widget.chats;
 
   @override
@@ -35,7 +39,7 @@ class _TalkViewState extends State<TalkView> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _chats,
+    listenable: Listenable.merge(<Listenable>[_chats, _chats.acts]),
     builder: (BuildContext context, Widget? _) {
       final AppLocalizations l10n = AppLocalizations.of(context);
       final FolderBody? folder = _chats.folder;
@@ -82,6 +86,33 @@ class _TalkViewState extends State<TalkView> {
         subtitle: Text(l10n.dutyPreviewsHint),
         value: prefs.previews,
         onChanged: (bool on) => _chats.setPrefs(prefs.copyWith(previews: on)),
+      ),
+      if (_reading)
+        AskPanel(
+          text: l10n.actReadAllAsk,
+          action: l10n.actRead,
+          danger: false,
+          onNo: () => setState(() => _reading = false),
+          onYes: (_) {
+            _chats.readAll(ChatPlace.all);
+            setState(() => _reading = false);
+          },
+        )
+      else
+        SettingsRow(
+          icon: AppIcon.read,
+          label: l10n.actReadAll,
+          onTap: () => setState(() => _reading = true),
+        ),
+      SwitchListTile(
+        title: Text(l10n.actTags),
+        subtitle: Text(
+          _chats.acts.tags.allowed ? l10n.actTagsHint : l10n.actTagsPremium,
+        ),
+        value: _chats.acts.tags.on,
+        onChanged: _chats.acts.tags.allowed
+            ? (bool on) => _chats.acts.showTags(on: on)
+            : null,
       ),
       SettingsSection(
         title: l10n.talkFolders,
@@ -253,6 +284,11 @@ class _FolderEditorState extends State<FolderEditor> {
             ],
           ),
         ],
+        if (_folder.id > 0 && widget.chats.acts.tags.allowed)
+          SettingsSection(
+            title: l10n.actTagColor,
+            children: <Widget>[_colors(l10n)],
+          ),
         if (_deleting)
           AskPanel(
             text: l10n.talkFolderDeleteAsk,
@@ -279,6 +315,32 @@ class _FolderEditorState extends State<FolderEditor> {
           ),
         ],
       ],
+    );
+  }
+
+  /// Колір тегу міняється одразу: разом із рештою папки сервер його не бере.
+  Widget _colors(AppLocalizations l10n) {
+    final int? now = widget.chats.acts.colorOf(_folder.id);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: <Widget>[
+          for (final int? color in <int?>[
+            null,
+            for (int i = 0; i < tagColors; i++) i,
+          ])
+            TagChoice(
+              color: color,
+              selected: now == color,
+              label: color == null
+                  ? l10n.actTagNone
+                  : l10n.actTagNumber(color + 1),
+              onTap: () => widget.chats.acts.colorTag(_folder.id, color),
+            ),
+        ],
+      ),
     );
   }
 

@@ -3,6 +3,7 @@
 //! UI отримує стиснуті байти картинок, які сам і декодує (`AUDIT.md` D66), але ні шляхів, ні
 //! номерів файлів: діалог показує ядро, а куди писати й що читати, UI не знає (інваріант 17).
 
+use crate::actions::ReplyTo;
 use crate::chats::{MESSAGE_MAX, MESSAGE_PLACE};
 use crate::marks::{MARKS_BYTES_MAX, unpack};
 use crate::play::MediaKind;
@@ -127,8 +128,8 @@ pub enum FileAsk<'a> {
     SendPicked {
         /// Чат.
         chat: i64,
-        /// На яке повідомлення відповідь; 0 — ні на яке.
-        reply: i64,
+        /// На що відповідь.
+        reply: ReplyTo,
         /// Одноразове й скільки його показувати: лише для одного фото чи відео.
         once: Option<OnceFor>,
         /// Без звуку в тих, хто одержить.
@@ -537,7 +538,7 @@ impl<'a> FileAsk<'a> {
             FACE => Some(9),
             PHOTO_PART => Some(PART_MAX),
             PHOTO => Some(9),
-            SEND_PICKED => Some(MESSAGE_PLACE + 2 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
+            SEND_PICKED => Some(8 + ReplyTo::LEN + 2 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             _ => None,
         }
     }
@@ -568,7 +569,7 @@ impl<'a> FileAsk<'a> {
                 height: r.u32()?,
             },
             SEND_PICKED => {
-                let (chat, reply) = place(r)?;
+                let (chat, reply) = (r.i64()?, ReplyTo::read(r)?);
                 let once = by_code(&ONCES_FOR, r.u8()?)?;
                 let quiet = r.bool()?;
                 let (marks, text) = marked(r)?;
@@ -652,7 +653,8 @@ impl<'a> FileAsk<'a> {
                 text,
             } => {
                 unpack(text, marks)?;
-                put_place(&mut head, chat, reply);
+                head.extend(chat.to_le_bytes());
+                reply.write(&mut head)?;
                 head.push(once_code(once));
                 head.push(quiet.into());
                 put_bytes(&mut head, marks, MARKS_BYTES_MAX)?;
@@ -915,7 +917,11 @@ pub(crate) mod samples {
         }
         all.extend(ONCES_FOR.map(|once| FileAsk::SendPicked {
             chat: 5,
-            reply: 6,
+            reply: ReplyTo {
+                id: 6,
+                start: 7,
+                len: 8,
+            },
             once,
             quiet: once.is_none(),
             marks: &[],

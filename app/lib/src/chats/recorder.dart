@@ -80,7 +80,7 @@ class Recorder extends ChangeNotifier {
     notifyListeners();
   }
 
-  void send(int chat, {required int reply}) {
+  void send(int chat, {required ReplySpot reply}) {
     if (canSend) {
       _core.sendVoice(chat, reply: reply, once: once);
       _go(RecordStage.sending);

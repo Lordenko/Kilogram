@@ -1,6 +1,8 @@
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api/panel.dart' as rust;
+import 'acts.dart';
+import 'bridge_act.dart';
 import 'bridge_core_client.dart';
 import 'chats.dart';
 import 'panel.dart';
@@ -40,12 +42,12 @@ class BridgePanel implements PanelClient {
     int chat,
     int doc, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     bool quiet = false,
   }) => rust.sendDoc(
     chat: chat,
     topic: topic,
-    reply: reply,
+    reply: replyTo(reply),
     doc: doc,
     quiet: quiet,
   );

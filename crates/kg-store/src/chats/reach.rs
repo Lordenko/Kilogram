@@ -12,7 +12,7 @@ use super::topics::topic_flags;
 use super::write::Writer;
 use super::{Chats, File, Message, OptionalExtension, Room, StoreError, Touched, params};
 
-/// Міграція 17. `who` — кого названо в `body`: номери по вісім байтів. `page` — сторінка за посиланням, про яку сервер ще скаже; 0 — уже сказав. `talk` —
+/// Міграція 18. `who` — кого названо в `body`: номери по вісім байтів. `page` — сторінка за посиланням, про яку сервер ще скаже; 0 — уже сказав. `talk` —
 /// група, де коментарі; 0 — їх немає. `tg_board` — остання клавіатура бота в розмові: порожня
 /// означає «сховано», і старіше повідомлення її не поверне. `tg_inline` — боти, про яких людині вже
 /// сказано, що вони бачать набране.
@@ -21,7 +21,7 @@ use super::{Chats, File, Message, OptionalExtension, Room, StoreError, Touched, 
 /// чатом.
 ///
 /// Збережена до неї історія кнопок і карток не має, тож перепитується частинами, як у міграції 9.
-pub(crate) const MIGRATION_17: &str = "\
+pub(crate) const MIGRATION_18: &str = "\
 CREATE TABLE tg_reach (
     space INTEGER NOT NULL,
     chat INTEGER NOT NULL,
@@ -284,7 +284,7 @@ impl Chats<'_> {
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn tagged(&self, chat: i64) -> Result<Vec<(bool, String)>, StoreError> {
+    pub fn hashtagged(&self, chat: i64) -> Result<Vec<(bool, String)>, StoreError> {
         // Далі за це не дивимось: підказка не варта того, щоб читати весь чат.
         let sql = "SELECT out, text FROM (SELECT out, text FROM tg_message
                        WHERE space = ?1 AND chat = ?2 ORDER BY id DESC LIMIT 2000)

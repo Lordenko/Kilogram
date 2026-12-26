@@ -13,7 +13,7 @@ use kg_ipc::{
     ChatRefusal, Content, HINTS_MAX, INLINE_MAX, LINE_MAX, MenuKind, SAVED_MAX, TAGS_MAX,
     TOAST_MAX, URL_MAX,
 };
-use kg_store::chats::{Change, Doc, Mark, Message, Peer, Room};
+use kg_store::chats::{Change, Doc, Mark, Message, Peer, Quote, Room};
 use tokio::sync::oneshot::error::TryRecvError;
 
 use super::talk::reply_to;
@@ -67,6 +67,7 @@ pub(crate) struct Saying {
     pub(crate) asker: Asker,
     pub(crate) room: Room,
     pub(crate) reply: i32,
+    pub(crate) quote: Option<Box<Quote>>,
     pub(crate) random: i64,
     pub(crate) what: Goods,
 }
@@ -87,6 +88,7 @@ pub(crate) struct Question {
 pub(crate) struct Choice {
     pub(crate) room: Room,
     pub(crate) reply: i32,
+    pub(crate) quote: Option<Box<Quote>>,
     pub(crate) quiet: bool,
     pub(crate) random: i64,
     pub(crate) query: i64,
@@ -870,7 +872,7 @@ impl Sync {
                 clear_draft: true,
                 hide_via: false,
                 peer: self.input(choice.room.chat)?,
-                reply_to: reply_to(choice.room.topic, choice.reply),
+                reply_to: reply_to(choice.room.topic, choice.reply, choice.quote.as_deref()),
                 random_id: choice.random,
                 query_id: choice.query,
                 id: choice.id.clone(),
@@ -943,7 +945,7 @@ impl Sync {
             invert_media: false,
             allow_paid_floodskip: false,
             peer: self.input(say.room.chat)?,
-            reply_to: reply_to(say.room.topic, say.reply),
+            reply_to: reply_to(say.room.topic, say.reply, say.quote.as_deref()),
             media,
             message: String::new(),
             random_id: say.random,

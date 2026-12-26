@@ -70,7 +70,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
             item: w.number(),
             chat: w.number(),
             topic: w.number(),
-            reply: 0,
+            reply: 0.into(),
             quiet: false,
         },
         "hint-people" | "hint-tags" | "hint-bots" => ReachAsk::Hint {
@@ -94,7 +94,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
                 number,
                 chat,
                 topic,
-                reply: 0,
+                reply: 0.into(),
                 what,
             }
         }

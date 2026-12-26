@@ -120,6 +120,7 @@ fn message(text: &str) -> Message {
         random_id: i64::from_le_bytes(id),
         ttl: 0,
         text: text.into(),
+        spans: Vec::new(),
         media: Media::None,
         reply_to: None,
     }
@@ -544,6 +545,70 @@ fn files_and_actions_survive_the_trip() {
         let sent = Body::Action(11, action);
         assert!(back(sent.clone()) == sent);
     }
+}
+
+fn span(style: Style) -> Span {
+    Span {
+        style,
+        start: 1,
+        len: 2,
+    }
+}
+
+/// Старіший застосунок не зрозумів би всього повідомлення через один незнайомий йому вид.
+#[test]
+fn formatting_goes_as_far_as_the_other_side_knows() {
+    let group = group();
+    let (a, b) = pair(&group);
+    let sent = [
+        Style::Bold,
+        Style::Italic,
+        Style::Code,
+        Style::Pre("rust".into()),
+        Style::Link("https://example.com".into()),
+        Style::Underline,
+        Style::Strike,
+        Style::Spoiler,
+        Style::Emoji(7),
+        // Цього не шле й TDLib: решту співрозмовник знайде в тексті сам.
+        Style::Quote,
+        Style::Mention,
+    ];
+    let sent = sent.map(span).to_vec();
+    for (layer, known) in [(73, 5), (100, 5), (101, 7), (143, 7), (144, 9), (LAYER, 9)] {
+        let body = Body::Message(Message {
+            spans: sent.clone(),
+            ..message("слово")
+        });
+        let packet = forged(&a, layer, 0, 1, body);
+        let bytes = cipher::open(&b.chat.key, Side::Client, &packet.bytes).unwrap();
+        let Body::Message(message) = Layer::read(&bytes).unwrap().body else {
+            panic!("не повідомлення");
+        };
+        assert!(message.spans == sent[..known], "{layer}");
+    }
+}
+
+/// Сховане, яке співрозмовник побачив би одразу, не йде зовсім — і номера не займає.
+#[test]
+fn hidden_words_are_not_sent_open() {
+    let group = group();
+    let (mut a, mut b) = pair(&group);
+    let hidden = || Message {
+        spans: vec![span(Style::Spoiler)],
+        ..message("слово")
+    };
+    let written = a.out.len();
+    let refused = a.run(|chat, context| chat.send(context, hidden()));
+    assert_eq!(refused, Err(ChatError::Unhidden));
+    assert_eq!(a.out.len(), written);
+    settle(&mut a, &mut b);
+    b.write("хто я");
+    settle(&mut a, &mut b);
+    assert_eq!(a.chat.layer(), LAYER);
+    a.run(|chat, context| chat.send(context, hidden())).unwrap();
+    settle(&mut a, &mut b);
+    assert_eq!(b.texts.pop().as_deref(), Some("слово"));
 }
 
 #[test]

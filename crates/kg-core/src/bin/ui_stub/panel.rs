@@ -54,7 +54,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
         "post-doc" => PanelAsk::Post {
             chat: w.number(),
             topic: 0,
-            reply: w.number(),
+            reply: w.reply(),
             doc: w.number(),
             quiet: w.on(),
         },

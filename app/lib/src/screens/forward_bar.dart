@@ -17,6 +17,7 @@ class ForwardBar extends StatelessWidget {
     required this.look,
     required this.onLook,
     required this.onClose,
+    this.title,
     super.key,
   });
 
@@ -24,6 +25,9 @@ class ForwardBar extends StatelessWidget {
   final ForwardLook look;
   final ValueChanged<ForwardLook> onLook;
   final VoidCallback onClose;
+
+  /// Що сказати, доки пересилають як є; `null` — від кого.
+  final String? title;
 
   @override
   Widget build(BuildContext context) {
@@ -34,11 +38,13 @@ class ForwardBar extends StatelessWidget {
           child: QuoteBar(
             icon: AppIcon.composerForward,
             title: switch (look) {
-              ForwardLook.whole => l10n.talkForwardFrom(what.author),
+              ForwardLook.whole => title ?? l10n.talkForwardFrom(what.author),
               ForwardLook.noAuthor => l10n.talkForwardBare,
               ForwardLook.noCaption => l10n.talkForwardNoCaption,
             },
-            text: excerptOf(l10n, what.message),
+            text: what.messages.length == 1
+                ? excerptOf(l10n, what.message)
+                : l10n.talkFoundMessages(what.messages.length),
             onClose: onClose,
           ),
         ),
@@ -48,8 +54,9 @@ class ForwardBar extends StatelessWidget {
   }
 
   Widget _menu(BuildContext context, AppLocalizations l10n) {
-    final bool captioned =
-        what.message.content != Content.text && what.message.text.isNotEmpty;
+    final bool captioned = what.messages.any(
+      (Message one) => one.content != Content.text && one.text.isNotEmpty,
+    );
     return MenuAnchor(
       animated: Motion.of(context).chat,
       consumeOutsideTap: true,

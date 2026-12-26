@@ -5,11 +5,12 @@
 
 import '../api.dart';
 import '../frb_generated.dart';
+import 'act.dart';
 import 'duty.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `arrange`, `flags`, `folders`, `seek`, `talk`, `topic`, `view`
+// These functions are ignored because they are not marked as `pub`: `arrange`, `bare`, `flags`, `folders`, `seek`, `talk`, `topic`, `view`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Яке вікно якого списку чатів видно. Відповідь — `chats`, і далі щоразу, як воно зміниться.
@@ -128,21 +129,6 @@ void deleteFolder({required int id}) =>
 bool orderFolders({required List<int> ids}) =>
     RustLib.instance.api.crateApiTalkOrderFolders(ids: ids);
 
-/// В архів чи з нього.
-void archiveChat({required PlatformInt64 chat, required bool on_}) =>
-    RustLib.instance.api.crateApiTalkArchiveChat(chat: chat, on_: on_);
-
-/// Закріпити чат у цьому списку чи відкріпити.
-void pinChat({
-  required ChatPlace place,
-  required PlatformInt64 chat,
-  required bool on_,
-}) => RustLib.instance.api.crateApiTalkPinChat(
-  place: place,
-  chat: chat,
-  on_: on_,
-);
-
 /// Усі закріплені чати списку, від верхнього. `false` — їх забагато.
 bool orderPinnedChats({required ChatPlace place, required Int64List chats}) =>
     RustLib.instance.api.crateApiTalkOrderPinnedChats(
@@ -194,7 +180,7 @@ bool forwardMessages({
 bool saveDraft({
   required PlatformInt64 chat,
   required int topic,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required String text,
   required List<MarkInfo> marks,
 }) => RustLib.instance.api.crateApiTalkSaveDraft(
@@ -260,6 +246,18 @@ class ChatMore {
   /// Номер фото; 0 — немає.
   final PlatformInt64 photo;
 
+  /// Що з ним можна зробити.
+  final ChatActs acts;
+
+  /// Скільки згадок, яких ще не бачили.
+  final int mentions;
+
+  /// Скільки реакцій на свої повідомлення, яких ще не бачили.
+  final int reactions;
+
+  /// Скільки живуть нові повідомлення, секунд; 0 — завжди.
+  final int lives;
+
   const ChatMore({
     required this.forum,
     this.topic,
@@ -269,6 +267,10 @@ class ChatMore {
     required this.canLeave,
     required this.trust,
     required this.photo,
+    required this.acts,
+    required this.mentions,
+    required this.reactions,
+    required this.lives,
   });
 
   @override
@@ -280,7 +282,11 @@ class ChatMore {
       canJoin.hashCode ^
       canLeave.hashCode ^
       trust.hashCode ^
-      photo.hashCode;
+      photo.hashCode ^
+      acts.hashCode ^
+      mentions.hashCode ^
+      reactions.hashCode ^
+      lives.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -294,7 +300,11 @@ class ChatMore {
           canJoin == other.canJoin &&
           canLeave == other.canLeave &&
           trust == other.trust &&
-          photo == other.photo;
+          photo == other.photo &&
+          acts == other.acts &&
+          mentions == other.mentions &&
+          reactions == other.reactions &&
+          lives == other.lives;
 }
 
 /// Те саме, що `kg_ipc::ChatView`: який список чатів.
@@ -381,6 +391,12 @@ class ChatRowMore {
   /// Так само.
   final PlatformInt64 photo;
 
+  /// Що з ним можна зробити.
+  final ChatActs acts;
+
+  /// Папки, теги яких тут показати.
+  final Int32List tags;
+
   /// Скільки разів тут згадали людину, а вона ще не бачила.
   final int mentions;
 
@@ -393,6 +409,8 @@ class ChatRowMore {
     required this.draft,
     required this.trust,
     required this.photo,
+    required this.acts,
+    required this.tags,
     required this.mentions,
     required this.reactions,
   });
@@ -404,6 +422,8 @@ class ChatRowMore {
       draft.hashCode ^
       trust.hashCode ^
       photo.hashCode ^
+      acts.hashCode ^
+      tags.hashCode ^
       mentions.hashCode ^
       reactions.hashCode;
 
@@ -417,6 +437,8 @@ class ChatRowMore {
           draft == other.draft &&
           trust == other.trust &&
           photo == other.photo &&
+          acts == other.acts &&
+          tags == other.tags &&
           mentions == other.mentions &&
           reactions == other.reactions;
 }
@@ -429,8 +451,8 @@ class DraftInfo {
   /// Тема; 0 — без теми.
   final int topic;
 
-  /// На яке повідомлення відповідь; 0 — ні на яке.
-  final PlatformInt64 reply;
+  /// На що відповідь.
+  final ReplySpot reply;
 
   /// Текст; порожній — чернетки немає.
   final String text;

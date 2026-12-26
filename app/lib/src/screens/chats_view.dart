@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../actions/action.dart';
+import '../actions/chat_acts.dart';
 import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../chats/faces.dart';
@@ -21,6 +23,7 @@ import '../motion/sparks.dart';
 import '../security/safety.dart';
 import '../widgets/row_list.dart';
 import '../widgets/search_field.dart';
+import 'act_sheets.dart';
 import 'chat_list_view.dart';
 import 'chat_sheets.dart';
 import 'chat_texts.dart';
@@ -32,10 +35,10 @@ import 'main_menu.dart';
 import 'notice_strip.dart';
 import 'once_view.dart';
 import 'photo_view.dart';
-import 'pinned_strip.dart' show excerptOf;
-import 'quote_bar.dart';
+import 'pick_bar.dart';
 import 'search_view.dart';
 import 'secret_key_view.dart';
+import 'spread_bar.dart';
 import 'topics_view.dart';
 
 /// Головний екран: список чатів і відкритий чат. Широке вікно показує обидва, вузьке — один.
@@ -288,6 +291,10 @@ class _ChatsViewState extends State<ChatsView> {
             child: ChatSheets(chat: open),
           ),
         Positioned.fill(
+          key: const ValueKey<String>('acts'),
+          child: ActSheets(chats: widget.chats),
+        ),
+        Positioned.fill(
           key: const ValueKey<String>('following'),
           child: FollowingSheet(following: widget.chats.following),
         ),
@@ -404,11 +411,11 @@ class _ChatsViewState extends State<ChatsView> {
     final List<Widget> strips = <Widget>[
       if (widget.chats.forwarding case final Forwarding what
           when widget.chats.isAiming)
-        QuoteBar(
-          icon: AppIcon.composerForward,
-          title: l10n.talkForwardPick,
-          text: excerptOf(l10n, what.message),
-          onClose: widget.chats.stopForwarding,
+        SpreadBar(
+          // Інше пересилають — інший і вигляд.
+          key: ObjectKey(what),
+          chats: widget.chats,
+          what: what,
         ),
       if (notices.isNotEmpty)
         NoticeStrip(notices: notices, maxHeight: height / 4),
@@ -424,7 +431,18 @@ class _ChatsViewState extends State<ChatsView> {
                 color: look.color(ColorRole.headerBg),
                 child: SizedBox(
                   height: look.grown(context, Metric.windowHeaderHeight),
-                  child: _header(l10n, look),
+                  child:
+                      widget.chats.picks.isOn && widget.chats.forwarding == null
+                      ? PickBar(
+                          title: l10n.actPicked(widget.chats.picks.count),
+                          actions: bound(
+                            chatActs,
+                            l10n,
+                            pickedChats(widget.chats),
+                          ),
+                          onClose: widget.chats.picks.stop,
+                        )
+                      : _header(l10n, look),
                 ),
               ),
               if (strips.isNotEmpty)
@@ -435,7 +453,7 @@ class _ChatsViewState extends State<ChatsView> {
                 ),
               if (strip && hasFolders(widget.chats) && !_search.isOpen)
                 DesignNode.foldersStrip: (_) =>
-                    FoldersStrip(chats: widget.chats),
+                    FoldersStrip(chats: widget.chats, onEdit: widget.onFolders),
               DesignNode.chatList: (_) => _rows(),
             }),
           ),

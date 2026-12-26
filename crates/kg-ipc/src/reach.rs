@@ -3,6 +3,7 @@
 //! Кнопку, картку чи знайдене UI називає номером: ні даних кнопки, ні адреси, ні чужого телефону
 //! для відповіді боту він не каже — їх бере ядро зі свого запису (інваріанти 10 і 17).
 
+use crate::actions::ReplyTo;
 use crate::chats::{ChatKind, LINE_MAX, MESSAGE_MAX, TINY_MAX, many, put_count};
 use crate::duty::{Reacting, Trust, read_trust, write_trust};
 use crate::marks::URL_MAX;
@@ -609,7 +610,7 @@ pub enum ReachAsk<'a> {
         /// Тема; 0 — без теми.
         topic: i32,
         /// На яке повідомлення відповідь; 0 — ні на яке.
-        reply: i64,
+        reply: ReplyTo,
         /// Без звуку в тих, хто одержить.
         quiet: bool,
     },
@@ -635,7 +636,7 @@ pub enum ReachAsk<'a> {
         /// Тема; 0 — без теми.
         topic: i32,
         /// На яке повідомлення відповідь; 0 — ні на яке.
-        reply: i64,
+        reply: ReplyTo,
         /// Що саме.
         what: Said,
     },
@@ -912,7 +913,7 @@ pub struct HintList {
 
 /// На чому стоїть запрошення.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InviteStep {
+pub enum JoinStep {
     /// Ось що це за чат: спитати людину.
     Ask,
     /// Заявку надіслано: пускає адміністратор.
@@ -929,23 +930,23 @@ pub enum InviteStep {
     Paid,
 }
 
-const INVITE_STEPS: [InviteStep; 7] = [
-    InviteStep::Ask,
-    InviteStep::Requested,
-    InviteStep::Expired,
-    InviteStep::Full,
-    InviteStep::Failed,
-    InviteStep::Later,
-    InviteStep::Paid,
+const INVITE_STEPS: [JoinStep; 7] = [
+    JoinStep::Ask,
+    JoinStep::Requested,
+    JoinStep::Expired,
+    JoinStep::Full,
+    JoinStep::Failed,
+    JoinStep::Later,
+    JoinStep::Paid,
 ];
 
 /// Чат, куди кличе посилання.
 #[derive(Clone, PartialEq, Eq)]
-pub struct InviteInfo {
+pub struct JoinInfo {
     /// Номер: з ним UI відповідає.
     pub number: u32,
     /// На чому воно стоїть.
-    pub step: InviteStep,
+    pub step: JoinStep,
     /// Назва.
     pub title: String,
     /// Опис.
@@ -1025,7 +1026,7 @@ pub enum ReachNews {
     /// Підказки.
     Hints(HintList),
     /// Запрошення.
-    Invite(InviteInfo),
+    Invite(JoinInfo),
     /// Розмови й теги «Збереженого».
     Saved(SavedList),
 }
@@ -1464,9 +1465,9 @@ impl<'a> ReachAsk<'a> {
             GIVE => 18 + 1 + 8,
             INLINE => 4 + 8 + 2 + MESSAGE_MAX,
             INLINE_ACT => 5,
-            PICK => 4 + 2 + 8 + 4 + 8 + 1,
+            PICK => 4 + 2 + 8 + 4 + ReplyTo::LEN + 1,
             HINT => 4 + 8 + 4 + 1 + 2 + LINE_MAX,
-            SAY => 4 + 8 + 4 + 8 + 1 + 8,
+            SAY => 4 + 8 + 4 + ReplyTo::LEN + 1 + 8,
             FORUM => 8 + 1 + 8 * TOPIC_PINS_MAX,
             SAVED => 1,
             JOIN => 5,
@@ -1509,7 +1510,7 @@ impl<'a> ReachAsk<'a> {
                 item: r.u16()?,
                 chat: r.i64()?,
                 topic: r.i32()?,
-                reply: r.i64()?,
+                reply: ReplyTo::read(r)?,
                 quiet: r.bool()?,
             },
             HINT => Self::Hint {
@@ -1523,7 +1524,7 @@ impl<'a> ReachAsk<'a> {
                 number: r.u32()?,
                 chat: r.i64()?,
                 topic: r.i32()?,
-                reply: r.i64()?,
+                reply: ReplyTo::read(r)?,
                 what: Said::read(r)?,
             },
             FORUM => Self::Forum {
@@ -1587,7 +1588,7 @@ impl<'a> ReachAsk<'a> {
                 body.extend(item.to_le_bytes());
                 body.extend(chat.to_le_bytes());
                 body.extend(topic.to_le_bytes());
-                body.extend(reply.to_le_bytes());
+                reply.write(body)?;
                 body.push(quiet.into());
             }
             Self::Hint {
@@ -1613,7 +1614,7 @@ impl<'a> ReachAsk<'a> {
                 body.extend(number.to_le_bytes());
                 body.extend(chat.to_le_bytes());
                 body.extend(topic.to_le_bytes());
-                body.extend(reply.to_le_bytes());
+                reply.write(body)?;
                 what.write(body)?;
             }
             Self::Forum { chat, act } => {
@@ -1892,7 +1893,7 @@ impl HintList {
     }
 }
 
-impl InviteInfo {
+impl JoinInfo {
     fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         let info = Self {
             number: r.u32()?,
@@ -2024,7 +2025,7 @@ impl ReachNews {
             PRESSED => Self::Pressed(Pressed::read(r)?),
             INLINE_LIST => Self::Inline(InlineList::read(r)?),
             HINTS => Self::Hints(HintList::read(r)?),
-            INVITE => Self::Invite(InviteInfo::read(r)?),
+            INVITE => Self::Invite(JoinInfo::read(r)?),
             SAVED_LIST => Self::Saved(SavedList::read(r)?),
             _ => return Err(WireError::Kind),
         })
@@ -2136,7 +2137,7 @@ pub(crate) mod samples {
             number: 8,
             chat,
             topic: 2,
-            reply: 7,
+            reply: 7.into(),
             what,
         }));
         // Два номери тем: 1 і 2.
@@ -2174,7 +2175,11 @@ pub(crate) mod samples {
                 item: 3,
                 chat,
                 topic: 2,
-                reply: 7,
+                reply: ReplyTo {
+                    id: 7,
+                    start: 1,
+                    len: 3,
+                },
                 quiet: true,
             },
             ReachAsk::Saved(true),
@@ -2260,7 +2265,7 @@ pub(crate) mod samples {
             }],
         }));
         all.extend(INVITE_STEPS.map(|step| {
-            ReachNews::Invite(InviteInfo {
+            ReachNews::Invite(JoinInfo {
                 number: 8,
                 step,
                 title: "Клуб".into(),

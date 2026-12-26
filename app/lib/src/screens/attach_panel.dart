@@ -120,7 +120,6 @@ class _AttachPanelState extends State<AttachPanel> {
             controller: _caption,
             focusNode: _captionFocus,
             label: l10n.attachCaptionOf(chosen.file.place + 1),
-            canMark: widget.kind != ChatKind.secret,
             maxLength: captionMax,
             onChanged: () => _attachment.describe(chosen, _caption.value),
             onSubmitted: widget.onSend,

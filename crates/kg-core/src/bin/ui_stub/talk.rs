@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use kg_ipc::{
     Bare, ChatAct, ChatPrefs, ChatView, FolderAsk, Found, Mark, MarkKind, Message, Numbers, PinAct,
-    Places, SearchAsk, SearchFilter, TalkAsk, TalkNews, ToCore, TopicAct, pack,
+    Places, ReplyTo, SearchAsk, SearchFilter, TalkAsk, TalkNews, ToCore, TopicAct, pack,
 };
 
 /// Слова команди по одному.
@@ -23,6 +23,18 @@ impl<'a> Words<'a> {
 
     pub fn on(&mut self) -> bool {
         self.next() == "on"
+    }
+
+    /// На що відповідь: `12`, а з фрагментом — `12:4+7` (одиниці UTF-16).
+    pub fn reply(&mut self) -> ReplyTo {
+        let word = self.next();
+        let (id, place) = word.split_once(':').unwrap_or((word, ""));
+        let (start, len) = place.split_once('+').unwrap_or_default();
+        ReplyTo {
+            id: id.parse().unwrap_or(0),
+            start: start.parse().unwrap_or(0),
+            len: len.parse().unwrap_or(0),
+        }
     }
 
     pub fn numbers(&mut self) -> Vec<i64> {
@@ -44,7 +56,7 @@ pub fn bold(text: &str) -> Vec<u8> {
     pack(text, vec![mark]).0
 }
 
-fn view(word: &str) -> ChatView {
+pub fn view(word: &str) -> ChatView {
     match word {
         "all" => ChatView::All,
         "main" => ChatView::Main,
@@ -68,7 +80,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
         }
         // Перше слово тексту — жирне.
         "say-in" | "say-quietly" => {
-            let (chat, topic, reply) = (w.number(), w.number(), w.number());
+            let (chat, topic, reply) = (w.number(), w.number(), w.reply());
             let send = ToCore::Send {
                 chat,
                 topic,
@@ -172,7 +184,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
             }
         }
         "draft" => {
-            let (chat, topic, reply) = (w.number(), w.number(), w.number());
+            let (chat, topic, reply) = (w.number(), w.number(), w.reply());
             marks = bold(w.0);
             TalkAsk::Draft {
                 chat,
@@ -282,7 +294,11 @@ pub fn tell(told: &mut impl Write, news: &TalkNews) -> io::Result<()> {
         }
         TalkNews::Draft(d) => {
             let (chat, topic, marks) = (d.chat, d.topic, d.marks.len());
-            writeln!(told, "draft {chat} {topic} {} {marks} {}", d.reply, d.text)
+            writeln!(
+                told,
+                "draft {chat} {topic} {} {marks} {}",
+                d.reply.id, d.text
+            )
         }
         TalkNews::Typing(t) => {
             writeln!(told, "types {} {} {:?} {}", t.chat, t.topic, t.act, t.name)

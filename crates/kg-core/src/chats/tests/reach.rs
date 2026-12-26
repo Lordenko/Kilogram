@@ -1,7 +1,7 @@
 //! Кнопки ботів, inline-боти, коментарі, запрошення й «Збережене» ([`super::super::reach`]).
 
 use kg_ipc::{
-    BoardInfo, Gift, HintKind, HintList, InlineAct, InlineList, InlineStep, InviteStep, KeyKind,
+    BoardInfo, Gift, HintKind, HintList, InlineAct, InlineList, InlineStep, JoinStep, KeyKind,
     KeyLook, LinkStep, MenuKind, PeerWanted, PressStep, ReachAsk, ReachNews, Said, SavedList,
     Thing, consent,
 };
@@ -56,10 +56,7 @@ fn with_bot(acts: Vec<Act>) -> Base {
         dialog(BOT, 5, 5, 0),
         Change::New(said(BOT, 5, with_keys(acts))),
     ]);
-    base.ask(Ask::Open {
-        room: BOT.into(),
-        at: 0,
-    });
+    base.ask(open(BOT, 0));
     base
 }
 
@@ -194,10 +191,7 @@ fn an_address_named_by_the_bot_is_asked_about_too() {
     assert!(works(&answer).is_empty(), "the bot must not hear it twice");
     // Людина вже пішла з чату: нічого не відкривається й не питається.
     press(&mut base, 0, 0);
-    base.ask(Ask::Open {
-        room: PERSON.into(),
-        at: 0,
-    });
+    base.ask(open(PERSON, 0));
     let late = hear(&mut base, ReachTold::Pressed(at(0), url()));
     assert!(link(&late).is_none() && opened(&late).is_none());
 }
@@ -385,15 +379,9 @@ fn a_keyboard_types_for_the_person_and_hides_when_used() {
     assert!(boards(&answer)[0].id == 0);
     // Інша розмова про неї не знає, а повернувшись, бачимо знову.
     base.apply(vec![board(8, "Ні", 0)]);
-    let other = base.ask(Ask::Open {
-        room: PERSON.into(),
-        at: 0,
-    });
+    let other = base.ask(open(PERSON, 0));
     assert!(boards(&other).is_empty());
-    let back = base.ask(Ask::Open {
-        room: BOT.into(),
-        at: 0,
-    });
+    let back = base.ask(open(BOT, 0));
     assert!(boards(&back)[0].id == 8);
 }
 
@@ -525,7 +513,7 @@ fn a_new_bot_hears_nothing_until_the_person_knows_it_listens() {
         item,
         chat: PERSON,
         topic: 0,
-        reply: 0,
+        reply: 0.into(),
         quiet: false,
     };
     let answer = reach(&mut base, pick(3, 4));
@@ -593,7 +581,7 @@ fn an_invitation_is_shown_before_it_is_taken() {
     };
     let answer = hear(&mut base, tell(Invited::Ask(Box::new(chat))));
     let info = invite(&answer).unwrap();
-    assert!(info.step == InviteStep::Ask && info.title == "Клуб" && info.members == 12);
+    assert!(info.step == JoinStep::Ask && info.title == "Клуб" && info.members == 12);
     assert!(info.trust == kg_ipc::Trust::Fake);
     // Згода на інше запрошення не діє.
     let yes = true;
@@ -619,7 +607,7 @@ fn a_contact_without_a_known_phone_is_not_sent() {
             number: 4,
             chat: PERSON,
             topic: 0,
-            reply: 0,
+            reply: 0.into(),
             what: Said::Contact(GROUP),
         },
     );
@@ -754,7 +742,11 @@ fn comments_open_in_a_conversation_of_their_own() {
     // Відповідь, якої вже не чекають, нікуди не веде.
     assert!(link(&hear(&mut base, thread(room))).is_none());
 
-    let answer = base.ask(Ask::Open { room, at: 0 });
+    let answer = base.ask(Ask::Open {
+        room,
+        at: 0,
+        peek: false,
+    });
     let info = answer.tell.iter().find_map(|told| match told {
         ToUi::Chat(info) => Some(info),
         _ => None,
@@ -818,7 +810,11 @@ fn saved_messages_are_listed_by_where_they_came_from() {
     assert!(!list(&answer).unwrap().loading);
 
     let room = Room { chat: SELF, topic };
-    let answer = base.ask(Ask::Open { room, at: 0 });
+    let answer = base.ask(Ask::Open {
+        room,
+        at: 0,
+        peek: false,
+    });
     let info = answer.tell.iter().find_map(|told| match told {
         ToUi::Chat(info) => Some(info),
         _ => None,
