@@ -220,19 +220,33 @@ fn an_invitation_names_the_chat_and_then_lets_in() {
     };
     assert!(number == 3 && chat.title == "Клуб" && chat.members == 12 && chat.request);
 
-    let updates = types::Updates {
-        updates: Vec::new(),
-        users: Vec::new(),
-        chats: vec![channel(false)],
-        date: 900,
-        seq: 0,
+    // Поруч названо ще один чат: впустили в той, про який каже оновлення.
+    let enums::Chat::Channel(mut linked) = channel(false) else {
+        panic!();
     };
-    let joined = types::messages::ChatInviteJoinResultOk {
-        updates: updates.into(),
+    linked.id = 8;
+    let entered = |updates: Vec<enums::Update>, chats: Vec<enums::Chat>| {
+        let updates = types::Updates {
+            updates,
+            users: Vec::new(),
+            chats,
+            date: 900,
+            seq: 0,
+        };
+        let joined = types::messages::ChatInviteJoinResultOk {
+            updates: updates.into(),
+        };
+        enums::messages::ChatInviteJoinResult::Ok(joined).to_bytes()
     };
-    let body = enums::messages::ChatInviteJoinResult::Ok(joined).to_bytes();
-    let (_, what) = invited(done(&mut sync, ReachWork::Join(3, HASH.into()), body));
-    assert!(what == Invited::Chat(CHANNEL));
+    let named = types::UpdateChannel { channel_id: 3 };
+    let chats = vec![linked.into(), channel(false)];
+    for body in [
+        entered(Vec::new(), vec![channel(false)]),
+        entered(vec![named.into()], chats),
+    ] {
+        let (_, what) = invited(done(&mut sync, ReachWork::Join(3, HASH.into()), body));
+        assert!(what == Invited::Chat(CHANNEL));
+    }
 }
 
 #[test]
@@ -331,6 +345,26 @@ fn saved_conversations_are_written_only_when_all_are_known() {
     sync.answered(ask, Ok(slice(&[(PERSON, 9)])));
     assert!(listed(&mut sync) == Some((vec![(PERSON, 9, false)], true)));
     assert!(matches!(told(&mut sync), ReachTold::Saved(true)));
+}
+
+/// Зламаний UI тисне всі кнопки підряд: сервер чує лише кілька водночас.
+#[test]
+fn only_a_few_bots_are_waited_for_at_once() {
+    let mut sync = settled(known());
+    let mut waits = Vec::new();
+    for key in 0..12 {
+        let mut one = press();
+        if let ReachWork::Press { at, .. } = &mut one {
+            at.key = key;
+        }
+        sync.add(Work::Reach(one));
+    }
+    while let Some((number, _)) = sync.next_aside() {
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        waits.push(answer);
+        sync.fly(number, wait);
+    }
+    assert_eq!(waits.len(), 8);
 }
 
 #[test]

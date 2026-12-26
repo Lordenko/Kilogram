@@ -10,7 +10,9 @@ use rusqlite::Connection;
 use super::read::{Shown, listing};
 use super::topics::topic_flags;
 use super::write::Writer;
-use super::{Chats, File, Message, OptionalExtension, Room, StoreError, Touched, params};
+use super::{
+    Chats, File, Message, OptionalExtension, Room, StoreError, Touched, params, peer_flags,
+};
 
 /// Міграція 18. `who` — кого названо в `body`: номери по вісім байтів. `page` — сторінка за посиланням, про яку сервер ще скаже; 0 — уже сказав. `talk` —
 /// група, де коментарі; 0 — їх немає. `tg_board` — остання клавіатура бота в розмові: порожня
@@ -78,6 +80,9 @@ pub struct Reach {
     pub board: Option<Vec<u8>>,
     /// У «Збереженому» — звідки збережено; 0 — не звідти. З бази не читається.
     pub saved: i64,
+    /// Початок гілки відповідей поза темами; 0 — не сказано. Окремою розмовою вона буває лише в
+    /// групі без тем і лише коментарями, які вже відкривали. З бази не читається.
+    pub thread: i32,
 }
 
 /// Людина чи чат, названі в повідомленні.
@@ -89,6 +94,9 @@ pub struct Who {
     pub title: String,
     /// [`super::peer_flags`]. У базу не пишеться.
     pub flags: u32,
+    /// Шар і сам бот, яким його назвав сервер: його кличуть @іменем, а не назвою. Решта — порожні.
+    /// У базу не пишеться.
+    pub bot: (i32, Vec<u8>),
 }
 
 impl From<i64> for Who {
@@ -170,8 +178,7 @@ impl Chats<'_> {
                 card: r.get(2)?,
                 page: r.get(3)?,
                 talk: (talk.chat != 0).then_some(talk),
-                board: None,
-                saved: 0,
+                ..Reach::default()
             };
             Ok((r.get::<_, i64>(0)?, reach))
         })?;
@@ -180,16 +187,23 @@ impl Chats<'_> {
         let named: BTreeSet<i64> = named.map(|who| who.id).collect();
         if !named.is_empty() {
             let mut s = self.conn.prepare_cached(
-                "SELECT id, title, flags FROM tg_peer
+                "SELECT id, title, flags, iif(flags & ?3 <> 0, layer, 0),
+                     iif(flags & ?3 <> 0, tl, x'') FROM tg_peer
                  WHERE space = ?1 AND id IN (SELECT value FROM json_each(?2))",
             )?;
-            let rows = s.query_map(params![self.space, listing(named)], |r| {
-                Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+            let place = params![self.space, listing(named), peer_flags::BOT];
+            let rows = s.query_map(place, |r| {
+                Ok(Who {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    flags: r.get(2)?,
+                    bot: (r.get(3)?, r.get(4)?),
+                })
             })?;
-            let known: BTreeMap<i64, (String, u32)> = rows.collect::<Result<_, _>>()?;
+            let known: Vec<Who> = rows.collect::<Result<_, _>>()?;
             for who in there.values_mut().flat_map(|reach| &mut reach.who) {
-                if let Some((title, flags)) = known.get(&who.id) {
-                    (who.title, who.flags) = (title.clone(), *flags);
+                if let Some(known) = known.iter().find(|known| known.id == who.id) {
+                    who.clone_from(known);
                 }
             }
         }
@@ -201,33 +215,37 @@ impl Chats<'_> {
         Ok(())
     }
 
-    /// Клавіатура бота в розмові; `None` — немає.
+    /// Клавіатура бота в розмові; `None` — немає. `whole` — теми показано одним чатом: діє
+    /// найновіша, хоч би в якій темі її прислали.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn board(&self, room: Room) -> Result<Option<Board>, StoreError> {
+    pub fn board(&self, room: Room, whole: bool) -> Result<Option<Board>, StoreError> {
         let sql = "SELECT id, used, body FROM tg_board
-                   WHERE space = ?1 AND chat = ?2 AND topic = ?3 AND body <> x''";
+                   WHERE space = ?1 AND chat = ?2 AND (?4 OR topic = ?3) ORDER BY id DESC LIMIT 1";
         let mut s = self.conn.prepare_cached(sql)?;
-        let row = s.query_row(params![self.space, room.chat, room.topic], |r| {
+        let row = s.query_row(params![self.space, room.chat, room.topic, whole], |r| {
             Ok(Board {
                 id: r.get(0)?,
                 used: r.get(1)?,
                 body: r.get(2)?,
             })
         });
-        Ok(row.optional()?)
+        // Порожня найновіша — «сховати», а не «показати попередню».
+        Ok(row
+            .optional()?
+            .filter(|board: &Board| !board.body.is_empty()))
     }
 
     /// Клавіатурою з повідомлення `id` скористались. `false` — її вже немає або так і було.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn use_board(&mut self, room: Room, id: i32) -> Result<bool, StoreError> {
+    pub fn use_board(&mut self, chat: i64, id: i32) -> Result<bool, StoreError> {
         let sql = "UPDATE tg_board SET used = 1
-                   WHERE space = ?1 AND chat = ?2 AND topic = ?3 AND id = ?4 AND used = 0";
+                   WHERE space = ?1 AND chat = ?2 AND id = ?3 AND used = 0";
         let mut s = self.conn.prepare_cached(sql)?;
-        Ok(s.execute(params![self.space, room.chat, room.topic, id])? != 0)
+        Ok(s.execute(params![self.space, chat, id])? != 0)
     }
 
     /// Чи знає людина, що цей бот бачить набране після його імені.
@@ -484,6 +502,11 @@ impl Writer<'_> {
         all: &[(i64, i32, bool)],
         whole: bool,
     ) -> Result<(), StoreError> {
+        // Рядка самого чату ще може не бути: його повідомлення прийшли з цим переліком, і нове серед
+        // них уже нічого не створило б (`AUDIT.md` C224). Решту про чат скаже сервер.
+        if !all.is_empty() {
+            self.dialog(chat)?;
+        }
         let mut named = Vec::with_capacity(all.len());
         for (peer, top, _) in all {
             let id = self.saved(chat, *peer)?;

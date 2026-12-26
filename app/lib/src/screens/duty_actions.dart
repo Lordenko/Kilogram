@@ -48,7 +48,7 @@ Iterable<MessageAction> dutyActions(
   );
   for (final (int at, Mark mark) in message.more.marks.indexed) {
     // Сховане під спойлером меню назвало б раніше, ніж людина його відкрила.
-    if (leads(mark) && !_isHidden(message, mark)) {
+    if (leads(mark) && chat.follows(mark.kind) && !_isHidden(message, mark)) {
       final String text = markWords(message.text, mark);
       yield (
         icon: AppIcon.link,

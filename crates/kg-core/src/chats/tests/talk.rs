@@ -691,11 +691,95 @@ fn pinned_messages_belong_to_the_open_topic() {
         }
     ));
     let answer = act(&mut base, 0, PinAct::UnpinAll);
-    assert!(work(&answer) == &TalkWork::UnpinAll(room(4)));
+    assert!(
+        work(&answer)
+            == &TalkWork::UnpinAll {
+                room: room(4),
+                within: Within::Topic,
+            }
+    );
     base.apply(vec![peer(FORUM, ChatKind::Group, RIGHTS)]);
     let forbidden = Some(ChatRefusal::Forbidden);
     assert_eq!(refusal(&act(&mut base, 7, quiet)), forbidden);
     assert_eq!(refusal(&act(&mut base, 0, PinAct::UnpinAll)), forbidden);
+}
+
+/// Теми показано одним чатом: набране лежить у «General», а видно його там, де писали.
+#[test]
+fn topics_shown_as_one_chat_keep_what_is_typed() {
+    let mut base = forum(RIGHTS);
+    base.apply(vec![Change::Flat {
+        chat: FORUM,
+        on: true,
+    }]);
+    base.ask(open(FORUM, 0));
+    let typed = TalkAsk::Draft {
+        chat: FORUM,
+        topic: 0,
+        reply: 0.into(),
+        marks: &[],
+        text: "для всіх",
+    };
+    talk(&mut base, typed);
+    let shown = |answer: &Answer| {
+        let [draft] = drafts(answer)[..] else {
+            return None;
+        };
+        Some((draft.topic, draft.text.clone()))
+    };
+    let answer = base.ask(open(FORUM, 0));
+    assert_eq!(shown(&answer), Some((0, "для всіх".into())));
+    // Дописане на іншому пристрої приходить туди ж.
+    let room = Room::from(FORUM);
+    base.apply(vec![Change::DraftTold { room, date: NOW }]);
+    let answer = base.apply(vec![Change::Draft(Draft {
+        quote: None,
+        room,
+        text: "дописав".into(),
+        marks: Vec::new(),
+        reply: 0,
+        date: NOW + 5,
+    })]);
+    assert_eq!(shown(&answer), Some((0, "дописав".into())));
+}
+
+/// Прочитане раніше, ніж сервер назвав теми, серверу кажуть, щойно вони відомі.
+#[test]
+fn what_is_read_before_the_topics_are_known_is_told_later() {
+    let mut base = base();
+    base.apply(vec![
+        peer(FORUM, ChatKind::Group, RIGHTS),
+        Change::Top(said(4, 7)),
+        dialog(FORUM, 7, 0, 2),
+        Change::Flat {
+            chat: FORUM,
+            on: true,
+        },
+        Change::Page {
+            room: FORUM.into(),
+            lo: 0,
+            next: 8,
+            messages: vec![said(4, 5), said(4, 7)],
+        },
+    ]);
+    let answer = base.ask(open(FORUM, 0));
+    let asks = |work: &Work| matches!(work, Work::Talk(TalkWork::Topics(FORUM)));
+    assert!(answer.works.iter().any(asks));
+    let read = Ask::Read { chat: FORUM, id: 7 };
+    assert!(base.ask(read).works.is_empty());
+    let named = vec![
+        topic(4, 7, 2, 0),
+        Change::Topics {
+            chat: FORUM,
+            all: vec![4],
+        },
+    ];
+    let answer = base.apply(named.clone());
+    let (room, upto) = (room(4), 7);
+    let tells = |work: &Work| *work == Work::Read { room, upto };
+    assert!(answer.works.iter().any(tells));
+    // І лише раз.
+    assert!(!base.apply(named).works.iter().any(tells));
 }
 
 #[test]

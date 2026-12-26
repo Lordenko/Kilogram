@@ -194,15 +194,18 @@ fn inline(server: &mut Server, session: &mut Stub) {
     session.say("inline-trust 1");
     server.expect(&format!("asked inline {BOT} \"терапевт\" \"\""));
     until(session, "item 0 терапевт 1 | з відповіді бота");
-    until(session, "inline 1 Ready 2 true true Клініка | Налаштувати");
+    until(
+        session,
+        "inline 1 Ready 2 true true clinic_bot | Налаштувати",
+    );
     session.say("inline-more 1");
     server.expect(&format!("asked inline {BOT} \"терапевт\" \"more\""));
-    until(session, "inline 1 Ready 2 false false Клініка | ");
+    until(session, "inline 1 Ready 2 false false clinic_bot | ");
     // Вдруге про того самого бота не питаємо.
     session.say(&format!("inline 2 {PERSON} @clinic_bot хірург"));
     server.expect(&format!("asked inline {BOT} \"хірург\" \"\""));
     until(session, "inline 2 Ready 2 true ");
-    session.say(&format!("pick 2 1 {PERSON} 0"));
+    session.say(&format!("inline-pick 2 1 {PERSON} 0"));
     let handed = server.expect(&format!("handed {PERSON} "));
     let id = handed.strip_suffix(" Знайдене 2").expect(&handed);
     until(session, &format!("via {id} clinic_bot"));
@@ -214,7 +217,7 @@ fn cards(server: &mut Server, portal: &FakePortal, session: &mut Stub) {
     let id = brought(server, PERSON, &format!("card {PERSON} {url} Історія"));
     let shown = until(session, &format!("card {id} "));
     assert!(
-        shown.ends_with(&format!(" example.org | Історія | {url}")),
+        shown.ends_with(" example.org | Історія | example.org/story"),
         "{shown}"
     );
     session.say(&format!("open-card {PERSON} {id}"));
@@ -265,7 +268,7 @@ fn contacts(server: &mut Server, session: &mut Stub) {
     until(session, &format!("contact {nobody} 0 "));
     server.said();
     session.say(&format!("add-contact {PERSON} {nobody}"));
-    until(session, "led Unsupported ");
+    until(session, "led Failed ");
     session.say(&format!("add-contact {PERSON} {id}"));
     // Номер власника їй від цього не відкривається.
     server.expect(&format!("befriended {FRIEND} Марія false"));
@@ -304,7 +307,7 @@ fn comments(server: &mut Server, session: &mut Stub) {
     }
     // Група з коментарями — не форум: тем у неї немає.
     session.say(&format!("topics {GROUP} 0 20"));
-    until(session, &format!("topics {GROUP} 0 "));
+    until(session, &format!("chat-refused {GROUP} Gone "));
 }
 
 /// Спершу — що це за чат, і лише тоді — вступ.
@@ -358,13 +361,14 @@ fn saved(server: &mut Server, session: &mut Stub) {
     server.say(&format!("keep {NEWS} Стаття про котів"));
     session.say("saved on");
     server.expect("asked saved");
-    until(session, "saved-tag 🔥0 2 Важливе");
     let shown = loop {
         let shown = until(session, "saved-chat ");
         if shown.ends_with("Стаття про котів") {
             break shown;
         }
     };
+    // Теги в кожному переліку стоять після розмов.
+    until(session, "saved-tag 🔥0 2 Важливе");
     let mut words = shown.split(' ').skip(1);
     let (topic, from) = (words.next().unwrap().to_owned(), words.next().unwrap());
     assert_eq!(from, NEWS.to_string());
@@ -376,10 +380,12 @@ fn saved(server: &mut Server, session: &mut Stub) {
         }
     };
     session.say(&format!("open-topic {me} {topic}"));
-    server.expect(&format!("asked saved {NEWS}"));
     until(session, &format!("opened-topic {me} {topic} "));
-    let (_, _, _, text) = next_message(session);
+    let (id, _, _, text) = next_message(session);
     assert_eq!(text, "Стаття про котів");
+    // Старіші — від того самого, від кого й розмова, а не за нашим номером.
+    session.say(&format!("older {me} {id}"));
+    server.expect(&format!("asked saved {NEWS}"));
     session.say("saved off");
 }
 
@@ -399,6 +405,7 @@ fn topics(server: &mut Server, session: &mut Stub) {
     for id in &ids {
         session.say(&format!("pin-topic {CLUB} {id} on"));
         server.expect(&format!("topic-pinned {CLUB} {id} true"));
+        until(session, &format!("topic {id} 0 true "));
     }
     session.say(&format!("order-topics {CLUB} {},{}", ids[0], ids[1]));
     server.expect(&format!("ordered {CLUB} [{}, {}]", ids[0], ids[1]));
@@ -412,10 +419,10 @@ fn topics(server: &mut Server, session: &mut Stub) {
 fn searching(server: &mut Server, session: &mut Stub) {
     server.say(&format!("say {GROUP} звіт за #місяць"));
     server.said();
-    session.say(&format!("find 3 {GROUP} 0 {PERSON} 0 0 - звіт"));
+    session.say(&format!("find-by 3 {GROUP} 0 {PERSON} 0 0 - звіт"));
     server.expect(&format!("asked quest {GROUP} {PERSON} 0 0 0 звіт"));
     until(session, "found 3 ");
-    session.say(&format!("find 4 {GROUP} 0 0 1000 2000 - звіт"));
+    session.say(&format!("find-by 4 {GROUP} 0 0 1000 2000 - звіт"));
     let asked = server.expect(&format!("asked quest {GROUP} 0 "));
     assert!(asked.ends_with(" 0 звіт"), "{asked}");
     until(session, "found 4 ");

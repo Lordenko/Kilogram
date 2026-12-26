@@ -25,6 +25,7 @@ import 'package:material_ui/material_ui.dart';
 import 'support.dart';
 
 const int _ann = 11;
+const int _secret = -2000000000001;
 const int _bot = 12;
 const int _saved = 15;
 const int _group = -13;
@@ -88,6 +89,7 @@ const Map<int, ChatKind> _kinds = <int, ChatKind>{
   _bot: ChatKind.bot,
   _saved: ChatKind.saved,
   _group: ChatKind.group,
+  _secret: ChatKind.secret,
   _news: ChatKind.channel,
 };
 const Map<int, String> _titles = <int, String>{
@@ -95,6 +97,7 @@ const Map<int, String> _titles = <int, String>{
   _bot: 'Helper',
   _saved: '',
   _group: 'Friends',
+  _secret: 'Nameless',
   _news: 'News',
 };
 
@@ -666,6 +669,30 @@ void main() {
       expect(core.sent, <String>['/start']);
     });
 
+    testWidgets('typed whole are not taken for a longer one', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, _bot);
+      await _tell(
+        tester,
+        core,
+        const CommandsChanged(
+          chat: _bot,
+          commands: <BotCommand>[
+            BotCommand('setname', about: 'Rename', bot: 'helper_bot'),
+            BotCommand('set', about: 'Change', bot: 'helper_bot'),
+          ],
+        ),
+      );
+      await tester.tap(_field);
+      await _settle(tester);
+      await _type(tester, '/set');
+      expect(tester.testTextInput.hasAnyClients, isTrue, reason: 'has focus');
+      expect(find.text('Rename'), findsOneWidget);
+      await _enter(tester);
+      expect(core.sent, <String>['/set']);
+    });
+
     testWidgets('in a message are sent and keep what is being written', (
       WidgetTester tester,
     ) async {
@@ -692,6 +719,29 @@ void main() {
       expect(core.sent, <String>['/start@helper_bot']);
       expect(_typed(tester), 'half a thought');
     });
+  });
+
+  // Слова секретного чату сервер не чує (`AUDIT.md` S223).
+  testWidgets('a hashtag of a secret chat leads nowhere', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(
+      tester,
+      _secret,
+      messages: <Message>[
+        _message(
+          1,
+          text: '#plan',
+          marks: const <Mark>[Mark(MarkKind.hashtag, 0, 5)],
+        ),
+      ],
+    );
+    core.talk.take();
+    await tester.tapAt(tester.getCenter(find.text('#plan')));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(SearchView), findsNothing);
+    expect(core.talk.take(), isEmpty);
+    expect(core.reach.take(), isEmpty);
   });
 
   group('hints', () {
@@ -732,6 +782,29 @@ void main() {
       expect(find.text('Andy'), findsNothing, reason: 'closed for this word');
       await _enter(tester);
       expect(core.sent, <String>['hi @ann and @and']);
+    });
+
+    testWidgets('of the previous letter are not taken by Enter', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, _group);
+      await _type(tester, '@a');
+      await _tell(
+        tester,
+        core,
+        HintsFound(_number(core, #askHints), const <Hint>[
+          Hint('Ann Smith', chat: _ann, name: 'ann'),
+          Hint('Andy', chat: 16),
+        ]),
+      );
+      // Відповіді про нове слово ще немає.
+      await _type(tester, '@and');
+      expect(find.text('Ann Smith'), findsNothing);
+      expect(find.text('Andy'), findsOneWidget);
+      await _type(tester, '@andx');
+      expect(find.text('Andy'), findsNothing);
+      await _enter(tester);
+      expect(core.sent, <String>['@andx']);
     });
 
     testWidgets('without a name carry the number', (WidgetTester tester) async {

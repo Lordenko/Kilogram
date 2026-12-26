@@ -206,9 +206,12 @@ impl Chats<'_> {
         )
     }
 
-    /// Чернетки чатів без тем: за номером чату.
+    /// Чернетки чатів без тем і груп, де теми показано одним чатом: за номером чату.
     pub(super) fn chat_drafts(&self) -> Result<BTreeMap<i64, Draft>, StoreError> {
-        let sql = format!("{DRAFT} AND topic = 0 AND text <> ''");
+        let sql = format!(
+            "{DRAFT} AND text <> '' AND (topic = 0 OR topic = 1 AND EXISTS (SELECT 1 FROM tg_dialog d
+                 WHERE d.space = ?1 AND d.chat = tg_draft.chat AND d.flat <> 0))"
+        );
         let mut s = self.conn.prepare_cached(&sql)?;
         let drafts = s.query_map([self.space], draft)?;
         let drafts = drafts.map(|draft| draft.map(|draft| (draft.room.chat, draft)));

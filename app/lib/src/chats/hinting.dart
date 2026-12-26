@@ -151,7 +151,12 @@ class Hinting extends ChangeNotifier {
       case '#':
         _ask(HintKind.tags, now.word);
       default:
-        // Старе лишається, доки не прийде нове: перелік не блимає з кожною літерою.
+        // Старе, яке ще підходить, лишається, доки не прийде нове: перелік не блимає з кожною
+        // літерою, а Enter не вставить того, чого вже не шукають.
+        _show(<Tip>[
+          for (final Tip tip in tips)
+            if (tip is PersonTip && _fits(tip.hint, now.word)) tip,
+        ]);
         _timer = Timer(_askPause, () {
           _ask(HintKind.people, now.word);
           if (now.start == 0 && isOwn) {
@@ -198,6 +203,15 @@ class Hinting extends ChangeNotifier {
     ];
   }
 
+  /// Чи знайшлось би це й за словом [word]: за початком @імені чи слова в назві.
+  static bool _fits(Hint hint, String word) {
+    final String begins = word.toLowerCase();
+    return hint.name.toLowerCase().startsWith(begins) ||
+        hint.title.toLowerCase().split(' ').any((String part) {
+          return part.startsWith(begins);
+        });
+  }
+
   static List<Tip> _emojiFor(Token now, String language) => now.word.length < 2
       ? const <Tip>[]
       : <Tip>[
@@ -214,12 +228,13 @@ class Hinting extends ChangeNotifier {
     }
     tips = next;
     // Хештег людина пише й новий: Enter мусить лишити його таким, як є. Так само й команду,
-    // набрану вже цілою.
+    // набрану вже цілою, хоч би котрою в переліку вона була.
     final bool takes =
         next.isNotEmpty &&
         next.first is! TagTip &&
-        !(next.first is CommandTip &&
-            (next.first as CommandTip).command.command == token?.word);
+        !next.any(
+          (Tip tip) => tip is CommandTip && tip.command.command == token?.word,
+        );
     chosen = takes ? 0 : null;
     notifyListeners();
   }

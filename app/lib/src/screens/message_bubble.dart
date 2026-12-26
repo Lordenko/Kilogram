@@ -730,6 +730,7 @@ class _Content extends StatelessWidget {
       text: content.text,
       tone: tone,
       pickable: pickable,
+      follows: chat?.follows,
       onMark: chat == null
           ? null
           : (int at) {

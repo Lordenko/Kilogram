@@ -363,11 +363,6 @@ impl Duties {
         numbers
     }
 
-    /// Адреса, про яку людину щойно спитали.
-    pub(super) fn asked_url(&self) -> Option<String> {
-        self.confirm.clone()
-    }
-
     /// Боти чату; `None` — ще не знаємо.
     pub(super) fn helpers(&self, chat: i64) -> Option<&[Helper]> {
         Some(&self.fulls.get(&chat)?.helpers)
@@ -459,6 +454,17 @@ pub(super) fn link(step: LinkStep, ad: u32, url: &str) -> LinkInfo {
 fn piece(text: &str, start: u16, len: u16) -> String {
     let units = text.encode_utf16().skip(start.into()).take(len.into());
     char::decode_utf16(units).filter_map(Result::ok).collect()
+}
+
+/// Чи стоїть адреса на видноті в тексті повідомлення: тоді людина її вже бачила.
+pub(super) fn is_in_text(shown: &Shown, url: &str) -> bool {
+    let marks = unpack(&shown.text, &shown.marks).unwrap_or_default();
+    let mut seen = marks.iter().filter(|mark| mark.kind == MarkKind::Url);
+    links::is_plain(url)
+        && seen.any(|mark| {
+            let text = piece(&shown.text, mark.start, mark.len);
+            links::target(&text) == links::target(url)
+        })
 }
 
 /// Чи буває в чаті реклама: у каналах і в ботів.

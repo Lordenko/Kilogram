@@ -439,9 +439,9 @@ pub(crate) fn page_card(page: &enums::WebPage, large: bool, small: bool) -> Opti
 }
 
 /// Валюти без дробової частини: решта рахує в сотих.
-const WHOLE_MONEY: [&str; 18] = [
-    "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "UYU",
-    "VND", "VUV", "XAF", "XOF", "XPF",
+const WHOLE_MONEY: [&str; 17] = [
+    "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND",
+    "VUV", "XAF", "XOF", "XPF",
 ];
 
 /// Сума словами. Зірки — без назви валюти.
@@ -1351,6 +1351,7 @@ mod tests {
         assert_eq!(money(12_345, "UAH"), "123.45 UAH");
         assert_eq!(money(-5, "USD"), "-0.05 USD");
         assert_eq!(money(500, "JPY"), "500 JPY");
+        assert_eq!(money(12_345, "UYU"), "123.45 UYU");
         assert_eq!(money(7, "XTR"), "⭐ 7");
         assert_eq!(money(i64::MIN, "USD"), "-92233720368547758.08 USD");
     }

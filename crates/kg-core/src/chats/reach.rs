@@ -20,6 +20,7 @@ use super::acts::answering;
 use super::duty::{self, Consent};
 use super::held::forgot;
 use super::links::{self, Target};
+use super::talk::is_whole;
 use super::{
     Answer, Ask, Book, Stamp, TEXT_MAX, Talking, clean, excerpt, extra, join, kind, room_of,
 };
@@ -46,6 +47,13 @@ fn keys(rows: &Rows) -> Keys {
 /// (`AUDIT.md` C11).
 const ROW_NAMES: usize = 3;
 
+/// @ім'я бота: назвою його не кличуть.
+fn called(bot: &Who) -> Option<String> {
+    let (layer, tl) = &bot.bot;
+    let known = net::acquaint(*layer, tl).filter(|bot| bot.user);
+    known.map(|bot| bot.name).filter(|name| !name.is_empty())
+}
+
 /// Подія словами, які UI складе сам: імена тут — уже зі своєї бази.
 fn happened(reach: &Reach, deed: Deed) -> DeedInfo {
     let name = |id: i64| reach.who.iter().find(|who| who.id == id);
@@ -56,6 +64,12 @@ fn happened(reach: &Reach, deed: Deed) -> DeedInfo {
         text: deed.text,
         names: names.map(|who| who.title.clone()).collect(),
     }
+}
+
+/// Клавіатура бота, яка діє в розмові. Де теми показано одним чатом, діє найновіша з усіх.
+fn board_in(db: &Chats<'_>, room: Room) -> Result<Option<kg_store::chats::Board>, StoreError> {
+    let header = db.header(room.chat)?;
+    db.board(room, header.is_some_and(|header| is_whole(&header, room)))
 }
 
 /// Те саме для рядка списку, де повідомлення — лише уривок.
@@ -70,7 +84,6 @@ pub(super) fn deed(last: &Shown) -> Option<DeedInfo> {
 pub(super) fn reach(reach: &Reach) -> Option<Box<MessageReach>> {
     let body = Body::decode(&reach.body);
     let who = |id: i64| reach.who.iter().find(|who| who.id == id);
-    let name = |id| who(id).map(|who: &Who| who.title.clone());
     let shown = MessageReach {
         keys: keys(&body.keys),
         card: Card::decode(&reach.card).map(|card| WebCard {
@@ -99,7 +112,7 @@ pub(super) fn reach(reach: &Reach) -> Option<Box<MessageReach>> {
             fresh: talk.top > talk.seen && talk.count > 0,
         }),
         deed: body.deed.map(|deed| happened(reach, deed)),
-        via: name(body.via).unwrap_or_default(),
+        via: who(body.via).and_then(called).unwrap_or_default(),
     };
     (shown != MessageReach::default()).then(|| Box::new(shown))
 }
@@ -298,10 +311,24 @@ impl Wanted {
 /// Кнопка, на яку людина мусить відповісти.
 struct Asked {
     at: Button,
+    /// Чого саме просила кнопка входу: доки людина думає, бот може підмінити її на іншу
+    /// (`AUDIT.md` S220).
+    login: Option<(String, i32)>,
+    /// Сайт, який людина побачила на картці; порожній — ще не питали.
+    site: String,
     /// Сайт уже готовий пустити: ось адреса. Її відкриє згода, а не сама кнопка.
     url: Option<String>,
     /// Згоду дано, і відповідь на неї в дорозі.
     sure: bool,
+}
+
+/// Чи веде адреса на той самий сайт, що його назвала картка.
+pub(super) fn is_on(site: &str, url: &str) -> bool {
+    let site = site.to_lowercase();
+    links::host(url).is_some_and(|host| {
+        let above = host.strip_suffix(&*site);
+        !site.is_empty() && above.is_some_and(|above| above.is_empty() || above.ends_with('.'))
+    })
 }
 
 /// Запит до inline-бота.
@@ -337,6 +364,8 @@ struct Hoard {
 #[derive(Default)]
 pub(super) struct Reaching {
     asked: Option<Asked>,
+    /// Адреса, яку назвала сама відповідь на цю кнопку, і про неї спитали людину.
+    named: Option<(Button, String)>,
     /// Допис, коментарі до якого відкривають.
     thread: Option<(i64, i32)>,
     board: Option<BoardInfo>,
@@ -617,7 +646,7 @@ impl Book {
             }
         }
         let room = open.unwrap_or_else(|| chat.into());
-        let board = db.board(room)?.filter(|board| board.id == at.id);
+        let board = board_in(db, room)?.filter(|board| board.id == at.id);
         let board = board.and_then(|board| Board::decode(&board.body));
         Ok(board
             .and_then(|board| board.key(key).cloned())
@@ -646,11 +675,15 @@ impl Book {
             // ще немає (`AUDIT.md` D220).
             Act::Data { password: true, .. } => PressStep::Later(KeyKind::Data),
             Act::Data { data, .. } => {
-                // Бот назвав адресу, і людина її щойно побачила.
-                return match self.duties.asked_url().filter(|_| sure) {
-                    Some(url) => self.follow(db, &url, 0, Consent::Seen),
-                    None => Ok(ReachWork::Press { at, data }.into()),
-                };
+                // Бот назвав адресу, і людина її щойно побачила. Згода — лише про адресу цієї
+                // кнопки: за мить до неї могла озватись інша (`AUDIT.md` S222).
+                if !sure {
+                    return Ok(ReachWork::Press { at, data }.into());
+                }
+                match self.named_by(at) {
+                    Some(url) => return self.follow(db, &url, 0, Consent::Seen),
+                    None => PressStep::Failed,
+                }
             }
             Act::Url(url) => {
                 // Напис на кнопці — не адреса: чужу показуємо завжди.
@@ -662,6 +695,10 @@ impl Book {
                 Some(name) => PressStep::Fill(cut(format!("@{name} {query}"), FILL_MAX), !here),
                 None => PressStep::Failed,
             },
+            // У групі номер чи місце побачив би не лише бот. Таких кнопок там і не буває.
+            Act::Phone | Act::Place if self.named(db, at.chat)?.0 != ChatKind::Bot => {
+                PressStep::Failed
+            }
             Act::Phone => {
                 let bot = self.await_consent(db, &found)?;
                 PressStep::AskPhone { bot }
@@ -721,9 +758,27 @@ impl Book {
         Ok(answer)
     }
 
+    /// Ботові відповіли словами, а не кнопкою: клавіатура, яка на це чекала, своє відслужила.
+    pub(super) fn answered_board(
+        &mut self,
+        db: &mut Chats<'_>,
+        room: Room,
+        said: &[Outgoing],
+    ) -> Result<Option<ToUi>, StoreError> {
+        let Some(kept) = board_in(db, room)?.filter(|kept| !kept.used) else {
+            return Ok(None);
+        };
+        let flags = Board::decode(&kept.body).map_or(0, |board| board.flags);
+        let answers = said.iter().any(|out| out.reply == kept.id);
+        if (answers || flags & board_bits::REPLY != 0) && db.use_board(room.chat, kept.id)? {
+            return self.tell_board(db);
+        }
+        Ok(None)
+    }
+
     /// Клавіатурою скористались: одноразова після цього ховається.
     fn used(&mut self, db: &mut Chats<'_>, found: &Found) -> Result<Option<ToUi>, StoreError> {
-        if found.board && db.use_board(found.room, found.at.id)? {
+        if found.board && db.use_board(found.at.chat, found.at.id)? {
             return self.tell_board(db);
         }
         Ok(None)
@@ -733,10 +788,27 @@ impl Book {
     fn await_consent(&mut self, db: &Chats<'_>, found: &Found) -> Result<String, StoreError> {
         self.reaching.asked = Some(Asked {
             at: found.at,
+            login: None,
+            site: String::new(),
             url: None,
             sure: false,
         });
         Ok(self.named(db, found.bot)?.1)
+    }
+
+    /// Адреса, про яку спитали у відповідь саме на цю кнопку.
+    fn named_by(&mut self, at: Button) -> Option<String> {
+        let named = self.reaching.named.take_if(|(button, _)| *button == at);
+        named.map(|(_, url)| url)
+    }
+
+    /// Адресу назвав бот чи сайт, а не повідомлення: чужу людина спершу бачить.
+    fn ask_named(&mut self, db: &Chats<'_>, at: Button, url: String) -> Result<Answer, StoreError> {
+        let own = !matches!(links::target(&url), Target::Site(_));
+        let mut answer = self.follow(db, &url, 0, Consent::of(own, false))?;
+        answer.tell.push(said(at, PressStep::Done));
+        self.reaching.named = Some((at, url));
+        Ok(answer)
     }
 
     fn log_in(
@@ -756,13 +828,17 @@ impl Book {
             } else {
                 Consent::None
             };
+            self.reaching.named = Some((at, url.to_owned()));
             return self.follow(db, url, 0, seen);
         }
-        match asked {
-            Some(Asked { url: Some(url), .. }) if has(consent::SURE) => {
-                Ok(self.go(&url, 0, Consent::Plain))
-            }
-            Some(asked) if has(consent::SURE) => {
+        let login = (url.to_owned(), button);
+        // Згода — лише про ту кнопку й той сайт, які людина бачила.
+        let agreed = asked.filter(|asked| {
+            has(consent::SURE) && asked.login.as_ref() == Some(&login) && !asked.site.is_empty()
+        });
+        match agreed {
+            Some(Asked { url: Some(url), .. }) => Ok(self.go(&url, 0, Consent::Plain)),
+            Some(asked) => {
                 self.reaching.asked = Some(Asked {
                     sure: true,
                     ..asked
@@ -775,9 +851,20 @@ impl Book {
                 }
                 .into())
             }
-            // Згода без питання — це згода з показаною адресою.
-            None if has(consent::SURE) => self.follow(db, url, 0, Consent::Seen),
-            _ => Ok(ReachWork::Login { at, button }.into()),
+            None => {
+                // Згода без питання — це згода з показаною адресою.
+                if let Some(url) = self.named_by(at).filter(|_| has(consent::SURE)) {
+                    return self.follow(db, &url, 0, Consent::Seen);
+                }
+                self.reaching.asked = Some(Asked {
+                    at,
+                    login: Some(login),
+                    site: String::new(),
+                    url: None,
+                    sure: false,
+                });
+                Ok(ReachWork::Login { at, button }.into())
+            }
         }
     }
 
@@ -854,10 +941,11 @@ impl Book {
         match what {
             Thing::Card => match Card::decode(&reach.card) {
                 Some(card) => {
-                    let to = links::target(&card.url);
-                    let own = !matches!(to, Target::Site(_));
-                    let same = links::target(&card.shown) == to && links::is_plain(&card.url);
-                    self.follow(db, &card.url, 0, Consent::of(own || same, sure))
+                    // Картка каже лише те, що про себе пише сам сайт. Адресу людина бачила, тільки
+                    // якщо вона стоїть у тексті (`AUDIT.md` S221).
+                    let own = !matches!(links::target(&card.url), Target::Site(_));
+                    let seen = own || duty::is_in_text(&shown, &card.url);
+                    self.follow(db, &card.url, 0, Consent::of(seen, sure))
                 }
                 None => gone(),
             },
@@ -881,7 +969,7 @@ impl Book {
                     }
                     .into())
                 }
-                None => Ok(Answer::refuse(chat, ChatRefusal::Gone)),
+                None => gone(),
             },
             Thing::Comments if reach.talk.is_some() => {
                 self.reaching.thread = Some((chat, id));
@@ -979,7 +1067,8 @@ impl Book {
         };
         let caller = self.caller();
         Answer::say(told(ReachNews::Inline(InlineList {
-            bot: caller.map(|bot| bot.title.clone()).unwrap_or_default(),
+            // Саме @ім'я: назву бот вигадує сам, і в ній може стояти чуже.
+            bot: inline.name.clone(),
             hint: caller.map(|bot| bot.hint.clone()).unwrap_or_default(),
             start: !inline.shown,
             more: !inline.next.is_empty(),
@@ -1104,14 +1193,20 @@ impl Book {
         ReachWork::Check(number, hash).into()
     }
 
+    /// Розмову закрито: питання, запрошення й набране боту були про неї.
+    pub(super) fn closed_reach(&mut self) {
+        let now = &mut self.reaching;
+        (now.asked, now.named) = (None, None);
+        (now.board, now.inline, now.hint) = (None, None, None);
+    }
+
     /// Що сказати про щойно відкриту розмову.
     pub(super) fn opened_reach(
         &mut self,
         db: &Chats<'_>,
         chat: i64,
     ) -> Result<Vec<ToUi>, StoreError> {
-        self.reaching.board = None;
-        self.reaching.inline = None;
+        self.closed_reach();
         let mut tell = Vec::new();
         if !is_secret(chat) {
             tell.extend(self.tell_board(db)?);
@@ -1125,7 +1220,7 @@ impl Book {
         let Some(room) = self.open.as_ref().map(|open| open.room) else {
             return Ok(None);
         };
-        let kept = db.board(room)?;
+        let kept = board_in(db, room)?;
         let board = kept.as_ref().and_then(|kept| Board::decode(&kept.body));
         let blank = BoardInfo {
             chat: room.chat,
@@ -1181,7 +1276,7 @@ impl Book {
         let mut tell = Vec::new();
         let open = self.open.as_ref().map(|open| open.room);
         if let Some(room) = open
-            && (touched.boards.contains(&room)
+            && (touched.boards.iter().any(|board| board.chat == room.chat)
                 || touched.gone.iter().any(|(chat, _)| *chat == room.chat)
                 || forgot(touched, room.chat))
         {
@@ -1376,8 +1471,14 @@ impl Book {
             Outcome::Says(text, false) => PressStep::Toast(text),
             // Людина вже в іншому чаті: відкрити зараз щось тут було б несподіванкою.
             Outcome::Url(..) | Outcome::Plain if !here => PressStep::Done,
+            // Людина вже натиснула іншу кнопку: питання про цю їй ні до чого.
+            Outcome::Url(_, true) | Outcome::Login { .. } if asked.is_none() => PressStep::Done,
             Outcome::Url(url, true) => {
-                if asked.is_some_and(|asked| asked.sure) {
+                if let Some(asked) = asked.as_ref().filter(|asked| asked.sure) {
+                    if !is_on(&asked.site, &url) {
+                        // Погоджувались на інший сайт.
+                        return self.ask_named(db, at, url);
+                    }
                     let mut answer = self.go(&url, 0, Consent::Plain);
                     answer.tell.push(said(at, PressStep::Done));
                     return Ok(answer);
@@ -1387,10 +1488,10 @@ impl Book {
                     return Ok(Answer::say(said(at, PressStep::Failed)));
                 };
                 let bot = self.key(db, place, at.key)?.map_or(0, |found| found.bot);
-                self.reaching.asked = Some(Asked {
-                    at,
+                self.reaching.asked = asked.map(|asked| Asked {
+                    site: domain.clone(),
                     url: Some(url),
-                    sure: false,
+                    ..asked
                 });
                 PressStep::AskLogin {
                     bot: self.named(db, bot)?.1,
@@ -1399,22 +1500,16 @@ impl Book {
                     phone: false,
                 }
             }
-            Outcome::Url(url, false) => {
-                let own = !matches!(links::target(&url), Target::Site(_));
-                let mut answer = self.follow(db, &url, 0, Consent::of(own, false))?;
-                answer.tell.push(said(at, PressStep::Done));
-                return Ok(answer);
-            }
+            Outcome::Url(url, false) => return self.ask_named(db, at, url),
             Outcome::Login {
                 bot,
                 domain,
                 write,
                 phone,
             } => {
-                self.reaching.asked = Some(Asked {
-                    at,
-                    url: None,
-                    sure: false,
+                self.reaching.asked = asked.map(|asked| Asked {
+                    site: domain.clone(),
+                    ..asked
                 });
                 PressStep::AskLogin {
                     bot,
@@ -1428,9 +1523,7 @@ impl Book {
                 let Some(Act::Login { url, .. }) = found.map(|found| found.key.act) else {
                     return Ok(Answer::say(said(at, PressStep::Failed)));
                 };
-                let mut answer = self.follow(db, &url, 0, Consent::None)?;
-                answer.tell.push(said(at, PressStep::Done));
-                return Ok(answer);
+                return self.ask_named(db, at, url);
             }
             Outcome::Later => PressStep::Later(KeyKind::Login),
             Outcome::Failed => PressStep::Failed,

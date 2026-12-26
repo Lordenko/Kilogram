@@ -1225,8 +1225,17 @@ class OpenChat extends ChangeNotifier {
   /// Натиснуто команду бота: надіслати її.
   void Function(String command)? onCommand;
 
+  /// Чи веде кудись мітка цього виду. Хештег шукає сервер, а слів секретного чату він чути не
+  /// повинен (`AUDIT.md` S223).
+  bool follows(MarkKind kind) =>
+      this.kind != ChatKind.secret ||
+      (kind != MarkKind.hashtag && kind != MarkKind.cashtag);
+
   /// Натиснуто мітку [at] повідомлення [id]; [words] — її слова. Куди веде посилання, знає ядро.
   void tapMark(int id, int at, MarkKind kind, String words) {
+    if (!follows(kind)) {
+      return;
+    }
     switch (kind) {
       case MarkKind.hashtag || MarkKind.cashtag:
         onTag?.call(words);

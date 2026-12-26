@@ -624,20 +624,31 @@ fn reply(header: Option<&enums::MessageReplyHeader>, chat: i64) -> (Option<i32>,
     (Some(id.unwrap_or(0)), quote.unwrap_or_default())
 }
 
-/// Тема повідомлення; 0 — не сказано. У коментарях до допису «тема» — сам допис: це не те.
-///
-/// У супергрупі без тем це початок гілки відповідей: коментарі до допису — така сама гілка. Чи це
-/// справді вони, знає база: гілки, якої не відкривали, для неї немає.
+/// Тема повідомлення; 0 — не сказано: у групі з темами це «General».
+fn said_in(header: Option<&enums::MessageReplyHeader>) -> i32 {
+    match header {
+        Some(enums::MessageReplyHeader::Header(h)) if h.forum_topic => start(h),
+        _ => 0,
+    }
+}
+
+/// Початок гілки відповідей у супергрупі; 0 — не сказано. Коментарі до допису — така сама гілка. Чи
+/// це справді вони, знає база: гілки, якої не відкривали, для неї немає. Темою це не буває: так
+/// виглядає й проста відповідь у «General».
 fn thread(header: Option<&enums::MessageReplyHeader>, chat: i64) -> i32 {
     match header {
         Some(enums::MessageReplyHeader::Header(h))
-            if h.forum_topic || (bare(chat).is_some() && h.reply_to_peer_id.is_none()) =>
+            if !h.forum_topic && bare(chat).is_some() && h.reply_to_peer_id.is_none() =>
         {
-            let topic = h.reply_to_top_id.or(h.reply_to_msg_id);
-            topic.unwrap_or(0).max(0)
+            start(h)
         }
         _ => 0,
     }
+}
+
+fn start(header: &types::MessageReplyHeader) -> i32 {
+    let start = header.reply_to_top_id.or(header.reply_to_msg_id);
+    start.unwrap_or(0).max(0)
 }
 
 /// Те, що є лише в декотрих повідомлень.
@@ -673,6 +684,7 @@ fn attached(m: &types::Message, chat: i64, me: i64) -> Reach {
             .then(|| m.saved_peer_id.as_ref().and_then(number))
             .flatten()
             .unwrap_or(0),
+        thread: thread(m.reply_to.as_ref(), chat),
     }
 }
 
@@ -705,7 +717,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
             Message {
                 chat,
                 id: m.id,
-                topic: thread(m.reply_to.as_ref(), chat),
+                topic: said_in(m.reply_to.as_ref()),
                 date: m.date,
                 sender: sender(m.from_id.as_ref(), chat, m.out, m.post, me),
                 out: m.out,
@@ -748,7 +760,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
             let (content, detail) = action(&m.action);
             let topic = match m.action {
                 enums::MessageAction::TopicCreate(_) => m.id,
-                _ => thread(m.reply_to.as_ref(), chat),
+                _ => said_in(m.reply_to.as_ref()),
             };
             let from = sender(m.from_id.as_ref(), chat, m.out, m.post, me);
             let body = reach::Body {
@@ -777,6 +789,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                     reach: Reach {
                         body: body.encode(),
                         who: body.who().into_iter().map(Into::into).collect(),
+                        thread: thread(m.reply_to.as_ref(), chat),
                         ..Reach::default()
                     },
                     ..reacted(m.reactions.as_ref())
@@ -1097,7 +1110,7 @@ pub(super) fn edited_topic(update: &enums::Update) -> Option<Room> {
     let edits = matches!(m.action, enums::MessageAction::TopicEdit(_));
     Some(Room {
         chat: number(&m.peer_id).filter(|_| edits)?,
-        topic: thread(m.reply_to.as_ref(), 0).max(1),
+        topic: said_in(m.reply_to.as_ref()).max(1),
     })
 }
 

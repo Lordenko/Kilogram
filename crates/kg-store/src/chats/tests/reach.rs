@@ -31,10 +31,13 @@ fn rows(chats: &Chats<'_>, table: &str) -> u32 {
 
 /// Сказане під дописом 10 — і відповідь на інше таке.
 fn comment(id: i32) -> Message {
+    let strand = Reach {
+        thread: 10,
+        ..Reach::default()
+    };
     Message {
-        topic: 10,
         reply: Some(10),
-        ..message(TALK, id)
+        ..with_reach(message(TALK, id), strand)
     }
 }
 
@@ -47,6 +50,7 @@ fn buttons_live_and_die_with_their_message() {
             id: PERSON,
             title: format!("peer {PERSON}"),
             flags: peer_flags::WRITE,
+            bot: (0, Vec::new()),
         };
         let buttons = Reach {
             body: vec![1, 2, 3],
@@ -131,20 +135,20 @@ fn the_last_keyboard_wins_whatever_the_order() {
         // Старіше прийшло пізніше — з історією.
         let touched = apply(chats, &[Change::Top(brings(5, Some(&[2])))]);
         assert!(touched.boards.is_empty());
-        let board = chats.board(room).unwrap().unwrap();
+        let board = chats.board(room, false).unwrap().unwrap();
         assert_eq!((board.id, board.used, board.body), (12, false, vec![1]));
-        assert!(chats.use_board(room, 12).unwrap());
-        assert!(!chats.use_board(room, 12).unwrap());
+        assert!(chats.use_board(PERSON, 12).unwrap());
+        assert!(!chats.use_board(PERSON, 12).unwrap());
         // Те саме повідомлення знову: скористались нею все одно.
         apply(chats, &[Change::Edited(brings(12, Some(&[1])))]);
-        assert!(chats.board(room).unwrap().unwrap().used);
+        assert!(chats.board(room, false).unwrap().unwrap().used);
         // Повідомлення без клавіатури її не чіпає, а «сховати» — ховає.
         apply(chats, &[new(PERSON, 13)]);
-        assert!(chats.board(room).unwrap().is_some());
+        assert!(chats.board(room, false).unwrap().is_some());
         apply(chats, &[Change::New(brings(14, Some(&[])))]);
-        assert!(chats.board(room).unwrap().is_none());
+        assert!(chats.board(room, false).unwrap().is_none());
         apply(chats, &[Change::Top(brings(6, Some(&[2])))]);
-        assert!(chats.board(room).unwrap().is_none());
+        assert!(chats.board(room, false).unwrap().is_none());
     });
 }
 
@@ -222,6 +226,53 @@ fn a_post_knows_how_many_comments_it_has() {
 }
 
 #[test]
+fn saved_messages_known_before_their_chat_bring_it() {
+    const ME: i64 = 1;
+    with("saved-first", |chats| {
+        let kept = || {
+            let reach = Reach {
+                saved: PERSON,
+                ..Reach::default()
+            };
+            with_reach(message(ME, 11), reach)
+        };
+        let page = Change::Page {
+            room: ME.into(),
+            lo: 11,
+            next: 12,
+            messages: vec![kept()],
+        };
+        let all = Change::Saved {
+            chat: ME,
+            all: vec![(PERSON, 11, false)],
+            whole: true,
+        };
+        let touched = apply(chats, &[peer(ME), page, all]);
+        assert!(touched.list && touched.unsure.contains(&ME));
+        // Нове, яке вже лежить тут, рядка чату не створило б.
+        assert!(chats.header(ME).unwrap().is_some());
+        // Чат уже відомий: питати про нього сервер щоразу нема чого.
+        let again = Change::Saved {
+            chat: ME,
+            all: vec![(PERSON, 11, false)],
+            whole: true,
+        };
+        assert!(
+            apply(chats, &[Change::New(kept()), again])
+                .unsure
+                .is_empty()
+        );
+        // Порожній перелік чату не вигадує.
+        let none = Change::Saved {
+            chat: PERSON,
+            all: Vec::new(),
+            whole: true,
+        };
+        assert!(apply(chats, &[none]).unsure.is_empty());
+    });
+}
+
+#[test]
 fn saved_messages_fall_apart_by_whom_they_are_from() {
     const ME: i64 = 1;
     with("saved", |chats| {
@@ -279,6 +330,9 @@ fn a_bot_is_trusted_once_and_only_here() {
         chats.trust_bot(5).unwrap();
         chats.trust_bot(5).unwrap();
         assert!(chats.trusts_bot(5).unwrap() && !chats.trusts_bot(6).unwrap());
+        // Чат із ботом видалено — і згоди вже немає.
+        apply(chats, &[Change::Left(5)]);
+        assert!(!chats.trusts_bot(5).unwrap());
     });
 }
 
@@ -376,5 +430,73 @@ fn reading_a_group_whole_reads_its_topics() {
         assert_eq!(unread(chats, 101), [10]);
         assert_eq!(unread(chats, 102), [10, 20]);
         assert!(unread(chats, 100).is_empty());
+    });
+}
+
+#[test]
+fn an_answer_in_general_makes_no_new_topic() {
+    use super::rooms::FORUM;
+    with("general", |chats| {
+        super::rooms::forum(chats);
+        let strand = Reach {
+            thread: 98,
+            ..Reach::default()
+        };
+        let answer = Message {
+            reply: Some(98),
+            ..with_reach(message(FORUM, 101), strand)
+        };
+        apply(chats, &[Change::New(answer)]);
+        assert_eq!(chats.message(FORUM, 101).unwrap().unwrap().topic, GENERAL);
+        assert_eq!(chats.topics(FORUM, 0, 50, false).unwrap().0, 3);
+    });
+}
+
+#[test]
+fn topics_shown_as_one_chat_share_the_last_keyboard_and_the_draft() {
+    use super::rooms::FORUM;
+    with("whole", |chats| {
+        super::rooms::forum(chats);
+        let brings = |topic, id, body: &[u8]| {
+            let board = Reach {
+                board: Some(body.to_vec()),
+                ..Reach::default()
+            };
+            Change::New(Message {
+                topic,
+                ..with_reach(message(FORUM, id), board)
+            })
+        };
+        let whole = Room::from(FORUM);
+        apply(chats, &[brings(20, 101, &[1]), brings(10, 102, &[2])]);
+        assert_eq!(chats.board(whole, true).unwrap().unwrap().id, 102);
+        assert!(chats.board(whole, false).unwrap().is_none());
+        assert!(chats.use_board(FORUM, 102).unwrap());
+        // Остання сховала клавіатуру: попередня від цього не вертається.
+        apply(chats, &[brings(20, 103, &[])]);
+        assert!(chats.board(whole, true).unwrap().is_none());
+
+        let typed = Draft {
+            room: whole,
+            text: "ще пишу".into(),
+            marks: Vec::new(),
+            reply: 0,
+            date: 5,
+            quote: None,
+        };
+        chats.set_draft(&typed).unwrap().unwrap();
+        let listed = |chats: &Chats<'_>| {
+            let (_, rows) = chats.list(Shelf::All, 0, 10, 0).unwrap();
+            rows[0].draft.is_some()
+        };
+        assert!(!listed(chats));
+        apply(
+            chats,
+            &[Change::Flat {
+                chat: FORUM,
+                on: true,
+            }],
+        );
+        assert!(listed(chats));
     });
 }

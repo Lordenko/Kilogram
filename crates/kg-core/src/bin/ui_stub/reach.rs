@@ -65,7 +65,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
                 _ => InlineAct::Button,
             },
         },
-        "pick" => ReachAsk::Pick {
+        "inline-pick" => ReachAsk::Pick {
             number: w.number(),
             item: w.number(),
             chat: w.number(),
@@ -116,7 +116,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
             yes: w.on(),
         },
         // Чат, автор, межі часу, тег («-» — без нього), а далі слова.
-        "find" | "find-public" => {
+        "find-by" | "find-public" => {
             let (search, chat, topic) = (w.number(), w.number(), w.number());
             let (from, since, until) = (w.number(), w.number(), w.number());
             let tag = w.next();

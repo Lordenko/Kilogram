@@ -503,6 +503,10 @@ impl Writer<'_> {
             Change::TopicRead { room, upto } => self.topic_read(*room, *upto),
             Change::TopicReadTold { room, upto } => {
                 self.update("told = max(told, ?3)", *room, *upto)?;
+                // Прочитане ще до того, як сервер назвав теми, тут досі непрочитане.
+                if self.read_here(*room, *upto)? {
+                    self.show_room(*room);
+                }
                 Ok(())
             }
             Change::TopicReadOut { room, upto } => {
@@ -753,7 +757,7 @@ impl Writer<'_> {
     }
 
     /// Рядок чату; немає — порожній, і про чат треба спитати сервер.
-    fn dialog(&mut self, chat: i64) -> Result<Known, StoreError> {
+    pub(super) fn dialog(&mut self, chat: i64) -> Result<Known, StoreError> {
         if let Some(known) = self.known(chat)? {
             return Ok(known);
         }
@@ -917,8 +921,13 @@ impl Writer<'_> {
                        WHERE space = ?1 AND chat = ?2";
             self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
         }
-        let sql = "DELETE FROM tg_draft WHERE space = ?1 AND chat = ?2";
-        self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
+        for sql in [
+            "DELETE FROM tg_draft WHERE space = ?1 AND chat = ?2",
+            // Чату з ботом немає — немає й сліду, що його кликали: спитаємо знову.
+            "DELETE FROM tg_inline WHERE space = ?1 AND bot = ?2",
+        ] {
+            self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
+        }
         // Забрана картинка каже, що людину бачили: чату з нею вже немає — немає й картинки.
         let sql = format!(
             "{NO_FACE} WHERE space = ?1 AND peer = ?2
@@ -1056,12 +1065,17 @@ impl Writer<'_> {
                 chat,
                 topic: m.topic,
             })?;
-            // Допис, під яким коментарі, — початок їхньої розмови.
-            let starts = || self.is_thread(Room { chat, topic: m.id });
-            if topic.topic == 0 && chat < CHANNELS_BELOW && starts()? {
+            let is_open = |topic| self.is_thread(Room { chat, topic });
+            let thread = m.extra.reach.thread;
+            // Поза темами розмова буває лише з коментарів, а допис, під яким вони, — її початок.
+            if topic.topic != 0 || chat >= CHANNELS_BELOW {
+                topic.topic
+            } else if is_open(thread)? {
+                thread
+            } else if is_open(m.id)? {
                 m.id
             } else {
-                topic.topic
+                0
             }
         };
         Ok((chat.into(), (topic != 0).then_some(Room { chat, topic })))

@@ -196,6 +196,7 @@ class MarkedText extends StatefulWidget {
     required this.style,
     required this.tone,
     this.onMark,
+    this.follows,
     this.pickable,
     super.key,
   });
@@ -206,6 +207,9 @@ class MarkedText extends StatefulWidget {
 
   /// Натиснуто мітку, що кудись веде: котра вона. `null` — вести нікуди.
   final ValueChanged<int>? onMark;
+
+  /// Чи веде кудись мітка цього виду саме тут; `null` — усюди однаково.
+  final bool Function(MarkKind kind)? follows;
 
   /// Що з цього можна виділити; `null` — нічого.
   final Pickable? pickable;
@@ -251,7 +255,9 @@ class _MarkedTextState extends State<MarkedText> {
     if (mark.kind == MarkKind.spoiler) {
       return _open ? null : _reveal;
     }
-    if (widget.onMark == null || !leads(mark)) {
+    if (widget.onMark == null ||
+        !leads(mark) ||
+        !(widget.follows?.call(mark.kind) ?? true)) {
       return null;
     }
     // Номер — у переліку самого повідомлення: за ним ядро й знаходить адресу.

@@ -26,6 +26,8 @@ use crate::net::{extra, facts};
 
 /// Скільки чекати на бота: сам сервер здається раніше.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Скільки ботів водночас: людині вистачить, а зламаному UI сервера не засипати (`AUDIT.md` S91).
+const FLIGHTS_MAX: usize = 8;
 /// Місце наступної частини й номер знайденого вигадує бот; довше за це — не його.
 const TOKEN_MAX: usize = 256;
 /// Розмов «Збереженого» за раз.
@@ -711,7 +713,7 @@ impl Sync {
     /// Наступний запит до бота.
     pub(super) fn next_aside(&mut self) -> Option<(u32, Vec<u8>)> {
         // Поки стану немає, немає й прав звертатись.
-        if self.fresh {
+        if self.fresh || self.reach.flights.len() >= FLIGHTS_MAX {
             return None;
         }
         loop {
@@ -1166,13 +1168,21 @@ impl Sync {
                 });
             }
         };
-        let (users, chats): (&[_], &[_]) = match &updates {
-            enums::Updates::Updates(u) => (&u.users, &u.chats),
-            enums::Updates::Combined(u) => (&u.users, &u.chats),
-            _ => (&[], &[]),
+        let (users, chats, said): (&[_], &[_], &[_]) = match &updates {
+            enums::Updates::Updates(u) => (&u.users, &u.chats, &u.updates),
+            enums::Updates::Combined(u) => (&u.users, &u.chats, &u.updates),
+            _ => (&[], &[], &[]),
         };
         let peers = self.met(users, chats);
-        let chat = chats.iter().find_map(parse::chat).map(|peer| peer.id)?;
+        // Поруч сервер може назвати й інші чати: канал групи, звідки переслане. Куди саме
+        // впустили, каже оновлення, а перший у переліку — лише коли воно мовчить.
+        let entered = said.iter().find_map(|update| match update {
+            enums::Update::Channel(u) => Some(u.channel_id),
+            _ => None,
+        });
+        let all = || chats.iter().filter_map(parse::chat).map(|peer| peer.id);
+        let named = entered.and_then(|id| all().find(|chat| parse::bare(*chat) == Some(id)));
+        let chat = named.or_else(|| all().next())?;
         self.heard(vec![super::UpdatesLike::Updates(updates)]);
         self.hidden.remove(&chat);
         self.peeks.insert(chat);

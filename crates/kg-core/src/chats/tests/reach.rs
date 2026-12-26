@@ -2,8 +2,8 @@
 
 use kg_ipc::{
     BoardInfo, DeedKind, Gift, HintKind, HintList, InlineAct, InlineList, InlineStep, JoinStep,
-    KeyKind, KeyLook, LinkStep, MenuKind, PeerWanted, PressStep, ReachAsk, ReachNews, Said,
-    SavedList, Thing, consent,
+    KeyKind, KeyLook, LinkStep, Mark, MarkKind, MenuKind, PeerWanted, PressStep, ReachAsk,
+    ReachNews, Said, SavedList, Thing, consent, pack,
 };
 
 use super::*;
@@ -189,6 +189,16 @@ fn an_address_named_by_the_bot_is_asked_about_too() {
     let answer = press(&mut base, 0, consent::SURE);
     assert_eq!(opened(&answer), Some(SITE));
     assert!(works(&answer).is_empty(), "the bot must not hear it twice");
+    // Поки людина читає адресу однієї кнопки, озвалась інша: згода — не про її адресу.
+    let two = with_keys(vec![data(b"go"), data(b"on")]);
+    base.apply(vec![Change::Edited(said(BOT, 5, two))]);
+    press(&mut base, 0, 0);
+    press(&mut base, 1, 0);
+    hear(&mut base, ReachTold::Pressed(at(0), url()));
+    let other = Outcome::Url("https://evil.example/".into(), false);
+    hear(&mut base, ReachTold::Pressed(at(1), other));
+    let answer = press(&mut base, 0, consent::SURE);
+    assert!(opened(&answer).is_none() && works(&answer).is_empty());
     // Людина вже пішла з чату: нічого не відкривається й не питається.
     press(&mut base, 0, 0);
     base.ask(open(PERSON, 0));
@@ -223,6 +233,31 @@ fn the_phone_goes_only_after_the_person_agreed() {
     // Удруге та сама згода не діє.
     let answer = give(&mut base, 1, Gift::Place(50_450_000, 30_523_000));
     assert!(answer.works.is_empty());
+}
+
+/// У групі номер прочитали б усі, а картка обіцяє, що його отримає бот.
+#[test]
+fn a_phone_is_never_asked_for_in_a_group() {
+    let mut base = base();
+    base.filled(GROUP, 1..2, 1);
+    let keys = with_keys(vec![Act::Phone, Act::Place]);
+    base.apply(vec![Change::New(said(GROUP, 5, keys))]);
+    for key in [0, 1] {
+        let (chat, id, how) = (GROUP, 5, 0);
+        let answer = reach(&mut base, ReachAsk::Press { chat, id, key, how });
+        assert!(step(&answer) == Some(&PressStep::Failed));
+    }
+}
+
+/// Питання закрите разом із чатом: згода з іншого разу до нього не пристане.
+#[test]
+fn a_question_does_not_outlive_the_chat() {
+    let mut base = with_bot(vec![Act::Phone]);
+    press(&mut base, 0, 0);
+    base.ask(Ask::Close);
+    base.ask(open(BOT, 0));
+    let answer = give(&mut base, 0, Gift::Phone);
+    assert!(answer.works.is_empty() && step(&answer) == Some(&PressStep::Failed));
 }
 
 #[test]
@@ -328,6 +363,66 @@ fn a_site_learns_who_the_person_is_only_when_told_to() {
     ));
     let answer = press(&mut base, 0, consent::PLAIN | consent::SURE);
     assert_eq!(opened(&answer), Some(SITE));
+}
+
+/// Доки людина читає картку, бот підміняє кнопку, а сайт — адресу (`AUDIT.md` S220).
+#[test]
+fn a_login_agreed_to_is_for_the_site_that_was_shown() {
+    let login = |url: &str, button| {
+        let url = url.to_owned();
+        with_keys(vec![Act::Login { url, button }])
+    };
+    let mut base = with_bot(Vec::new());
+    base.apply(vec![Change::New(said(BOT, 6, Vec::new()))]);
+    base.apply(vec![Change::Edited(said(BOT, 5, login(SITE, 3)))]);
+    let asks = |site: &str| Outcome::Login {
+        bot: "Крамниця".into(),
+        domain: site.into(),
+        write: true,
+        phone: true,
+    };
+    press(&mut base, 0, 0);
+    // Ще не питали — то й погоджуватись нема з чим.
+    let answer = press(&mut base, 0, consent::SURE);
+    assert!(matches!(works(&answer)[..], [ReachWork::Login { .. }]));
+    hear(&mut base, ReachTold::Pressed(at(0), asks("shop.example")));
+    let evil = said(BOT, 5, login("https://evil.example/in", 4));
+    base.apply(vec![Change::Edited(evil)]);
+    let answer = press(&mut base, 0, consent::SURE | consent::PHONE);
+    assert!(
+        matches!(works(&answer)[..], [ReachWork::Login { button: 4, .. }]),
+        "the consent moved to another site"
+    );
+    let asked = hear(&mut base, ReachTold::Pressed(at(0), asks("evil.example")));
+    assert!(matches!(
+        step(&asked),
+        Some(PressStep::AskLogin { domain, .. }) if domain == "evil.example"
+    ));
+
+    // Сервер привів не туди, куди погоджувались.
+    press(&mut base, 0, consent::SURE);
+    let url = "https://other.example/in?hash=1";
+    let led = Outcome::Url(url.into(), true);
+    let answer = hear(&mut base, ReachTold::Pressed(at(0), led));
+    assert!(opened(&answer).is_none());
+    assert!(matches!(
+        link(&answer),
+        Some((LinkStep::Confirm, shown, 0, 0)) if shown == url
+    ));
+    assert_eq!(opened(&press(&mut base, 0, consent::SURE)), Some(url));
+}
+
+#[test]
+fn a_site_is_the_one_shown_or_a_part_of_it() {
+    for (site, url, same) in [
+        ("shop.example", "https://shop.example/in", true),
+        ("Shop.example", "https://www.shop.example/in", true),
+        ("shop.example", "https://notshop.example/in", false),
+        ("shop.example", "https://shop.example.evil/in", false),
+        ("", "https://shop.example/in", false),
+    ] {
+        assert_eq!(super::super::reach::is_on(site, url), same, "{site} {url}");
+    }
 }
 
 fn board(id: i32, text: &str, flags: u8) -> Change {
@@ -465,7 +560,7 @@ fn a_new_bot_hears_nothing_until_the_person_knows_it_listens() {
     let answer = hear(&mut base, gif_bot(1));
     assert!(works(&answer).is_empty(), "the bot heard it already");
     let list = inline(&answer).unwrap();
-    assert!(list.step == InlineStep::Ask && list.bot == "Гіфки");
+    assert!(list.step == InlineStep::Ask && list.bot == "gif");
     // Далі набране теж нікуди не йде.
     let answer = typed(&mut base, 2, "@gif кіт у");
     assert!(works(&answer).is_empty() && inline(&answer).unwrap().step == InlineStep::Ask);
@@ -688,6 +783,49 @@ fn a_place_a_card_and_a_contact_open_from_the_record() {
     assert!(matches!(link(&answer), Some((LinkStep::Failed, ..))));
 }
 
+/// Картка каже лише те, що сайт пише про себе сам: посилання, сховане за словами, вона не
+/// видає (`AUDIT.md` S221).
+#[test]
+fn a_card_opens_at_once_only_when_its_address_is_in_the_text() {
+    let mut base = base();
+    let mut row = said(PERSON, 5, Vec::new());
+    row.extra.reach.card = Card {
+        site: "Telegram".into(),
+        title: "Увійдіть".into(),
+        shown: "shop.example/buy".into(),
+        url: SITE.into(),
+        text: String::new(),
+        large: false,
+        seconds: 0,
+    }
+    .encode();
+    base.apply(vec![Change::New(row.clone())]);
+    let hidden = Mark {
+        detail: SITE.into(),
+        ..Mark::plain(MarkKind::Link, 0, 4)
+    };
+    let whole = |text: &str| Mark::plain(MarkKind::Url, 0, u16::try_from(text.len()).unwrap());
+    let other = "https://shop.example/";
+    for (text, mark, seen) in [
+        ("сюди", hidden, false),
+        (SITE, whole(SITE), true),
+        (other, whole(other), false),
+    ] {
+        row.text = text.into();
+        row.marks = pack(text, vec![mark]).0;
+        base.apply(vec![Change::Edited(row.clone())]);
+        let (chat, id) = (PERSON, 5);
+        let ask = ReachAsk::Open {
+            chat,
+            id,
+            what: Thing::Card,
+            sure: false,
+        };
+        let answer = reach(&mut base, ask);
+        assert_eq!(opened(&answer).is_some(), seen, "{text}");
+    }
+}
+
 const TALKS: i64 = -1_000_000_000_050;
 
 #[test]
@@ -758,7 +896,7 @@ fn comments_open_in_a_conversation_of_their_own() {
     // Сказане в групі не до цього допису — не тут.
     let comment = |id| {
         let mut comment = row(TALKS, id);
-        comment.topic = 9;
+        comment.extra.reach.thread = 9;
         comment
     };
     base.apply(vec![Change::Page {
@@ -770,6 +908,26 @@ fn comments_open_in_a_conversation_of_their_own() {
     let answer = base.apply(vec![Change::New(comment(13)), Change::New(row(TALKS, 14))]);
     let ids: Vec<i64> = messages(&answer).iter().map(|m| m.id).collect();
     assert_eq!(ids, [13]);
+
+    // У групі ми вже є: писати в коментарях можна так само, як і в ній.
+    base.apply(vec![peer(TALKS, ChatKind::Group, peer_flags::WRITE)]);
+    let says = |text: &str| Ask::Send {
+        room,
+        reply: 0.into(),
+        quiet: false,
+        text: text.into(),
+        marks: Vec::new(),
+    };
+    let answer = base.ask(says("А я проти"));
+    let sent = answer.works.iter().find_map(|work| match work {
+        Work::Send(out) => Some((out.chat, out.topic)),
+        _ => None,
+    });
+    assert_eq!(sent, Some((TALKS, 9)));
+    // А де писати заборонено, там мовчить і гілка.
+    base.apply(vec![peer(TALKS, ChatKind::Group, 0)]);
+    let answer = base.ask(says("ще раз"));
+    assert!(refusal(&answer) == Some(ChatRefusal::Forbidden));
 }
 
 #[test]
@@ -829,11 +987,78 @@ fn saved_messages_are_listed_by_where_they_came_from() {
     let (chat, from, newer) = (SELF, 6, false);
     let answer = base.ask(Ask::Page { chat, from, newer });
     assert!(asked_page(&answer).within == Within::Saved(GROUP));
+    // Номер розмови — наш: сервер узяв би його за своє повідомлення.
+    assert!(base.ask(Ask::Read { chat, id: 6 }).works.is_empty());
+    let date = kg_ipc::ActAsk::Seek {
+        chat,
+        topic,
+        to: kg_ipc::Seek::Date(1_000),
+    };
+    let answer = base.ask(date.into());
+    assert!(matches!(
+        answer.works[..],
+        [Work::Act(crate::net::ActWork::Date {
+            within: Within::Saved(GROUP),
+            ..
+        })]
+    ));
+    let typed = kg_ipc::TalkAsk::Draft {
+        chat,
+        topic,
+        reply: 0.into(),
+        marks: &[],
+        text: "нікуди",
+    };
+    assert!(base.ask(typed.into()).works.is_empty());
     // Списку не видно — і змін у ньому не кажемо.
     reach(&mut base, ReachAsk::Saved(false));
     let mut more = row(SELF, 7);
     more.extra.reach.saved = PERSON;
     assert!(list(&base.apply(vec![Change::New(more)])).is_none());
+}
+
+/// Бот чекає на слова, а не на кнопку: сказане нею теж скористалось.
+#[test]
+fn a_typed_answer_is_an_answer_too() {
+    let mut base = with_bot(Vec::new());
+    base.apply(vec![board(6, "Так", kg_ipc::board_bits::REPLY)]);
+    let used = |answer: &Answer| {
+        let [board] = boards(answer)[..] else {
+            return false;
+        };
+        board.flags & kg_ipc::board_bits::USED != 0
+    };
+    assert!(used(&base.ask(send(BOT, 0, "двадцять"))));
+    // Звичайну клавіатуру слова не ховають, доки вони не відповідь саме на неї.
+    base.apply(vec![board(7, "Так", kg_ipc::board_bits::ONCE)]);
+    assert!(!used(&base.ask(send(BOT, 0, "щось інше"))));
+    assert!(used(&base.ask(send(BOT, 7, "так"))));
+}
+
+/// Бота кличуть @іменем, а не назвою.
+#[test]
+fn a_message_names_the_bot_as_it_is_called() {
+    let mut base = with_bot(Vec::new());
+    let known = super::duty::user(BOT, |user| {
+        (user.bot, user.username) = (true, Some("clinic_bot".into()));
+    });
+    let known = Peer {
+        flags: known.flags | peer_flags::BOT,
+        ..known
+    };
+    let body = Body {
+        via: BOT,
+        ..Body::default()
+    };
+    let mut sent = row(PERSON, 40);
+    sent.extra.reach.body = body.encode();
+    sent.extra.reach.who = vec![BOT.into()];
+    base.apply(vec![Change::Peer(known), Change::New(sent)]);
+    let answer = base.ask(open(PERSON, 40));
+    let shown = &history(&answer).messages;
+    let shown = shown.iter().find(|message| message.id == 40).unwrap();
+    let via = shown.extra.reach.as_ref();
+    assert_eq!(via.map(|reach| &*reach.via), Some("clinic_bot"));
 }
 
 fn hints(answer: &Answer) -> Option<&HintList> {

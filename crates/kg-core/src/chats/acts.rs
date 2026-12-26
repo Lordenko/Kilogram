@@ -18,7 +18,7 @@ use kg_store::chats::{
 };
 
 use super::duty::is_premium;
-use super::talk::{can_leave, highest, place, room_of, shelf};
+use super::talk::{can_leave, highest, place, room_of, shelf, within};
 use super::{Answer, Ask, Book, Cargo, Parcel, Stamp, View, extra, join, kind, own_marks};
 use crate::files::Envelope;
 use crate::net::{self, ActTold, ActWork, Invitation, Invite, LAYER, TalkWork, Work, line};
@@ -766,7 +766,13 @@ impl Book {
                 return Ok(there(db.dated(chat, date)?.unwrap_or(0)));
             }
             _ if is_secret(chat) => return Ok(there(0)),
-            Seek::Date(date) => ActWork::Date { room, date },
+            Seek::Date(date) => ActWork::Date {
+                room,
+                within: within(db, &header, room)?,
+                date,
+            },
+            // Згадок у «Збереженому» немає, а номера його розмови сервер не знає.
+            _ if db.saved_from(room)? != 0 => return Ok(there(0)),
             Seek::Mention => unseen(true),
             Seek::Reaction => unseen(false),
             // Розмов, про які ми не чули, безліч, а черга одна (правило 12).

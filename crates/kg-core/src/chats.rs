@@ -28,7 +28,7 @@ use self::reach::Reaching;
 use self::scene::Scenes;
 use self::search::Seeking;
 use self::stock::Stall;
-use self::talk::{Watching, place, room_of};
+use self::talk::{Watching, place, room_of, within};
 use crate::files::{Envelope, Letter, Stash, Unloaded};
 use crate::net::{
     LAYER, Page, Remote, SecretWork, Side, TalkWork, Told, Uploaded, Within, Work, channel_number,
@@ -380,6 +380,9 @@ struct Open {
     nothing: Option<(i64, i32)>,
     /// Лише дивляться: серверу про прочитане не кажемо.
     peek: bool,
+    /// Доки прочитали групу, теми якої показано одним чатом, хоч самих тем ще не знаємо; 0 — усе
+    /// сказано. Серверу про прочитане кажуть про кожну тему окремо.
+    unsaid: i32,
 }
 
 /// Сторінка, якої чекаємо від сервера.
@@ -476,6 +479,7 @@ impl Book {
             Ask::Close => {
                 let left = self.hold();
                 self.deeds.closed();
+                self.closed_reach();
                 let mut answer = self.closed_duty();
                 answer.tell.extend(left);
                 Ok(answer)
@@ -588,14 +592,21 @@ impl Book {
                 let Some(header) = place(db, room)? else {
                     return Ok(Answer::default());
                 };
-                if room_of(db, &header, room)? != room {
+                // У «Збереженого» непрочитаного не буває, а номер його розмови сервер узяв би за своє
+                // повідомлення.
+                if room_of(db, &header, room)? != room || db.saved_from(room)? != 0 {
                     return Ok(Answer::default());
                 }
                 let upto = i32::try_from(id).unwrap_or(header.top).min(header.top);
                 let (touched, fresh) = db.read_up_to(room, upto)?;
                 let mut answer = self.show(db, touched, stamp.now)?;
                 let forum = header.flags & peer_flags::FORUM != 0;
-                if forum && room.topic == 0 {
+                if forum && room.topic == 0 && !db.has_topics(chat)? {
+                    // Тем ще не знаємо: скажемо, щойно сервер їх назве.
+                    if let Some(open) = &mut self.open {
+                        open.unsaid = open.unsaid.max(upto);
+                    }
+                } else if forum && room.topic == 0 {
                     // Теми показано одним чатом, а межі прочитаного в кожної свої.
                     for room in db.unread_topics(chat, upto)? {
                         let (touched, fresh) = db.read_up_to(room, upto)?;
@@ -1008,11 +1019,7 @@ impl Book {
             return Ok(Answer::refuse(chat, ChatRefusal::Gone));
         };
         let room = room_of(db, &header, asked)?;
-        let within = match db.saved_from(room)? {
-            0 if room.topic != 0 && header.flags & peer_flags::FORUM == 0 => Within::Comments,
-            0 => Within::Topic,
-            from => Within::Saved(from),
-        };
+        let within = within(db, &header, room)?;
         self.open = Some(Open {
             asked,
             room,
@@ -1026,6 +1033,7 @@ impl Book {
             newer: None,
             nothing: None,
             peek,
+            unsaid: 0,
         });
         let mut answer = Answer::default();
         answer.tell.extend(self.info(db, now)?);
@@ -1515,6 +1523,9 @@ impl Book {
         };
         self.spoke(chat);
         let mut answer = self.show(db, queued.touched, now)?;
+        answer
+            .tell
+            .extend(self.answered_board(db, room, &queued.all)?);
         for (mut out, hidden) in queued.all.into_iter().zip(hidden) {
             if let Some((text, marks, wave)) = hidden {
                 (out.text, out.marks) = (text, marks);

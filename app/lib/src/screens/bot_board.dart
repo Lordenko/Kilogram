@@ -91,16 +91,15 @@ Widget withBotButtons(
         onPressed: reach.toggleBoard,
       ),
   ];
-  return buttons.isEmpty
-      ? field
-      : Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: <Widget>[
-            // Одне й те саме місце в дереві: поява кнопок не будує поле наново.
-            Expanded(child: field),
-            ...buttons,
-          ],
-        );
+  return Row(
+    crossAxisAlignment: CrossAxisAlignment.end,
+    children: <Widget>[
+      // Одне й те саме місце в дереві, навіть коли кнопок немає: інакше перша ж літера сховала б
+      // «команди», поле збудувалось би наново й губило б фокус (`AUDIT.md` U221).
+      Expanded(child: field),
+      ...buttons,
+    ],
+  );
 }
 
 const Size _size = Size(36, 46);
